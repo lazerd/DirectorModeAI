@@ -314,23 +314,31 @@ async function linkWithCode(channel: Channel, address: string, code: string): Pr
   return true;
 }
 
-/** Heads-ups from Secretary (rain on a match day, unbooked courts, junior billing), each texted once. */
-async function sendAlerts(line: Line) {
+/** Heads-ups from Secretary (rain on a match day, unbooked courts, junior billing) not yet texted to this line. */
+async function newAlerts(line: Line): Promise<{ id: string; text: string }[]> {
   const base = process.env.SECRETARY_TEXT_URL, key = process.env.SECRETARY_TEXT_SECRET;
-  if (!base || !key) return;
+  if (!base || !key) return [];
   const { data } = await db().auth.admin.getUserById(line.user_id);
-  if (!isPlatformOwnerEmail(data?.user?.email)) return;
+  if (!isPlatformOwnerEmail(data?.user?.email)) return [];
   let alerts: { id: string; text: string }[] = [];
   try {
     const r = await fetch(base.replace(/\/text$/, '/alerts'), { headers: { authorization: `Bearer ${key}` }, cache: 'no-store', signal: AbortSignal.timeout(20_000) });
     alerts = ((await r.json().catch(() => null)) as { alerts?: typeof alerts } | null)?.alerts ?? [];
-  } catch { return; }
+  } catch { return []; }
   const sent = new Set(line.sent_alerts ?? []);
-  const fresh = alerts.filter((a) => a?.id && !sent.has(a.id));
-  if (!fresh.length) return;
-  for (const a of fresh) await say(line, a.text, 'alert');
-  await updateLine(line.id, { sent_alerts: [...sent, ...fresh.map((a) => a.id)].slice(-300) });
+  return alerts.filter((a) => a?.id && !sent.has(a.id));
 }
+
+async function markAlertsSent(line: Line, ids: string[]) {
+  if (!ids.length) return;
+  const all = [...(line.sent_alerts ?? []), ...ids].slice(-300);
+  line.sent_alerts = all;
+  await updateLine(line.id, { sent_alerts: all });
+}
+
+/** Strip the "ClubMode:" prefix so alerts read cleanly inside one combined text. */
+const bare = (t: string) => t.replace(/^clubmode:\s*/i, '').trim();
+const NL = '\n';
 
 /** The platform owner's morning briefing from Secretary (secretary-dc.vercel.app), or null. */
 async function secretaryBriefing(userId: string): Promise<string | null> {
@@ -358,16 +366,33 @@ export async function tick(now = new Date()): Promise<{ morning: number; evening
       const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: ctx.timeZone, hour: 'numeric', hourCycle: 'h23' }).format(now));
       const today = new Intl.DateTimeFormat('en-CA', { timeZone: ctx.timeZone }).format(now);
       if (line.morning && hour >= 7 && hour < 11 && line.last_morning !== today) {
-        // Darrin's own line: his Secretary briefing comes first ("Good morning, league
-        // match today on courts 5, 6, 8, 9...", 11/25/26), then the staff huddle.
+        // ONE text each morning (Darrin 11/29/26: he pays per text, so never three).
+        // Secretary briefing first, then only the huddle lines that need him, then any new alerts.
         const brief = await secretaryBriefing(line.user_id);
-        if (brief) await say(line, brief, 'secretary');
         const h = await buildHuddle(ctx);
+        const alerts = await newAlerts(line);
+        const parts: string[] = [];
+        if (brief) {
+          parts.push(brief.trim());
+          const rest = h.text.split(NL).filter((l) => !/^Morning from your /.test(l)
+            && !(h.menu.length === 0 && /^(Nothing needs you this morning\.|Text me anything you need\.)$/.test(l)));
+          if (rest.length) parts.push(rest.join(NL));
+        } else {
+          parts.push(h.text);
+        }
+        for (const a of alerts) parts.push(bare(a.text));
         await updateLine(line.id, { menu: h.menu, awaiting: null, last_morning: today });
-        await say(line, h.text, 'huddle');
+        await say(line, parts.join(NL), 'huddle');
+        await markAlertsSent(line, alerts.map((a) => a.id));
         out.morning++;
+      } else if (hour >= 7 && hour <= 20) {
+        // Later in the day: any new alerts go out together as one text.
+        const alerts = await newAlerts(line);
+        if (alerts.length) {
+          await say(line, alerts.map((a) => bare(a.text)).join(NL), 'alert');
+          await markAlertsSent(line, alerts.map((a) => a.id));
+        }
       }
-      if (hour >= 7 && hour <= 20) await sendAlerts(line);
       if (line.evening && hour >= 18 && hour < 22 && line.last_evening !== today) {
         await updateLine(line.id, { last_evening: today });
         const since = new Date(now.getTime() - 14 * 3600_000).toISOString();
