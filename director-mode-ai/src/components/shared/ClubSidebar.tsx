@@ -115,7 +115,7 @@ const COLLAPSED = 72;
  */
 const PUBLIC_PREFIXES = [
   // CourtConnect games: standalone, for players with no club account.
-  '/play', '/p', '/court',
+  '/play', '/p', '/court', '/guides',
   // Racquets IRL's AI connector sign-in (Claude / ChatGPT): an organizer, not a director.
   '/oauth',
   // The RacquetsIRL demo stands alone: none of the ClubMode suite on it.

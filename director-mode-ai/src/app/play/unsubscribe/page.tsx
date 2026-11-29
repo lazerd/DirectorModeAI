@@ -14,7 +14,7 @@ export default async function PlayUnsubscribe({ searchParams }: { searchParams: 
   const r = done === 'bad' ? null : await unsubscribe(t, 'token');
   const ink = '#103c32', muted = '#6a7b71';
   const head = !r ? 'That link didn’t work.'
-    : done === 'all' ? 'Done. No more game emails from anyone on Racquets IRL.'
+    : done === 'all' || r.everything ? 'Done. No more game emails from anyone on Racquets IRL.'
       : done === 'host' || r.hostScope ? 'Done. No more game emails from this host.'
         : `Done. You’re off ${r.groupName ? `“${r.groupName}”` : 'that group'}.`;
   return (
@@ -23,7 +23,7 @@ export default async function PlayUnsubscribe({ searchParams }: { searchParams: 
       <p className="mt-3 text-[16px]" style={{ color: muted }}>
         {r ? `We won’t email ${r.email} about these again. This holds even if you’re added back to a group.` : 'It may be cut off or very old. Reply to the email and ask the host to take you off.'}
       </p>
-      {r && done !== 'all' && (
+      {r && done !== 'all' && !r.everything && (
         <div className="mt-8 grid gap-2">
           {!r.hostScope && done !== 'host' && (
             <form method="post" action="/api/p/groups/unsubscribe">

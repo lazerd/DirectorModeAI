@@ -71,7 +71,7 @@ const PUBLIC = [
   // their visitors whose software it is, which is not the club's to give away.
   '/c',
   // CourtConnect games: a standalone player product (/play, /p/<code>, /court/<place>).
-  '/play', '/p', '/court',
+  '/play', '/p', '/court', '/guides',
   // Racquets IRL's AI connector sign-in (Claude / ChatGPT): an organizer, not a director.
   '/oauth',
   // The RacquetsIRL demo stands alone: none of the ClubMode suite on it.

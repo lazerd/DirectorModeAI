@@ -74,6 +74,10 @@ export interface PlayState {
   pairingPref?: 'smart' | 'random';
   teamSplit?: { singles: number; doubles: number } | null;
   nextCode?: string | null;
+  /** Weekly series: how many of this week's regulars were emailed next week's link. */
+  regularsInvited?: number;
+  /** Waitlist moves the host sees ("Marina took Sam's spot"), newest last, at most 10. */
+  moves?: { line: string; at: string }[];
   /** A weekly series couldn't make next week's game: the host needs a pass. */
   weeklyPaywall?: boolean;
   teamNames?: { A: string; B: string } | null;

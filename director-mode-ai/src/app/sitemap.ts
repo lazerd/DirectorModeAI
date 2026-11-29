@@ -1,6 +1,7 @@
 import type { MetadataRoute } from 'next';
 import { absoluteUrl } from '@/lib/appUrl';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
+import { GUIDES } from '@/lib/play/guides';
 
 /**
  * /sitemap.xml — the public marketing pages, plus every published club site.
@@ -108,5 +109,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     changeFrequency: 'weekly',
     priority,
   }));
-  return [...statics, ...(await clubEntries())];
+  // Racquets IRL guides live on racquetsirl.com (their canonical), so they're listed by full URL.
+  const guides: MetadataRoute.Sitemap = ['/guides', ...GUIDES.map((g) => `/guides/${g.slug}`)].map((p) => ({ url: `https://racquetsirl.com${p}`, changeFrequency: 'monthly', priority: 0.7 }));
+  return [...statics, ...guides, ...(await clubEntries())];
 }

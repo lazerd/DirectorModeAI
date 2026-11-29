@@ -289,12 +289,13 @@ export async function blastGroup(user: GroupUser, o: { groupId: unknown; code: u
 
 /* ---------- unsubscribe ---------- */
 
-export async function unsubscribe(token: string | null | undefined, scope: 'token' | 'host' | 'all' = 'token'): Promise<{ email: string; groupName: string | null; hostScope: boolean } | null> {
+export async function unsubscribe(token: string | null | undefined, scope: 'token' | 'host' | 'all' = 'token'): Promise<{ email: string; groupName: string | null; hostScope: boolean; everything: boolean } | null> {
   const t = verifyUnsub(token, unsubSecret());
   if (!t) return null;
   const db = getSupabaseAdmin();
   const groupId = scope === 'token' ? t.groupId : null;
-  const owner = scope === 'all' ? null : t.ownerId;
+  // a token with no owner (a weekly series' "stop all game emails") is an everything opt-out
+  const owner = scope === 'all' || !t.ownerId ? null : t.ownerId;
   let q = db.from('play_email_optouts').select('id').eq('email', t.email).limit(1);
   q = owner ? q.eq('owner_user_id', owner) : q.is('owner_user_id', null);
   q = groupId ? q.eq('group_id', groupId) : q.is('group_id', null);
@@ -306,5 +307,5 @@ export async function unsubscribe(token: string | null | undefined, scope: 'toke
     groupName = g?.name ?? null;
     if (groupId) await db.from('play_group_members').update({ unsubscribed_at: new Date().toISOString() }).eq('group_id', groupId).eq('email', t.email).is('unsubscribed_at', null);
   }
-  return { email: t.email, groupName, hostScope: !groupId };
+  return { email: t.email, groupName, hostScope: !groupId, everything: !owner };
 }

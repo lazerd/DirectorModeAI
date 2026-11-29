@@ -14,6 +14,8 @@ import { LEVEL_SCALE, levelNum, type LevelSport } from './levels';
 import { standings } from '@/lib/mixer/guestMixer';
 import { normalizeDraft, type PlayDraft, type PlayEvent, type PlayRsvp, type PlayState } from './core';
 import { cleanEmail } from './groups';
+import { inviteRegulars, youreIn } from './series';
+import { moveLine, planPromotion } from './seriesPlan';
 
 const ALPHA = 'abcdefghjkmnpqrstuvwxyz23456789';
 const code = (n = 6) => [...randomBytes(n)].map((b) => ALPHA[b % ALPHA.length]).join('');
@@ -124,13 +126,19 @@ const drawOf = (r: Row): Draw => {
 };
 const side = (v: unknown): 'a' | 'b' | null => (v === 'a' || v === 'b' ? v : null);
 
-async function promoteWaitlist(row: Row) {
+/** Fill open spots from the waitlist, in join order. Whoever moves up and left an email is told; the host sees who took whose spot. */
+async function promoteWaitlist(row: Row, leaver: string | null = null) {
   const db = getSupabaseAdmin();
   const rs = await loadRsvps(row.id);
-  const inN = rs.filter((r) => r.status === 'in').length;
-  const waiting = rs.filter((r) => r.status === 'wait');
-  const open = row.spots == null ? waiting.length : Math.max(0, row.spots - inN);
-  for (const w of waiting.slice(0, open)) await db.from('play_rsvps').update({ status: 'in' }).eq('id', w.id);
+  const up = planPromotion(rs, row.spots ?? null);
+  if (!up.length) return;
+  for (const w of up) await db.from('play_rsvps').update({ status: 'in' }).eq('id', w.id);
+  const lines = up.map((w, i) => ({ line: moveLine(w.name, i === 0 ? leaver : null), at: nowIso() }));
+  await mutate(row, (r) => ({ state: { ...r.state, moves: [...(r.state?.moves ?? []), ...lines].slice(-10) } })).catch(() => {});
+  for (const w of up) {
+    const e = cleanEmail((w as { email?: string | null }).email);
+    if (e) await youreIn(row as never, { name: w.name, email: e }).catch((x) => console.error('[play] youreIn failed', row.code, x));
+  }
 }
 
 /** A newcomer during a live event joins the rotation from the next round. */
@@ -214,6 +222,8 @@ export async function act(c: string, key: string | null, body: Body): Promise<{ 
       // Groups: "Email me when <host> posts a game". Only stored when ticked; never sent back to other players (view() lists rsvp fields explicitly).
       const optIn = body.email_opt_in === true ? cleanEmail(body.email) : null;
       if (optIn) Object.assign(fields, { email: optIn, email_opt_in: true });
+      // Waitlist: an email just to hear if a spot opens. Not a host-email opt-in (groups only take opted-in emails).
+      else if (status === 'wait' && cleanEmail(body.email)) Object.assign(fields, { email: cleanEmail(body.email) });
       const { data, error } = back
         ? await db.from('play_rsvps').update(fields).eq('id', back.id).select('id').single()
         : await db.from('play_rsvps').insert({ event_id: row.id, ...fields }).select('id').single();
@@ -225,7 +235,7 @@ export async function act(c: string, key: string | null, body: Body): Promise<{ 
     case 'leave': {
       if (!mine) throw new PlayError('You are not on this one.');
       await db.from('play_rsvps').update({ status: 'out', checked_in_at: null, checked_in_by: null }).eq('id', mine.id);
-      if (row.status === 'open') { await promoteWaitlist(row); await nearbyNeedOne(row.code).catch(() => {}); }
+      if (row.status === 'open') { await promoteWaitlist(row, mine.status === 'in' ? mine.name : null); await nearbyNeedOne(row.code).catch(() => {}); }
       if (row.status === 'live') await mutate(row, outOfMixer(mine.id));
       return {};
     }
@@ -256,7 +266,7 @@ export async function act(c: string, key: string | null, body: Body): Promise<{ 
       await db.from('play_rsvps').update({ status: 'out', checked_in_at: null, checked_in_by: null }).eq('id', id).eq('event_id', row.id);
       if (row.status === 'open') await nearbyNeedOne(row.code).catch(() => {});
       if (row.status === 'live') await mutate(row, outOfMixer(id));
-      else await promoteWaitlist(row);
+      else { const gone = rs.find((r) => r.id === id); await promoteWaitlist(row, gone?.status === 'in' ? gone.name : null); }
       return {};
     }
     case 'checkin':
@@ -501,6 +511,8 @@ export async function act(c: string, key: string | null, body: Body): Promise<{ 
       const recap = await callTheGame(named, fresh.title, spice, crown).catch((e) => { console.error('[play] recap failed', e); return null; });
       if (recap) await mutate(fresh, (r) => ({ state: { ...r.state, recap } }));
       if (action === 'end' && crown) await crownChanged(crown.place, crown.before, crown.after).catch((e) => console.error('[play] crown alert failed', e));
+      // A weekly game posts next week's the moment it ends (and emails last week's regulars first).
+      if (action === 'end' && fresh.repeat_weekly) await autoNext((await loadRow(c))!);
       return {};
     }
     case 'recap_me': {
@@ -642,7 +654,23 @@ async function makeNext(row: Row, rs: Awaited<ReturnType<typeof loadRsvps>>, aut
   if (host) await db.from('play_rsvps').update({ player_key: row.host_key }).eq('player_key', made.hostKey);
   await mutate(row, (r) => ({ state: { ...r.state, nextCode: made.code, weeklyPaywall: false } }));
   if (row.listed) await nearbyNeedOne(made.code).catch(() => {});
+  // Regulars first: this week's players who asked for the host's game emails get next week's link.
+  if (!next || Date.parse(next) > Date.now()) {
+    const n = await inviteRegulars({ code: made.code, title: row.title, sport: row.sport, location: row.location ?? null, host_name: row.host_name, starts_at: next, when_text: next ? null : row.when_text }, rs)
+      .catch((x) => { console.error('[play] inviteRegulars failed', row.code, x); return 0; });
+    if (n) await mutate((await loadRow(row.code))!, (r) => ({ state: { ...r.state, regularsInvited: n } })).catch(() => {});
+  }
   return made.code;
+}
+
+/** Weekly series: make next week's game; a needed pass shows as a host notice instead of an error. */
+async function autoNext(row: Row) {
+  if (!row.repeat_weekly || row.state?.nextCode) return;
+  await makeNext(row, await loadRsvps(row.id), true).catch(async (x) => {
+    const msg = x instanceof Error ? x.message : String(x);
+    if (msg === 'paywall') { if (!row.state?.weeklyPaywall) await mutate(row, (r) => ({ state: { ...r.state, weeklyPaywall: true } })); }
+    else console.error('[play] weekly next failed', row.code, msg);
+  });
 }
 
 /** A weekly game makes next week's once it's been played (ended, or 4 hours past its start). */

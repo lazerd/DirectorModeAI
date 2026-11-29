@@ -242,8 +242,10 @@ function JoinBox({ e, act, busy, here }: { e: PlayEvent; act: (b: Record<string,
     if (!name.trim()) return;
     setName(name.trim());
     setMyLevel(e.sport, lvl);
-    if (optIn && email.trim()) { try { localStorage.setItem('cc_email', email.trim()); } catch { /* */ } }
-    await act({ action: 'join', name: name.trim(), gender: g || null, team: team || null, level_num: lvl, here: !!here, ...(optIn && email.trim() ? { email: email.trim(), email_opt_in: true } : {}) });
+    if ((optIn || full) && email.trim()) { try { localStorage.setItem('cc_email', email.trim()); } catch { /* */ } }
+    // Waitlist: an email (if given) is only to say "you're in" when a spot opens, unless they also ticked game emails.
+    const mail = optIn && email.trim() ? { email: email.trim(), email_opt_in: true } : full && email.trim() ? { email: email.trim() } : {};
+    await act({ action: 'join', name: name.trim(), gender: g || null, team: team || null, level_num: lvl, here: !!here, ...mail });
   };
   const [more, setMore] = useState<'' | 'level' | 'email'>('');
   const off = note === 'below' || note === 'above';
@@ -261,6 +263,10 @@ function JoinBox({ e, act, busy, here }: { e: PlayEvent; act: (b: Record<string,
       <form className="mt-3 grid gap-2" onSubmit={(x) => { x.preventDefault(); go(); }}>
         <input value={name} onChange={(x) => setN(x.target.value)} placeholder="First name + last initial" aria-label="Your name" maxLength={40}
           className="w-full rounded-xl border bg-white px-3 py-3 text-[16px] outline-none" style={{ borderColor: C.line }} />
+        {full && !optIn && (
+          <input type="email" value={email} onChange={(x) => setEmail(x.target.value)} placeholder="Email me if a spot opens (optional)" aria-label="Email if a spot opens" autoComplete="email" maxLength={200}
+            className="w-full rounded-xl border bg-white px-3 py-3 text-[16px] outline-none" style={{ borderColor: C.line }} />
+        )}
         <button disabled={!!busy || !name.trim()} className="flex h-14 items-center justify-center rounded-2xl text-[17px] font-semibold disabled:opacity-50" style={{ background: C.lime, color: C.ink }}>
           {busy === 'join' ? <Loader2 className="h-5 w-5 animate-spin" /> : here || e.status === 'live' ? 'I’m here' : full ? 'Waitlist' : 'I’m in'}
         </button>
@@ -406,7 +412,7 @@ export function OpenView({ e, meName, busy, act, code, hereLink }: { e: PlayEven
       {me && e.isHost ? null : me ? (
         <section className="mt-4 rounded-3xl p-5 shadow-sm" style={{ background: C.lime }}>
           <div className="flex items-center gap-2 text-[19px] font-semibold leading-tight"><Check className="h-5 w-5 shrink-0" />{me.status === 'wait' ? `You're on the waitlist, ${meName}` : `You're in, ${meName}!`}</div>
-          <p className="mt-1 text-[14px]">{me.checked_in_at ? 'You’re checked in. Your court and partner show up here when it starts.' : me.status === 'wait' ? 'If a spot opens you move up automatically. Check back here.' : 'At the courts, tap “I’m here”. This page then shows your court and partner.'}</p>
+          <p className="mt-1 text-[14px]">{me.checked_in_at ? 'You’re checked in. Your court and partner show up here when it starts.' : me.status === 'wait' ? 'If a spot opens you move up automatically, and we email you if you left an address.' : 'At the courts, tap “I’m here”. This page then shows your court and partner.'}</p>
           {me.checked_in_at
             ? <button onClick={() => act({ action: 'checkout' })} className="mt-3 flex items-center gap-1.5 rounded-xl bg-white px-3 py-2 text-[13px] font-semibold"><Check className="h-4 w-4" />Checked in <span className="font-normal" style={{ color: C.muted }}>· undo</span></button>
             : me.status !== 'wait' && <button disabled={!!busy} onClick={() => act({ action: 'checkin' })} className="mt-3 flex h-12 w-full items-center justify-center gap-2 rounded-2xl text-[16px] font-semibold text-white disabled:opacity-60" style={{ background: C.ink }}>{busy === 'checkin' ? <Loader2 className="h-5 w-5 animate-spin" /> : <Check className="h-5 w-5" />}I’m here</button>}
@@ -932,12 +938,17 @@ export function HostPanel({ e, busy, act, hostKey, onMove }: { e: PlayEvent; bus
           <Toggle on={!!e.listed} disabled={!!busy || (!e.listed && e.place_lat == null)} onChange={(v) => act({ action: 'list', on: v }, 'list')}
             title="Let nearby players find it" sub={e.place_lat == null ? 'Pin the place first. Then players near you at this level can find it and tap in.' : 'Shows on “Games near me” while it needs players, and pings nearby players at this level.'} />
           <Toggle on={!!e.repeat_weekly} disabled={!!busy} onChange={(v) => act({ action: 'weekly', on: v }, 'weekly')}
-            title="Every week" sub="Next week’s game makes itself after this one, and a season table keeps score across nights." />
+            title="Every week" sub="When this one ends, next week’s game posts itself and this week’s players get the link first (the ones who asked for game emails). A season table keeps score across nights." />
           {e.repeat_weekly && e.state.weeklyPaywall && !e.state.nextCode && (
             <a href="/play/pass" className="rounded-2xl p-3 text-[14px] font-semibold" style={{ background: C.lime }}>Next week’s game is waiting on a Host Pass. Get one and it’s made right away ›</a>
           )}
         </Fold>
-        {e.state.nextCode && <Link href={`/p/${e.state.nextCode}`} className="mb-3 block rounded-2xl p-3 text-center text-[14px] font-semibold" style={{ background: '#eef1e8' }}>Next week’s game is up ›</Link>}
+        {e.state.nextCode && <Link href={`/p/${e.state.nextCode}`} className="mb-3 block rounded-2xl p-3 text-center text-[14px] font-semibold" style={{ background: '#eef1e8' }}>Next week’s game is up{e.state.regularsInvited ? ` · ${e.state.regularsInvited} regular${e.state.regularsInvited === 1 ? '' : 's'} emailed first` : ''} ›</Link>}
+        {e.status === 'open' && (e.state.moves?.length ?? 0) > 0 && (
+          <div className="mb-3 rounded-2xl p-3 text-[14px]" style={{ background: '#eef1e8' }}>
+            {e.state.moves!.slice(-3).reverse().map((m) => <div key={m.at + m.line}>↑ {m.line}</div>)}
+          </div>
+        )}
         {toolsFold}
       </div>
     </section>
