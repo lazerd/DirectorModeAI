@@ -1,0 +1,1 @@
+{ "name": "clubmode-connector", "version": "0.1.0", "private": true, "main": "connector.js", "dependencies": { "playwright-core": "1.59.1" } }

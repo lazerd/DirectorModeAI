@@ -10,7 +10,9 @@ import { getSupabaseAdmin } from '@/lib/supabase/admin';
  * otherwise get "queued": the worker's result is texted to the line when it lands.
  */
 
-export type BridgeKind = 'clubspot_day' | 'clubspot_block' | 'clubspot_events' | 'clubspot_event_billing' | 'clubspot_find_member' | 'clubspot_tab_charge' | 'clinic_attendance' | 'missed_charges' | 'reimburse';
+export type BridgeKind = 'clubspot_day' | 'clubspot_block' | 'clubspot_events' | 'clubspot_event_billing' | 'clubspot_find_member' | 'clubspot_tab_charge' | 'clinic_attendance' | 'missed_charges' | 'reimburse'
+  // ClubMode Connector (any club's installed program)
+  | 'connector_status' | 'connector_site_check' | 'clubessential_import';
 export interface BridgeJob {
   id: string; kind: BridgeKind; status: 'queued' | 'running' | 'done' | 'failed';
   input: Record<string, unknown>; result: Record<string, unknown> | null; error: string | null;
@@ -45,8 +47,8 @@ export async function waitForJob(id: string, ms = 40_000): Promise<BridgeJob> {
 }
 
 /** Is the worker alive? (It checks in on every poll.) */
-export async function bridgeOnline(): Promise<boolean> {
-  const { data } = await getSupabaseAdmin().from('bridge_workers').select('seen_at').eq('club_id', clubspotClubId()).maybeSingle();
+export async function bridgeOnline(clubId?: string | null): Promise<boolean> {
+  const { data } = await getSupabaseAdmin().from('bridge_workers').select('seen_at').eq('club_id', clubId || clubspotClubId()).maybeSingle();
   const at = (data as { seen_at?: string } | null)?.seen_at;
   return !!at && Date.now() - new Date(at).getTime() < 3 * 60_000;
 }
@@ -59,5 +61,5 @@ export async function runOnBridge(j: Parameters<typeof queueJob>[0], waitMs = 40
   if (done.status === 'failed') return { ok: false as const, error: done.error || 'The club computer hit an error.' };
   // Too slow to answer inline: text the result to the director when the PC finishes.
   await getSupabaseAdmin().from('bridge_jobs').update({ input: { ...(job.input ?? {}), notify: true } }).eq('id', job.id).in('status', ['queued', 'running']);
-  return { ok: true as const, queued: true, jobId: job.id, online: await bridgeOnline() };
+  return { ok: true as const, queued: true, jobId: job.id, online: await bridgeOnline(j.clubId) };
 }

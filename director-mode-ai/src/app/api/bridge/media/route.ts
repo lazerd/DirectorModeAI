@@ -1,12 +1,12 @@
 /** GET ?id= — a texted photo, for the club-computer worker (Bearer BRIDGE_SECRET). */
 import { NextResponse } from 'next/server';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
+import { bridgeCaller } from '@/lib/bridge/auth';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: Request) {
-  const key = process.env.BRIDGE_SECRET;
-  if (!key || req.headers.get('authorization') !== `Bearer ${key}`) return NextResponse.json({ error: 'unauthorized' }, { status: 401 });
+  if (!(await bridgeCaller(req))) return NextResponse.json({ error: 'unauthorized' }, { status: 401 });
   const id = new URL(req.url).searchParams.get('id');
   if (!id) return NextResponse.json({ error: 'id' }, { status: 400 });
   const { data } = await getSupabaseAdmin().from('text_media').select('mime, data').eq('id', id).maybeSingle();

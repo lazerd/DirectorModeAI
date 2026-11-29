@@ -11,6 +11,7 @@ import { sendTo, showTyping, type Channel } from './channels';
 import { buildHuddle, buildRecap, type MenuItem } from './huddle';
 import { fetchMedia, keepMedia, money, readPhoto, type InMedia } from './photos';
 import { queueJob } from '@/lib/bridge/jobs';
+import { claimPairing } from '@/lib/bridge/auth';
 
 /*
  * One message in from a director's phone → what their staff does and says back.
@@ -127,6 +128,16 @@ export async function handleInbound(msg: { channel: Channel; address: string; bo
 
   const ctx = await ctxFor(line);
   if (!ctx) { await say(line, `I can't find the club this line runs. Reconnect at ${APP_URL}/text`, 'system'); return; }
+
+  // ---- pairing a ClubMode Connector (the program on the club computer shows the code)
+  const pair = body.match(/^connect\s+(\d{6})$/i);
+  if (pair) {
+    const r = await claimPairing(pair[1], ctx.clubId, line.user_id);
+    await say(line, r.ok
+      ? `Connected: ${r.host} is now ${ctx.clubName}'s club computer. Next, log in to your club software on it once (the Connector window shows the buttons). Then just text me.`
+      : `That code didn't work or has expired. Open the ClubMode Connector on your computer for a fresh one.`, 'system');
+    return;
+  }
 
   // ---- the huddle on demand
   if (/^(menu|huddle|today|list|what needs me\??)$/i.test(body)) {
