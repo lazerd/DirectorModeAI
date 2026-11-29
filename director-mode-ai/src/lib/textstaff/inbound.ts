@@ -153,8 +153,9 @@ export async function handleInbound(msg: { channel: Channel; address: string; bo
     return;
   }
   if (/^(loud|unpause)$/i.test(body)) {
-    await updateLine(line.id, { morning: true, evening: true });
-    await say(line, 'On: morning huddle and evening recap.', 'system');
+    // Only the morning text comes back: the evening recap stays however it was set (Darrin 11/29/26: no evening).
+    await updateLine(line.id, { morning: true });
+    await say(line, 'On: your morning text is back.', 'system');
     return;
   }
 

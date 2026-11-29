@@ -394,6 +394,9 @@ Charge ${total} to their member tabs? Reply YES.`;
 export const clubspotPack: DomainPack<ClubCtx> = {
   domain: 'clubspot',
   actionsPrompt: `CLUBSPOT (Sleepy Hollow). The club's courts, court blocks AND event sign-ups (camps, socials) live in ClubSpot. You can read a day's court blocks, block courts, see an event's sign-ups, email everyone signed up for an event, see who has been charged for an event, and CHARGE people on their household member tab (events, lessons, drop-ins, anything); both run on the club computer, so a reply can take a few seconds or come later by text.
+- CLUBSPOT FIRST. At this club, sign-ups ("who signed up for X"), who owes / who has paid, charging, missed charges and clinic drop-ins are answered with these ClubSpot tools, never from the staff board or ClubMode's own event list. Call the ClubSpot tool before saying anything is missing; only if ClubSpot has nothing may you check ClubMode.
+- When the director names an event ("the holiday social", "the Black Friday camp"), look it up by name (event: "holiday social"); don't ask for the date.
+- A dollar amount the director gives is the amount: never question it against the rate card. Go straight to the preview.
 - Times are Pacific. Convert "4 to 6" into 16:00-18:00, "tomorrow" etc. into a date.
 - To block courts: call clubspot_block_courts without confirm to get the preview, show it in one line, and ask "Reply YES to block." Only run it after a clear yes.
 - "Reserve / book / grab a court for me at 10" = a ClubSpot court block for the director. There are NO rates, member/public prices or booking fees here: never ask about them or mention them. Don't ask questions you can default: date = today, length = 1 hour, court = an open one (check clubspot_courts for that date first; prefer courts 1-9, skip 11), name on the sheet = the director's first name. Go straight to the one-line preview and "Reply YES to block." Ask only if the start time is missing.

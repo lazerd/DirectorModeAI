@@ -161,7 +161,10 @@ export async function runChat(opts: {
   const routed = await routePacks(client, available.map((p) => p.domain), message, history, page);
   // On /proshop the staff pack always rides along: it's what that page is for.
   const packs = routed.domains
-    ? available.filter((p) => routed.domains!.includes(p.domain) || (p.domain === 'proshop' && page?.startsWith('/proshop')))
+    ? available.filter((p) => routed.domains!.includes(p.domain) || (p.domain === 'proshop' && page?.startsWith('/proshop'))
+      // A ClubSpot club's courts, sign-ups and billing all live there: keep it loaded on every request
+      // so "who owes", "missed charges", "clinic drop-ins" never fall back to the empty staff board (11/29/26).
+      || p.domain === 'clubspot')
     : available;
   const routerUsage = addUsage(emptyUsage(), routed.usage);
   const canAct = packs.length > 0;

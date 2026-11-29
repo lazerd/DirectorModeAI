@@ -50,7 +50,13 @@ function creds(): Creds {
   try {
     return JSON.parse(raw) as Creds;
   } catch {
-    throw new Error('GOOGLE_SERVICE_ACCOUNT_JSON is not valid JSON.');
+    // Pasted keys often carry real line breaks inside "private_key" (11/29/26: the prod value did,
+    // so every calendar read failed). Escape them and try once more.
+    try {
+      return JSON.parse(raw.replace(/("private_key"\s*:\s*")([^"]*)(")/, (_m, a: string, b: string, c: string) => a + b.replace(/\r?\n/g, '\\n') + c)) as Creds;
+    } catch {
+      throw new Error('GOOGLE_SERVICE_ACCOUNT_JSON is not valid JSON.');
+    }
   }
 }
 
