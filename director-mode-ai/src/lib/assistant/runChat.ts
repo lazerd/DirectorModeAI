@@ -148,7 +148,15 @@ export async function runChat(opts: {
   let available = await resolvePacks(user.id, page);
   // A club whose courts live in ClubSpot (Sleepy Hollow): ClubMode's own court sheet is empty
   // there, so court questions go to the ClubSpot pack only.
-  if (available.some((p) => p.domain === 'clubspot')) available = available.filter((p) => p.domain !== 'courts');
+  if (available.some((p) => p.domain === 'clubspot')) {
+    available = available.filter((p) => p.domain !== 'courts');
+    // ClubMode's website court rates/bookings are empty there too: "reserve a court for me at 10"
+    // must become a ClubSpot court block, never "no member rate covers 10-11" (Darrin 11/29/26).
+    const CLUBMODE_COURT_TOOLS = new Set(['list_court_rates', 'quote_court_price', 'list_court_bookings', 'set_court_rate', 'add_court_rate']);
+    available = available.map((p) => p.domain === 'club-site'
+      ? { ...p, toolSchemas: p.toolSchemas.filter((t) => !CLUBMODE_COURT_TOOLS.has(t.name)) }
+      : p);
+  }
   // Only the packs this request needs — see lib/assistant/router.
   const routed = await routePacks(client, available.map((p) => p.domain), message, history, page);
   // On /proshop the staff pack always rides along: it's what that page is for.
