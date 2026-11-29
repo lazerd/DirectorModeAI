@@ -12,6 +12,7 @@ import { buildHuddle, buildRecap, type MenuItem } from './huddle';
 import { fetchMedia, keepMedia, money, readPhoto, type InMedia } from './photos';
 import { queueJob } from '@/lib/bridge/jobs';
 import { claimPairing } from '@/lib/bridge/auth';
+import { tipOfTheDay } from './tips';
 
 /*
  * One message in from a director's phone → what their staff does and says back.
@@ -381,6 +382,7 @@ export async function tick(now = new Date()): Promise<{ morning: number; evening
           parts.push(h.text);
         }
         for (const a of alerts) parts.push(bare(a.text));
+        parts.push(tipOfTheDay(ctx.clubId, today));
         await updateLine(line.id, { menu: h.menu, awaiting: null, last_morning: today });
         await say(line, parts.join(NL), 'huddle');
         await markAlertsSent(line, alerts.map((a) => a.id));
