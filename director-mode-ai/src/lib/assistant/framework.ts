@@ -21,6 +21,12 @@ export interface ToolDef<Ctx> {
   schema: Anthropic.Messages.Tool;
   /** Marks a tool that changes/sends/charges. Gated behind confirm:true. */
   destructive?: boolean;
+  /**
+   * Marks a tool that writes or sends straight away with no preview because it is harmless by
+   * design (a test email to the director, a note on the staff board, a match-day check-in).
+   * Exams and audits (ASSISTANT_DRY_RUN=1) skip it, so a practice run leaves nothing behind.
+   */
+  immediate?: boolean;
   /** Perform the action. For destructive tools this runs only after confirm. */
   run: (input: any, ctx: Ctx) => Promise<ToolResult>;
   /**
@@ -103,7 +109,15 @@ export function bindPack<Ctx>(pack: DomainPack<Ctx>, ctx: Ctx): BoundPack {
          */
         (globalThis as any).__assistantTrace?.getStore?.()?.push({ tool: name, input, result: preview, preview: true });
         if (preview.ok === false) return preview;
+        // A practice run that was told yes: answer as a refusal. Returned as a preview, the model
+        // reported the charge as posted (exam, 11/29/26); it does not argue with ok:false.
+        if (input?.confirm === true) return { ok: false, dryRun: true, error: 'Practice run: nothing was changed.', wouldHaveDone: preview };
         return { ...preview, ok: true, needsConfirm: true };
+      }
+      if (t.immediate && process.env.ASSISTANT_DRY_RUN === '1') {
+        const skipped = { ok: true as const, dryRun: true, note: 'Practice run: nothing was written or sent.' };
+        (globalThis as any).__assistantTrace?.getStore?.()?.push({ tool: name, input, result: skipped, skipped: true });
+        return skipped;
       }
       const out = await t.run(input, ctx);
       (globalThis as any).__assistantTrace?.getStore?.()?.push({ tool: name, input, result: out });

@@ -15,6 +15,9 @@ import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { SMS_NUMBER, smsNumberLabel, telegramBot, telegramReady, type Channel } from '@/lib/textstaff/channels';
 import { newSmsCode, newTelegramCode } from '@/lib/textstaff/inbound';
 import { STAFF_TEXT_CONSENT } from '@/lib/smsConsent';
+import QRCode from 'qrcode';
+import { sendBlock } from '@/lib/usageMeter';
+import { billingFor } from '@/lib/assistant/runChat';
 
 export const dynamic = 'force-dynamic';
 
@@ -41,8 +44,16 @@ export async function GET() {
     .from('text_lines')
     .select('channel, status, address, morning, evening, verified_at, club_id')
     .eq('user_id', c.user.id);
+  // Real texts and typed questions are metered. Say so here, before they connect, instead of
+  // letting a new director text in and hear nothing back.
+  let card: { sms: boolean; answers: boolean; url: string | null; owner: boolean } = { sms: false, answers: false, url: null, owner: true };
+  try {
+    const b = await billingFor(c.user);
+    card = { sms: (await sendBlock(c.user.id, 'sms')) === 'needs_card', answers: !b.exempt && !b.payg, url: b.paygUrl, owner: b.isOwner };
+  } catch { /* the page still works without this note */ }
   return NextResponse.json({
     club: c.ctx.clubName,
+    card,
     smsNumber: smsNumberLabel(),
     telegram: telegramReady() ? telegramBot() : null,
     consent: STAFF_TEXT_CONSENT,
@@ -89,7 +100,10 @@ export async function POST(req: Request) {
     : await db.from('text_lines').insert({ ...row, status: 'pending' });
   if (error) return NextResponse.json({ error: "Couldn't start that. Try again." }, { status: 500 });
   if (channel === 'sms') {
-    return NextResponse.json({ code, number: smsNumberLabel(), href: `sms:${SMS_NUMBER}?&body=${encodeURIComponent(`JOIN ${code}`)}` });
+    const href = `sms:${SMS_NUMBER}?&body=${encodeURIComponent(`JOIN ${code}`)}`;
+    // On a computer: point the phone's camera at this and the text is already written.
+    const qr = await QRCode.toDataURL(href, { margin: 1, width: 220 }).catch(() => null);
+    return NextResponse.json({ code, number: smsNumberLabel(), href, qr });
   }
   return NextResponse.json({ code, href: `https://t.me/${telegramBot()}?start=${code}` });
 }

@@ -6,6 +6,7 @@ import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { resolveActiveClub } from '@/lib/clubs/activeClub';
 import { isPlatformOwnerEmail } from '@/lib/platformOwner';
 import { overMonthlyLimit } from '@/lib/usageMeter';
+import { confirmLock, HELD_NOTE } from '@/lib/assistant/confirmLock';
 import { sendBilledEmail } from '@/lib/email';
 import {
   addUsage,
@@ -21,6 +22,7 @@ import { AI_MONTHLY_CAP_USD } from '@/config/pricing';
 import { buildCheckoutUrl } from '@/lib/lemonsqueezy';
 import { resolveClubCtx } from '@/lib/assistant/clubContext';
 import { houseRulesPrompt, loadHouseRules } from '@/lib/proshop/houseRules';
+import { nowLine } from '@/lib/assistant/clock';
 
 /*
  * Ask Claude's engine, shared by every way a director talks to their staff:
@@ -46,15 +48,23 @@ How to help:
 How your answers look (the chat panel shows plain text, not markdown):
 - No markdown: no **bold**, no # headings, no --- lines, no tables, no emojis. Use short plain lines; a list is lines starting with "- ".
 - Never mention tool or function names. Say what you can do in plain words ("I can enter their WTNs once you have them").
-- Use the counts the tools return. Never state a number you did not get from a tool, and make every total match the list you show.`;
+- Use the counts the tools return. Never state a number you did not get from a tool, and make every total match the list you show.
+
+When you can't do what was asked:
+- Say so in one plain line, name the part you CAN do, and do that part (as a preview if it changes anything). Never go quiet about the part you skipped.
+- Never say something was sent, charged, booked, moved, refunded, saved or scheduled unless a tool result in this conversation says it happened.
+- Don't answer a request to DO something with a list of questions you could settle yourself. Use the house rules and sensible defaults, show the preview, and let the director correct it. Ask only for what you truly cannot know, one question.`;
 
 // Appended whenever the user has at least one active tool pack. Domain-specific
 // guidance is supplied per pack; this covers the rules common to all actions.
 const ACTIONS_PREAMBLE = `You can take real actions in ClubMode using your tools. Rules for every action:
 - PREVIEW BEFORE CHANGING: for any tool that changes, deletes, sends, or charges, first call it WITHOUT confirm to get a preview, tell the user exactly what will happen (names, counts, amounts), and only call it again with confirm:true after they clearly say yes. If a tool result includes "needsConfirm", you are seeing a preview — do not claim it happened.
+- THE PREVIEW COMES FROM THE TOOL. Never write your own "here is what I will do, reply YES" for a court block, an email, a charge or any other change: call the tool without confirm and show what IT returns. A preview you wrote yourself has not been checked against the club's records, and the yes that follows it would act on something nobody verified. Looking something up first (which court is open, who is signed up) is fine; the changing tool's own preview still comes before you ask for the yes.
 - Safe reads and lookups you can just do, then report the answer.
+- AFTER A YES, report only what the tool result says: posted, sent, blocked, saved. If the result says pending, not done, refused, or is still a preview, say exactly that. Never write "done" or "posted" from the yes alone.
 - Do exactly what's asked, then report what you did in one short line.
 - If a tool returns ok:false, tell the user the reason plainly — don't pretend it worked.
+- Don't hunt. If a tool fails or has nothing, do not call it again with small changes more than once; say what you could not read and go on with what you have.
 - For anything your tools don't cover, just help and explain as usual.`;
 
 // Text messages: the director is on their phone, often on court.
@@ -124,6 +134,7 @@ export async function runChat(opts: {
   const { user, message } = opts;
   const page = opts.page?.trim() || undefined;
   const history = opts.history ?? [];
+  const lock = confirmLock(history);
   if (!ANTHROPIC_KEY) return { ok: false, status: 503, message: 'Assistant not configured (missing ANTHROPIC_API_KEY).' };
 
   const bill = await billingFor(user);
@@ -153,9 +164,14 @@ export async function runChat(opts: {
     // ClubMode's website court rates/bookings are empty there too: "reserve a court for me at 10"
     // must become a ClubSpot court block, never "no member rate covers 10-11" (Darrin 11/29/26).
     const CLUBMODE_COURT_TOOLS = new Set(['list_court_rates', 'quote_court_price', 'list_court_bookings', 'set_court_rate', 'add_court_rate']);
+    // Same for ClubMode's own "who owes" and court-use totals: they read ClubMode's class sign-ups and
+    // court sheet, which are empty here, so they would report a confident zero for a busy club.
+    const CLUBMODE_TOTALS = new Set(['who_still_owes', 'court_utilization_by_month']);
     available = available.map((p) => p.domain === 'club-site'
       ? { ...p, toolSchemas: p.toolSchemas.filter((t) => !CLUBMODE_COURT_TOOLS.has(t.name)) }
-      : p);
+      : p.domain === 'ops'
+        ? { ...p, toolSchemas: p.toolSchemas.filter((t) => !CLUBMODE_TOTALS.has(t.name)) }
+        : p);
   }
   // Only the packs this request needs — see lib/assistant/router.
   const routed = await routePacks(client, available.map((p) => p.domain), message, history, page);
@@ -189,8 +205,10 @@ export async function runChat(opts: {
   // The club's house rules (what the director taught the staff) ride on every answer,
   // right after the base prompt and cached with it: they change rarely.
   let houseRules = '';
+  let clubZone = 'America/Los_Angeles';
   try {
     const club = await resolveClubCtx(user.id);
+    if (club?.timeZone) clubZone = club.timeZone;
     // HOUSE_RULES_OFF=1 only for scripts/_staff-eval.ts baseline runs.
     if (club && process.env.HOUSE_RULES_OFF !== '1') houseRules = houseRulesPrompt(club.clubName, await loadHouseRules(club.db, club.clubId));
   } catch { houseRules = ''; }
@@ -204,12 +222,10 @@ export async function runChat(opts: {
     ...packs.map((p) => ({ type: 'text', text: p.actionsPrompt })),
     ...(opts.channel === 'text' ? [{ type: 'text', text: TEXT_CHANNEL }] : []),
     // The model has no clock. Without this it guessed "this week" was late
-    // January (2026-10-09, first live test). Pacific is the default club zone;
-    // packs that need the club's own zone convert from the ISO instant.
-    {
-      type: 'text',
-      text: `Right now it is ${new Date().toLocaleString('en-US', { timeZone: 'America/Los_Angeles', weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' })} Pacific (${new Date().toISOString()}). Resolve "today", "tonight", "this week", "Saturday" from this.`,
-    },
+    // January (2026-10-09, first live test). The club's own date is spelled out,
+    // and no UTC timestamp rides along: at 8pm Pacific the UTC date is already
+    // tomorrow, and the staff called Nov 29 "the 30th, today" (exam, 11/29/26).
+    { type: 'text', text: nowLine(clubZone) },
     ...(page ? [{ type: 'text', text: `The director is currently on this page: ${page}` }] : []),
   ] as unknown as Anthropic.Messages.TextBlockParam[];
 
@@ -240,7 +256,10 @@ export async function runChat(opts: {
           let result: any;
           try {
             const pack = dispatch.get(tu.name);
-            result = pack ? await pack.execute(tu.name, tu.input) : { ok: false, error: `Unknown tool ${tu.name}` };
+            // preview-then-YES, enforced here and not only in the prompt (see confirmLock.ts)
+            const gated = lock.gate(tu.name, tu.input);
+            result = pack ? await pack.execute(tu.name, gated.input) : { ok: false, error: `Unknown tool ${tu.name}` };
+            if (gated.held && result && typeof result === 'object' && result.ok !== false) result = { ...result, needsConfirm: true, notRunYet: HELD_NOTE };
           } catch (e: any) { result = { ok: false, error: e?.message || 'tool failed' }; }
           results.push({ type: 'tool_result', tool_use_id: tu.id, content: JSON.stringify(result) });
         }

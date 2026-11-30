@@ -26,6 +26,7 @@ export const jttPack: DomainPack<JttContext> = {
   tools: JTT_TOOLS.map((schema) => ({
     schema,
     destructive: schema.name === 'remove_player',
+    immediate: schema.name !== 'remove_player' && schema.name !== 'list_today',
     run: (input: any, ctx: JttContext) => executeJttTool(schema.name, input, ctx),
     preview:
       schema.name === 'remove_player'

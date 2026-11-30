@@ -33,6 +33,12 @@ const TG_MAX = 3900;
 
 export interface SendResult { ok: boolean; id?: string; error?: string }
 
+/**
+ * Scripts and tests set TEXT_STAFF_DRY_RUN=1: every message is logged exactly as it would
+ * be sent, and nothing reaches Twilio or Telegram whatever keys happen to be loaded.
+ */
+export const dryRun = () => process.env.TEXT_STAFF_DRY_RUN === '1';
+
 /** Send one message to an address. Logs it. `userId` is who pays (texts are metered). */
 export async function sendTo(
   channel: Channel,
@@ -44,7 +50,8 @@ export async function sendTo(
   if (!text) return { ok: true };
   let res: SendResult;
   try {
-    if (channel === 'telegram') res = await sendTelegram(address, text);
+    if (dryRun()) res = { ok: true, id: 'dry-run' };
+    else if (channel === 'telegram') res = await sendTelegram(address, text);
     else res = await sendSmsMsg(opts.userId ?? null, address, smsWording(text, opts.kind));
   } catch (e) {
     res = { ok: false, error: (e as Error).message };
@@ -85,7 +92,7 @@ async function sendTelegram(chatId: string, body: string): Promise<SendResult> {
 
 /** "Typing…" while the staff think (Telegram only; SMS has no such thing). */
 export async function showTyping(channel: Channel, address: string) {
-  if (channel !== 'telegram' || !TG_TOKEN()) return;
+  if (channel !== 'telegram' || !TG_TOKEN() || dryRun()) return;
   await fetch(`https://api.telegram.org/bot${TG_TOKEN()}/sendChatAction`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

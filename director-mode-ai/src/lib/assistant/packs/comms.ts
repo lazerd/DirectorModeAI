@@ -962,6 +962,7 @@ const sendTool: ToolDef<Ctx> = {
 
 const testTool: ToolDef<Ctx> = {
   schema: T_TEST,
+  immediate: true,
   async run(input, ctx) {
     const denied = canWrite(ctx);
     if (denied) return denied;

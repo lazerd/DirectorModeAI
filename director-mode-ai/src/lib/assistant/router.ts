@@ -28,6 +28,7 @@ export const PACK_SUMMARIES: Record<string, string> = {
   clubspot: 'ClubSpot (this club runs courts AND event sign-ups there): what is on the courts / booked / blocked on a date, block courts, reserve / book a court for me, which courts are free; camps/socials/events: who signed up, email the participants of an event or camp; BILLING: who has been charged / who owes for an event, charge people (events, lessons, drop-ins) on their member tab; charge my lessons from my calendar today; missed charges / what did I miss charging / charge the missed ones; team clinic attendance is in / bill the clinic drop-ins (ladies B/C, mens); what is on my calendar',
   proshop: 'the Pro Shop AI staff page: talk to a staff member, give the staff an order, what is on the board or waiting for a yes',
   houserules: 'teach the staff: remember a rule, from now on / always / never, a correction of how this club does things; list or forget house rules',
+  billmath: 'work out a bill from numbers the director gives: junior class bills for the month from each class count per kid (price tiers, sibling discount, one bill per family), split a shared team fee by matches played',
   ops: 'how are we doing / board-meeting numbers, revenue for a class or event, who still owes money, court utilization by month; stringing jobs (log a job, ready/overdue rackets, email ready, restring nudge, mark jobs or stringer paid); maintenance work orders (add, what is open, mark done) and daily checklist',
 };
 

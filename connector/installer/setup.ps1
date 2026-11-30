@@ -17,6 +17,9 @@ foreach ($dir in @([Environment]::GetFolderPath('Programs'), [Environment]::GetF
   $s.TargetPath = 'wscript.exe'; $s.Arguments = "`"$dest\launch.vbs`" --show"; $s.WorkingDirectory = $dest
   $s.IconLocation = "$dest\node.exe,0"; $s.Save()
 }
+# A Start menu entry that removes it completely (program, saved logins, pairing).
+$s = $ws.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Programs')) 'Remove ClubMode Connector.lnk'))
+$s.TargetPath = 'powershell.exe'; $s.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$dest\uninstall.ps1`""; $s.WorkingDirectory = $env:TEMP; $s.Save()
 
 # Run it now: the page opens with the pairing code.
 Start-Process wscript.exe -ArgumentList "`"$dest\launch.vbs`" --show"

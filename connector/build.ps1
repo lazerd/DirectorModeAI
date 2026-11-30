@@ -10,7 +10,7 @@ New-Item -ItemType Directory -Force -Path "$stage\app" | Out-Null
 # The app: this computer's node.exe (official Node.js build, MIT), the connector, playwright-core
 # (drives the club's own Chrome or Edge; no browser download).
 Copy-Item (Get-Command node).Source "$stage\app\node.exe"
-Copy-Item "$root\connector.js", "$root\package.json", "$root\installer\launch.vbs" "$stage\app\"
+Copy-Item "$root\connector.js", "$root\package.json", "$root\installer\launch.vbs", "$root\installer\uninstall.ps1" "$stage\app\"
 Copy-Item -Recurse "$root\node_modules" "$stage\app\node_modules"
 Compress-Archive -Path "$stage\app\*" -DestinationPath "$stage\payload.zip" -Force
 Copy-Item "$root\installer\setup.ps1", "$root\installer\setup.cmd" $stage

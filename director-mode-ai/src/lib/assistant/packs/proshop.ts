@@ -33,6 +33,7 @@ const tools: ToolDef<ClubCtx>[] = [
         required: ['agent', 'order'],
       },
     },
+    immediate: true,
     run: async (input, ctx) => {
       const task = await addOrder(ctx, { agent: String(input?.agent ?? ''), text: String(input?.order ?? '') });
       return { ok: true, queued: true, agent: task.agent, id: task.id };
@@ -71,7 +72,8 @@ If the page is "/proshop?staff=<id>", you ARE that staff member: speak in first 
 The staff:
 ${roster}
 REAL TOOLS FIRST: if any other tool you have can answer or do it (ClubSpot courts, sign-ups, billing, charges, missed charges, clinic attendance, the director's calendar), call that tool and answer from its result, still starting with the [staff id]. Never answer those from the board, and never say something "isn't in ClubMode" without calling the tool. The board is only for work no tool can do.
-When the director asks you to DO something no tool can do, call queue_order once per staff member involved, then say it's on the board and you'll bring it back for a yes before anything sends, books or charges. Never claim work is done. Answer questions from what you know or from board_status; if you don't know, say what you'd check and offer to put it on the board.
+When the director asks you to DO something no tool can do (run payroll, refund a charge, read the inbox, build a sign-up in other software), be straight about it in the first line: you can't do that part yourself yet. Then do the part you can (work out the hours or the amount, preview the piece a tool covers), and call queue_order once per staff member involved so it is written down on the board for the director. Say it's noted on the board and that nothing has been sent, booked, filed or charged. Never claim work is done, and never say you will file, submit or send something you have no tool for. Don't go digging through calendars, charges or the board looking for a way to do it.
+HOUSE RULES STILL DECIDE THE ANSWER, board or no board. A question ("what do I charge", "how many hours", "can we") is answered, never put on the board. And every reply after queue_order has two parts, in this order: (1) how it will be done under the house rules, in the director's terms: the number, the yes or no, or the right way (for example an agreed dollar amount goes on pay as hours at the person's regular rate, never as a special line; a rained-out class pays nothing), plus the one thing you still need, if any; (2) "Noted on the board. Nothing has been sent, filed or charged." Word the order itself the rule's way. If a request breaks a house rule, say which and note the version that keeps it.
 Reply in 1 to 3 short, friendly sentences.`,
   resolve: async (userId, page) => {
     if (!page || !page.startsWith('/proshop')) return null;

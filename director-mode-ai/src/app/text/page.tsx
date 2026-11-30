@@ -10,7 +10,16 @@ import { useCallback, useEffect, useState } from 'react';
 import { STAFF_TEXT_CONSENT } from '@/lib/smsConsent';
 
 type LineOut = { channel: 'sms' | 'telegram'; status: 'pending' | 'active' | 'stopped'; to: string | null; morning: boolean; evening: boolean; otherClub: boolean };
-type State = { club: string; smsNumber: string; telegram: string | null; consent: string; lines: LineOut[] };
+type Card = { sms: boolean; answers: boolean; url: string | null; owner: boolean };
+type State = { club: string; smsNumber: string; telegram: string | null; consent: string; lines: LineOut[]; card?: Card };
+
+// The tick survives the trip through sign-in and club setup (same browser tab), so nobody
+// agrees twice. It is still their own tick on this page's wording.
+const AGREED_KEY = 'cm_text_agreed';
+const RESUME_KEY = 'cm_text_resume';
+const stored = (k: string) => { try { return window.sessionStorage.getItem(k) === '1'; } catch { return false; } };
+const store = (k: string, on: boolean) => { try { on ? window.sessionStorage.setItem(k, '1') : window.sessionStorage.removeItem(k); } catch { /* private mode */ } };
+const onPhone = () => typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
 
 const C = { bg: '#F4EEE2', card: '#FFFDF8', ink: '#17301F', mute: '#5A6657', line: '#E2D8C4', green: '#1F4D3A', ball: '#D7F25A' };
 const card: React.CSSProperties = { background: C.card, border: `1px solid ${C.line}`, borderRadius: 18, padding: 20, marginBottom: 16 };
@@ -21,8 +30,10 @@ export default function TextPage() {
   const [s, setS] = useState<State | null>(null);
   const [signin, setSignin] = useState(false);
   const [needsClub, setNeedsClub] = useState(false);
-  const [agreed, setAgreed] = useState(false);
-  const [join, setJoin] = useState<{ channel: 'sms' | 'telegram'; code: string; href: string } | null>(null);
+  const [agreed, setAgreedState] = useState(false);
+  const setAgreed = (on: boolean) => { setAgreedState(on); store(AGREED_KEY, on); };
+  useEffect(() => { if (stored(AGREED_KEY)) setAgreedState(true); }, []);
+  const [join, setJoin] = useState<{ channel: 'sms' | 'telegram'; code: string; href: string; qr?: string | null } | null>(null);
   const [err, setErr] = useState('');
 
   const load = useCallback(async () => {
@@ -45,14 +56,22 @@ export default function TextPage() {
   const active = (ch: 'sms' | 'telegram') => line(ch)?.status === 'active' && !!line(ch)?.to;
   useEffect(() => { if (join && active(join.channel)) setJoin(null); }); // eslint-disable-line react-hooks/exhaustive-deps
 
-  async function start(channel: 'sms' | 'telegram') {
+  async function start(channel: 'sms' | 'telegram', ok = agreed) {
     setErr('');
-    const r = await fetch('/api/text/link', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ channel, agreed }) });
+    const r = await fetch('/api/text/link', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ channel, agreed: ok }) });
     const j = await r.json();
     if (!r.ok) { setErr(j.error || 'Could not start.'); return; }
-    setJoin({ channel, code: j.code, href: j.href });
+    setJoin({ channel, code: j.code, href: j.href, qr: j.qr });
     if (channel === 'telegram') window.open(j.href, '_blank');
+    // On a phone, one tap does it: their texting app opens with the message already written.
+    else if (onPhone()) window.location.href = j.href;
   }
+  // Back from sign-in or club setup with the box already ticked: pick up where they left off.
+  useEffect(() => {
+    if (!s || join || !stored(RESUME_KEY)) return;
+    store(RESUME_KEY, false);
+    if (stored(AGREED_KEY) && !active('sms')) start('sms', true);
+  }, [s]); // eslint-disable-line react-hooks/exhaustive-deps
   async function patch(channel: string, body: Record<string, unknown>) {
     await fetch('/api/text/link', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ channel, ...body }) });
     load();
@@ -89,7 +108,7 @@ export default function TextPage() {
           <input type="checkbox" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} style={{ marginTop: 3 }} />
           <span>{STAFF_TEXT_CONSENT} <a href="/sms" style={{ color: C.green }}>Details</a> · <a href="/privacy" style={{ color: C.green }}>Privacy</a> · <a href="/terms" style={{ color: C.green }}>Terms</a></span>
         </label>
-        <a style={{ ...btn, opacity: agreed ? 1 : 0.45, pointerEvents: agreed ? 'auto' : 'none' }} href="/login?next=/text">Sign in to connect my phone</a>
+        <a style={{ ...btn, opacity: agreed ? 1 : 0.45, pointerEvents: agreed ? 'auto' : 'none' }} href="/login?next=/text" onClick={() => store(RESUME_KEY, true)}>Sign in to connect my phone</a>
       </div>
       <p style={{ color: C.mute, fontSize: 14 }}>Only for directors of clubs on ClubMode. Members never get these texts.</p>
     </>,
@@ -98,7 +117,7 @@ export default function TextPage() {
     <div style={card}>
       <div style={{ fontWeight: 900, fontSize: 18, marginBottom: 6 }}>First, set up your club</div>
       <p style={{ margin: '0 0 14px', color: C.mute }}>Your staff work for a club. Name yours (about a minute), then come back here to connect your phone.</p>
-      <a style={btn} href="/start?next=/text">Set up my club</a>
+      <a style={btn} href="/start?next=/text" onClick={() => store(RESUME_KEY, true)}>Set up my club</a>
     </div>,
   );
   if (!s) return wrap(<p style={{ color: C.mute }}>{err || 'Loading…'}</p>);
@@ -111,7 +130,7 @@ export default function TextPage() {
         {l.otherClub ? ' (a different club than the one you have open now)' : ''}
       </p>
       <label style={{ display: 'flex', gap: 10, alignItems: 'center', marginBottom: 8 }}>
-        <input type="checkbox" checked={l.morning} onChange={(e) => patch(ch, { morning: e.target.checked })} /> Morning huddle, 7am
+        <input type="checkbox" checked={l.morning} onChange={(e) => patch(ch, { morning: e.target.checked })} /> Morning text, 7am
       </label>
       <label style={{ display: 'flex', gap: 10, alignItems: 'center', marginBottom: 14 }}>
         <input type="checkbox" checked={l.evening} onChange={(e) => patch(ch, { evening: e.target.checked })} /> Evening recap, 6pm (only when something happened)
@@ -127,14 +146,32 @@ export default function TextPage() {
     <>
       {err && <p style={{ color: '#B23B3B', fontWeight: 700 }}>{err}</p>}
 
+      {/* Connected, but typed questions are metered: say it here, where the text sends them. */}
+      {s.card?.answers && (active('sms') || active('telegram')) && (
+        <div style={card}>
+          <div style={{ fontWeight: 900, fontSize: 18, marginBottom: 6 }}>One thing left: a card on file</div>
+          <p style={{ margin: '0 0 12px', color: C.mute }}>
+            Your morning list, MENU, YES and SKIP already work. For your staff to answer what you type in your own words, your club needs a card on file. It costs a few cents per answer.
+          </p>
+          {s.card.url ? <a style={btn} href={s.card.url}>Add a card</a> : <p style={{ margin: 0, fontWeight: 700 }}>{s.card.owner ? 'Card checkout is not open yet.' : 'Your club owner can add it.'}</p>}
+        </div>
+      )}
+
       {active('sms') ? lineCard('sms', line('sms')!) : (
         <div style={card}>
           <div style={{ fontWeight: 900, fontSize: 18, marginBottom: 6 }}>Text messages</div>
           {join?.channel === 'sms' ? (
             <>
-              <p style={{ margin: '0 0 12px' }}>From your phone, text <b>JOIN {join.code}</b> to <b>{s.smsNumber}</b>.</p>
+              <p style={{ margin: '0 0 12px' }}>One last step: from your phone, text <b>JOIN {join.code}</b> to <b>{s.smsNumber}</b>.</p>
               <a style={btn} href={join.href}>Open my texts</a>
-              <p style={{ color: C.mute, fontSize: 14, margin: '12px 0 0' }}>On a computer? Type it into your phone. This page updates once it connects. The code works for 30 minutes.</p>
+              {join.qr && !onPhone() && (
+                <div style={{ margin: '14px 0 0' }}>
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={join.qr} alt="Scan with your phone's camera to open the text, already written" width={160} height={160} style={{ borderRadius: 10, border: `1px solid ${C.line}` }} />
+                  <p style={{ color: C.mute, fontSize: 14, margin: '6px 0 0' }}>On a computer? Point your phone&rsquo;s camera here. The text is already written: just press send.</p>
+                </div>
+              )}
+              <p style={{ color: C.mute, fontSize: 14, margin: '12px 0 0' }}>Your staff texts back within a minute, and this page updates by itself. The code works for 30 minutes. <button style={{ ...ghost, padding: '2px 10px', fontSize: 13 }} onClick={() => start('sms')}>New code</button></p>
             </>
           ) : (
             <>
@@ -143,6 +180,13 @@ export default function TextPage() {
                 <span>{s.consent} <a href="/sms" style={{ color: C.green }}>Details</a> · <a href="/privacy" style={{ color: C.green }}>Privacy</a> · <a href="/terms" style={{ color: C.green }}>Terms</a></span>
               </label>
               <button style={{ ...btn, opacity: agreed ? 1 : 0.45 }} disabled={!agreed} onClick={() => start('sms')}>Connect my phone</button>
+              {s.card?.sms && (
+                <p style={{ color: C.mute, fontSize: 14, margin: '12px 0 0' }}>
+                  Real texts cost 3¢ each, so your club needs a card on file first or your staff can&rsquo;t text you back.{' '}
+                  {s.card.url ? <a href={s.card.url} style={{ color: C.green, fontWeight: 800 }}>Add a card</a> : s.card.owner ? null : 'Your club owner can add one.'}
+                  {s.telegram ? ' Or use Telegram below: it is free.' : ''}
+                </p>
+              )}
             </>
           )}
         </div>
@@ -167,9 +211,10 @@ export default function TextPage() {
         <div style={{ fontWeight: 900, marginBottom: 6 }}>What to text</div>
         <ul style={{ margin: 0, paddingLeft: 18, color: C.mute, lineHeight: 1.7 }}>
           <li>MENU: what needs you right now</li>
-          <li>1, 2, 3…: open an item from the huddle, then YES or SKIP</li>
-          <li>Anything: &ldquo;remind everyone for Friday&rsquo;s clinic&rdquo;</li>
-          <li>QUIET / LOUD: scheduled texts off / on</li>
+          <li>1, 2, 3…: see one thing from the list, then YES or SKIP</li>
+          <li>Anything, in your own words: &ldquo;remind everyone for Friday&rsquo;s clinic&rdquo;</li>
+          <li>QUIET / LOUD: morning text off / on</li>
+          <li>STOP: end all texts. HELP: help</li>
         </ul>
       </div>
     </>,

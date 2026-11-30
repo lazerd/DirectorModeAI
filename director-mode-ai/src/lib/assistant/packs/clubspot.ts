@@ -1,6 +1,6 @@
 import type { DomainPack, ToolDef } from '../framework';
 import { resolveClubCtx, type ClubCtx } from '../clubContext';
-import { clubspotClubId, runOnBridge } from '@/lib/bridge/jobs';
+import { clubspotClubId, queueJob, runOnBridge as runOnBridgeLive, waitForJob } from '@/lib/bridge/jobs';
 import { MANAGER_ROLES } from '../clubContext';
 import { sendBilledEmails } from '@/lib/email';
 import { readDayEvents } from '@/lib/lessons/dayEvents';
@@ -14,6 +14,20 @@ import { readDayEvents } from '@/lib/lessons/dayEvents';
  * Court 11 rule (Darrin 10/27/26): 11A and 11B can't be blocked on their own in ClubSpot,
  * so any 11A/11B request blocks all of Court 11, and the preview says so.
  */
+
+/*
+ * Exams and audits run with ASSISTANT_DRY_RUN=1. They may READ ClubSpot like any request, but
+ * two things must never happen from one: a job that changes ClubSpot (a court block, a charge),
+ * and a slow read being flagged to text its answer to the director later.
+ */
+const BRIDGE_WRITES = new Set(['clubspot_block', 'clubspot_tab_charge', 'reimburse']);
+const runOnBridge: typeof runOnBridgeLive = async (j, waitMs = 40_000) => {
+  if (process.env.ASSISTANT_DRY_RUN !== '1') return runOnBridgeLive(j, waitMs);
+  if (BRIDGE_WRITES.has(j.kind)) return { ok: false as const, error: 'Dry run: nothing was changed in ClubSpot.' };
+  const done = await waitForJob((await queueJob(j)).id, waitMs);
+  if (done?.status === 'done') return { ok: true as const, result: done.result ?? {} };
+  return { ok: false as const, error: done?.error || 'The club computer did not answer in time.' };
+};
 
 const YMD = /^\d{4}-\d{2}-\d{2}$/;
 const HHMM = /^([01]?\d|2[0-3]):([0-5]\d)$/;
@@ -63,7 +77,7 @@ const tools: ToolDef<ClubCtx>[] = [
   {
     schema: {
       name: 'clubspot_block_courts',
-      description: "Block courts at Sleepy Hollow in ClubSpot (a court time block with a name, e.g. 'Holiday Social'). Preview first; only run after the director says yes. Runs on the club computer.",
+      description: "Block courts at Sleepy Hollow in ClubSpot (a court time block with a name, e.g. 'Holiday Social'). ALWAYS call it once WITHOUT confirm first: that blocks nothing and returns the one-line preview to show the director. Call it again with confirm:true only after the director says yes. Runs on the club computer.",
       input_schema: {
         type: 'object',
         properties: {
@@ -398,13 +412,18 @@ export const clubspotPack: DomainPack<ClubCtx> = {
 - When the director names an event ("the holiday social", "the Black Friday camp"), look it up by name (event: "holiday social"); don't ask for the date.
 - A dollar amount the director gives is the amount: never question it against the rate card. Go straight to the preview.
 - Times are Pacific. Convert "4 to 6" into 16:00-18:00, "tomorrow" etc. into a date.
-- To block courts: call clubspot_block_courts without confirm to get the preview, show it in one line, and ask "Reply YES to block." Only run it after a clear yes.
-- "Reserve / book / grab a court for me at 10" = a ClubSpot court block for the director. There are NO rates, member/public prices or booking fees here: never ask about them or mention them. Don't ask questions you can default: date = today, length = 1 hour, court = an open one (check clubspot_courts for that date first; prefer courts 1-9, skip 11), name on the sheet = the director's first name. Go straight to the one-line preview and "Reply YES to block." Ask only if the start time is missing.
+- To block courts: call clubspot_block_courts without confirm to get the preview, show it in one line, and ask "Reply YES to block." Only run it after a clear yes. Checking clubspot_courts for an open court is not the preview: the clubspot_block_courts call (no confirm) is. Never type "Reply YES to block" before that call has come back.
+- "Reserve / book / grab a court for me at 10" = a ClubSpot court block for the director. There are NO rates, member/public prices or booking fees here: never ask about them or mention them. Don't ask questions you can default: date = today, length = 1 hour, court = an open one (check clubspot_courts for that date first; prefer courts 1-9, skip 11), name on the sheet = the director's first name. Go straight to the preview (the clubspot_block_courts call without confirm, with those defaults filled in) and "Reply YES to block." Ask only if the start time is missing. If the director then changes the time or length, call it again without confirm for the new preview.
 - "Email the people in this morning's camp" = clubspot_email_event with today's date: write the email yourself from what the director said, preview it (subject, message, how many people), and ask "Reply YES to send."
 - BILLING IS YOURS. "Who has been charged for the camp" = clubspot_event_billing. "Charge anyone who hasn't been charged" = clubspot_charge_event (preview the who/how much list, then "Reply YES to charge."). "Charge Max $90 for today's lesson" = clubspot_charge_member. Never say you cannot see or post ClubSpot charges: you can. When a billing preview has sayExactly, send that text as your reply (you may drop the Paid line only if the director did not ask who paid). Text format: short lines, one person per line. Charges go on the member tab and go out on the monthly statement; a mistake is reversed in ClubSpot.
 - "What did I miss charging?" / "any missed charges" / "charge the missed ones" = missed_charges, then ONE clubspot_charge_member preview of its toCharge list exactly as given (keep each date so the tab shows the day), plus clubspot_charge_event for any unpaidEvents. Mention GUESS amounts and needsYou items in one short line. If nothing is missed, say so in one line.
 - "Attendance is in for tonight's clinic, bill away" / "charge whoever needs to be charged from the B clinic" = clinic_attendance_billing for that date, then ONE clubspot_charge_member preview of its toCharge list exactly as given (person, amount, what, date, product). Never add registered people, make-ups, already-charged or written-off ones; list those in one short line after the preview. If toCharge is empty, say nobody owes and why. Anything older than a week is written off: never bill it.
 - "Charge my lessons from today" (or a date) = my_calendar_day, then ONE clubspot_charge_member preview with every lesson to charge. Use the house-rule rates; a $ amount in the title wins; "each" means per player; semi = each player pays the semi rate. Skip events that say don't charge / paid / Venmo / Zelle, personal or admin events, clinics that bill elsewhere, and anyone the house rules say never to charge. Mark any amount you guessed with (guess). After the preview list what you skipped and why in one line.
+- "Make sure courts 3-6 are reserved for the holiday social" = look first: clubspot_courts for that date. If the block is there, say so (courts and times). If it is missing or short, go straight to the clubspot_block_courts preview for what is missing. When the event is in ClubSpot or the house rules, take its date and time from there; never invent a time.
+- A captain moved a match / "move the block": you can add the new block (preview it) but you cannot remove, shorten or change an existing block yet (asked to take a block or one court off the sheet: say that first, whether or not you can see the block). Say that in one line: the old block has to be deleted in ClubSpot, and name it (courts, day, time).
+- NOT IN YOUR REACH YET at this club, so say so in one plain line and offer the nearest thing you can do: refunding or reversing a charge (it is removed from the tab in ClubSpot before the monthly statement runs); creating or changing a ClubSpot event, class or camp sign-up; removing or moving a court block; running payroll, seeing the pay sheet or filing anything with the accountant (you can work out hours or an amount from numbers the director gives you; do not look through calendars or charges to rebuild a pay period); reading the director's email inbox; monthly junior billing straight from the attendance sheet (if the director gives each kid's class count you work out the family bills and preview the charges).
+- Club totals (court use by month, revenue, member counts, who owes overall) are NOT in ClubMode for this club because courts and billing live in ClubSpot. Never report a ClubMode zero or an empty list as the club's number. Say you can't total that yet, and offer what you can read: one day's court sheet, one event's sign-ups and who owes for it, the missed-charges check.
+- REIMBURSEMENTS start with a PHOTO of the receipt texted to the staff: it is read back, and sent to the accountant only after a YES. Asked to reimburse something with no photo, ask for the photo of the receipt in one line; never say it was filed.
 - If a result says pending, tell the director it's on the way and you'll text when it's done. Never claim it happened.`,
   resolve: async (userId) => {
     const ctx = await resolveClubCtx(userId);

@@ -6,7 +6,6 @@
 import { clubspotClubId } from '@/lib/bridge/jobs';
 
 const ANY_CLUB = [
-  'Text me a photo of a receipt and I\'ll fill out the reimbursement and send it in.',
   'Text me a photo of a clinic sign-in sheet and I\'ll read the names back.',
   'Text MENU any time to see what needs you.',
   'Text QUIET to pause the morning text. LOUD turns it back on.',
@@ -14,6 +13,8 @@ const ANY_CLUB = [
 
 /** Sleepy Hollow runs on ClubSpot through the club computer, so these work only there. */
 const CLUBSPOT_CLUB = [
+  // Receipts are filed by the club computer, and only Sleepy Hollow's is set up for it.
+  'Text me a photo of a receipt and I\'ll fill out the reimbursement and send it in.',
   'Ask "What\'s on the courts Friday?" and I\'ll pull the ClubSpot court blocks.',
   'Text "Block courts 1-4 Saturday 9-12 for the junior social" and I\'ll set it up in ClubSpot after you say YES.',
   'Ask "Who signed up for the holiday social?" for the ClubSpot sign-up list.',

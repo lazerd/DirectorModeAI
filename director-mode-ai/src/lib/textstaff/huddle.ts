@@ -1,4 +1,5 @@
 import type { ClubCtx } from '@/lib/assistant/clubContext';
+import { clip } from './words';
 import { staffById } from '@/lib/proshop/staff';
 import {
   CLINIC_PROGRAM_COLS, alreadySent, meetsOn, regularsFor, signupsFor, spotsLeft, startLabel,
@@ -14,8 +15,12 @@ import {
  */
 
 export type MenuItem =
-  | { n: number; kind: 'task'; ref: { id: string }; label: string }
-  | { n: number; kind: 'clinic_reminder' | 'clinic_spots'; ref: { program: string; date: string }; label: string };
+  | { n: number; kind: 'task'; ref: { id: string }; label: string; at?: string }
+  | { n: number; kind: 'clinic_reminder' | 'clinic_spots'; ref: { program: string; date: string }; label: string; at?: string };
+
+/** A text you can read at a red light: this many numbered items, the rest wait their turn. */
+export const MENU_MAX = 5;
+const LABEL_MAX = 90;
 
 const staffName = (id: string) => staffById(id)?.name ?? 'Your staff';
 
@@ -28,9 +33,16 @@ export function dayIn(tz: string, days = 0): string {
 }
 const weekday = (ymd: string) => new Date(`${ymd}T12:00:00Z`).toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' });
 
-export async function buildHuddle(ctx: ClubCtx): Promise<{ text: string; menu: MenuItem[] }> {
-  const menu: MenuItem[] = [];
-  const add = (item: Omit<MenuItem, 'n'>) => { menu.push({ ...item, n: menu.length + 1 } as MenuItem); };
+/**
+ * `greeting: false` is the list on demand (MENU at 3pm should not say "Morning").
+ * `rest` is the same text without the greeting, and without the "nothing needs you" filler:
+ * what the morning text adds under a briefing that already said hello.
+ */
+export async function buildHuddle(ctx: ClubCtx, opts: { greeting?: boolean } = {}): Promise<{ text: string; menu: MenuItem[]; rest: string[] }> {
+  const at = new Date().toISOString();
+  type Found = { kind: MenuItem['kind']; ref: any; label: string };
+  const found: Found[] = [];
+  const add = (item: Found) => { found.push(item); };
 
   // 1. Proposals the staff prepped, waiting for a Yes.
   const { data: tasks } = await ctx.db
@@ -41,7 +53,7 @@ export async function buildHuddle(ctx: ClubCtx): Promise<{ text: string; menu: M
     .order('created_at', { ascending: true })
     .limit(60);
   const rows = (tasks as { id: string; agent: string; text: string; status: string; money: string | null }[] | null) ?? [];
-  for (const t of rows.filter((r) => r.status === 'proposed').slice(0, 5)) {
+  for (const t of rows.filter((r) => r.status === 'proposed')) {
     add({ kind: 'task', ref: { id: t.id }, label: `${staffName(t.agent)}: ${t.text}${t.money ? ` (${t.money})` : ''}` });
   }
   const onIt = rows.filter((r) => r.status !== 'proposed').length;
@@ -76,21 +88,34 @@ export async function buildHuddle(ctx: ClubCtx): Promise<{ text: string; menu: M
         if (regs > 0) add({ kind: 'clinic_spots', ref: { program: p.id, date }, label: `Clinic Desk: ${p.title} ${when} has ${left} open. Tell ${regs} regulars` });
         else notes.push(`${p.title} ${when}: ${left} open, no regulars to tell yet.`);
       }
-      if (menu.length >= 9) break;
     }
   }
 
-  const lines: string[] = [`Morning from your ${ctx.clubName} staff.`];
+  // Clinics first: a reminder for tomorrow can't wait, a proposal can. Then oldest proposals.
+  const ordered = [...found.filter((f) => f.kind !== 'task'), ...found.filter((f) => f.kind === 'task')];
+  const menu = ordered.slice(0, MENU_MAX).map((f, i) => ({ ...f, label: clip(f.label, LABEL_MAX), n: i + 1, at }) as MenuItem);
+  const more = ordered.length - menu.length;
+
+  const morning = opts.greeting !== false;
+  const hello = morning ? `Morning from your ${ctx.clubName} staff.` : `${ctx.clubName} staff:`;
+  const body: string[] = [];
+  const filler: string[] = [];
   if (menu.length) {
-    lines.push(menu.length === 1 ? '1 thing needs you:' : `${menu.length} things need you:`);
-    for (const m of menu) lines.push(`${m.n}) ${m.label}`);
+    const total = menu.length + more;
+    body.push(total === 1 ? '1 thing needs you:' : `${total} things need you:`);
+    for (const m of menu) body.push(`${m.n}) ${m.label}`);
+    if (more) body.push(`(${more} more after these.)`);
   } else {
-    lines.push('Nothing needs you this morning.');
+    filler.push(morning ? 'Nothing needs you this morning.' : 'Nothing needs you right now.');
   }
-  for (const n of notes.slice(0, 3)) lines.push(n);
-  if (onIt) lines.push(`Your staff is working on ${onIt} order${onIt === 1 ? '' : 's'}.`);
-  lines.push(menu.length ? 'Reply a number to see it, or text me anything.' : 'Text me anything you need.');
-  return { text: lines.join('\n'), menu };
+  // A full list leaves room for one note, so the whole text stays a glance long.
+  for (const n of notes.slice(0, menu.length >= 4 ? 1 : 2)) body.push(clip(n, 120));
+  if (onIt) body.push(`Your staff is working on ${onIt} order${onIt === 1 ? '' : 's'}.`);
+  if (menu.length) body.push(menu.length === 1 ? 'Reply 1 to see it, or text me anything.' : 'Reply a number to see it, or text me anything.');
+  else filler.push('Text me anything you need.');
+  // Same order as before: the "nothing needs you" line sits right under the greeting.
+  const lines = menu.length ? [hello, ...body] : [hello, filler[0], ...body, filler[1]];
+  return { text: lines.join('\n'), menu, rest: body };
 }
 
 /** What the staff did since `sinceIso`. Null when nothing happened (no text is better than an empty one). */

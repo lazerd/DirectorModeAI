@@ -16,9 +16,10 @@ const http = require('http');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const crypto = require('crypto');
 const { execFile, spawn } = require('child_process');
 
-const VERSION = '0.1.0';
+const VERSION = '0.1.1';
 const BASE = process.env.CLUBMODE_URL || 'https://clubmode.ai';
 const PORT = Number(process.env.CONNECTOR_PORT || 47321);
 const DATA = process.env.CONNECTOR_DATA || path.join(process.env.LOCALAPPDATA || os.homedir(), 'ClubMode Connector');
@@ -43,8 +44,13 @@ function save() { fs.writeFileSync(CFG, JSON.stringify(cfg, null, 2)); }
 function log(...a) {
   const line = `[${new Date().toLocaleString()}] ${a.join(' ')}`;
   console.log(line);
-  try { fs.appendFileSync(LOGF, line + '\n'); } catch {}
+  try {
+    // Keep the log small: past 2 MB the old one is kept once as log.old.txt and a new one starts.
+    if (fs.existsSync(LOGF) && fs.statSync(LOGF).size > 2_000_000) fs.renameSync(LOGF, path.join(DATA, 'log.old.txt'));
+    fs.appendFileSync(LOGF, line + '\n');
+  } catch {}
 }
+const knownSite = (site) => typeof site === 'string' && Object.prototype.hasOwnProperty.call(SITES, site);
 function remember(kind, ok, text) { recent.unshift({ at: new Date().toLocaleString(), kind, ok, text: String(text || '').slice(0, 200) }); recent.length = Math.min(recent.length, 20); }
 
 async function api(method, p, body, key = cfg.key) {
@@ -67,7 +73,8 @@ async function openSite(site, { headless = true } = {}) {
 }
 /** Visible window so the director logs in once. Closing the window finishes it. */
 async function loginWindow(site) {
-  const s = SITES[site]; if (!s) throw new Error('unknown site');
+  if (!knownSite(site)) throw new Error('unknown site');
+  const s = SITES[site];
   const { ctx, page } = await openSite(site, { headless: false });
   // Remember the last page they were on (their own club's admin page, e.g. belvedere.topdoglive.com/...):
   // that is where the checks and the work start, and where a lost login shows.
@@ -88,7 +95,7 @@ const HANDLERS = {
   },
   // Is the saved login still good? Opens the site invisibly and reports where it landed.
   async connector_site_check({ site }) {
-    if (!SITES[site]) throw new Error(`I don't know ${site} yet.`);
+    if (!knownSite(site)) throw new Error(`I don't know ${String(site).slice(0, 40)} yet.`);
     if (!cfg.sites?.[site]?.url) return { signedOut: true, text: `Nobody has logged in to ${SITES[site].label} on the club computer yet. Open the ClubMode Connector there and click "Log in to ${SITES[site].label}".` };
     const { ctx, page } = await openSite(site);
     try {
@@ -102,15 +109,35 @@ const HANDLERS = {
   // Clubessential Office: a charge batch as its import file, saved on the desktop and shown.
   async clubessential_import({ filename, csv, summary }) {
     if (!csv || typeof csv !== 'string') throw new Error('No charges in the file.');
+    if (csv.length > 5_000_000) throw new Error('That charge file is too big.');
     const dir = path.join(os.homedir(), 'Desktop', 'ClubMode Imports');
     fs.mkdirSync(dir, { recursive: true });
-    const name = String(filename || `charges-${new Date().toISOString().slice(0, 10)}.csv`).replace(/[^\w .-]/g, '_');
-    const file = path.join(dir, name);
-    fs.writeFileSync(file, csv);
+    // Never replace a file that is already there (it may not have been imported yet): add -2, -3...
+    const base = importName(filename);
+    let name = base + '.csv', file = path.join(dir, name);
+    for (let n = 2; ; n++) {
+      try { fs.writeFileSync(file, csv, { flag: 'wx' }); break; }
+      catch (e) { if (e.code !== 'EEXIST' || n > 200) throw e; name = `${base}-${n}.csv`; file = path.join(dir, name); }
+    }
     execFile('explorer.exe', ['/select,', file]);
-    return { file, text: `Saved ${name} on the club computer (Desktop > ClubMode Imports)${summary ? `: ${summary}` : ''}. In Clubessential: Membership > Member Charges > Member Charge Wizard > Import from CSV, pick that file, check the preview, Post Batch.` };
+    return { file, text: `Saved ${name} on the club computer (Desktop > ClubMode Imports)${summary ? `: ${String(summary).slice(0, 300)}` : ''}. In Clubessential: Membership > Member Charges > Member Charge Wizard > Import from CSV, pick that file, check the preview, Post Batch.` };
   },
 };
+
+/** A charge file's name: only ever a .csv, only ever inside the ClubMode Imports folder. */
+function importName(filename) {
+  let base = String(filename || '').replace(/\.csv$/i, '').replace(/[^\w -]/g, '_').replace(/^[_ -]+/, '').trim().slice(0, 80);
+  if (!base || /^(con|prn|aux|nul|com\d|lpt\d)$/i.test(base)) base = `charges-${new Date().toISOString().slice(0, 10)}`;
+  return base;
+}
+
+/** Tell ClubMode how a job went. Tries for about two minutes; a repeat is harmless (ClubMode takes the first report only). */
+async function report(body) {
+  for (let i = 0; ; i++) {
+    try { return await api('POST', '/api/bridge/done', body); }
+    catch (e) { if (e.status === 401 || i >= 5) throw e; await sleep(2000 * (i + 1) ** 2); }
+  }
+}
 
 async function pollOnce() {
   if (!cfg.key || !cfg.club || cfg.paused) return false;
@@ -120,16 +147,18 @@ async function pollOnce() {
   state.busy = job.kind;
   log('job', job.kind, job.id);
   try {
-    const h = HANDLERS[job.kind];
-    if (!h) throw new Error(`This computer can't do ${job.kind} yet.`);
-    const result = await h(job.input || {});
-    await api('POST', '/api/bridge/done', { id: job.id, ok: true, result });
-    remember(job.kind, true, result.text);
-    log('done', job.id, (result.text || '').slice(0, 160));
-  } catch (e) {
-    remember(job.kind, false, e.message);
-    log('failed', job.id, e.message);
-    await api('POST', '/api/bridge/done', { id: job.id, ok: false, error: e.message }).catch(() => {});
+    // Do the work, then report it. The two are kept apart on purpose: work that succeeded is never
+    // reported as failed just because the report could not be sent (that invites doing it twice).
+    let result = null, failure = null;
+    try {
+      const h = Object.prototype.hasOwnProperty.call(HANDLERS, job.kind) ? HANDLERS[job.kind] : null;
+      if (!h) throw new Error(`This computer can't do ${String(job.kind).slice(0, 40)} yet.`);
+      result = (await h(job.input && typeof job.input === 'object' ? job.input : {})) || {};
+    } catch (e) { failure = (e && e.message) || 'failed'; }
+    remember(job.kind, !failure, failure || result.text);
+    log(failure ? 'failed' : 'done', job.id, String(failure || result.text || '').slice(0, 160));
+    try { await report(failure ? { id: job.id, ok: false, error: failure } : { id: job.id, ok: true, result }); }
+    catch (e) { log('could not tell ClubMode about', job.id, '(' + e.message + ')'); if (e.status === 401) throw e; }
   } finally { state.busy = null; }
   return true;
 }
@@ -141,7 +170,7 @@ async function pairLoop() {
         const r = await api('POST', '/api/bridge/pair', { host: os.hostname(), kinds: KINDS }, null);
         cfg.key = r.key; save();
         state.pairing = { code: r.code, textTo: r.textTo, expiresAt: Date.now() + (r.expiresMinutes || 30) * 60000 - 60000 };
-        log('pairing code', r.code);
+        log('showing a new pairing code');
       }
       const s = await api('GET', '/api/bridge/pair');
       if (s.paired) { cfg.club = s.club; save(); state.pairing = null; log('paired with', s.club); break; }
@@ -168,6 +197,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // ------------------------------------------------------------------ the little page
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const phone = (n) => String(n || '').replace(/^\+1(\d{3})(\d{3})(\d{4})$/, '($1) $2-$3');
+// The page is for the person at this computer only. Every button carries this token (new each
+// start), so no website or other page can press Pause or open a login window behind their back.
+const TOKEN = crypto.randomBytes(18).toString('base64url');
+const LOCAL = [`127.0.0.1:${PORT}`, `localhost:${PORT}`];
 function page() {
   const p = state.pairing;
   const body = !cfg.club
@@ -177,9 +210,9 @@ function page() {
     : `<h1>Connected: ${esc(cfg.club)}</h1>
        <p class="dim">This computer does your staff's work in your club software. Keep it on. ${cfg.paused ? '<b>Paused.</b>' : state.busy ? `Working on: ${esc(state.busy)}` : 'Waiting for work.'}</p>
        <h2>Log in once to each club website</h2>
-       ${Object.entries(SITES).map(([k, s]) => `<form method="post" action="/login/${k}"><button>Log in to ${esc(s.label)}</button> <span class="dim">${cfg.sites?.[k]?.loggedInAt ? 'done ' + new Date(cfg.sites[k].loggedInAt).toLocaleDateString() : ''}</span></form>`).join('')}
+       ${Object.entries(SITES).map(([k, s]) => `<form method="post" action="/login/${k}?t=${TOKEN}"><button>Log in to ${esc(s.label)}</button> <span class="dim">${cfg.sites?.[k]?.loggedInAt ? 'done ' + new Date(cfg.sites[k].loggedInAt).toLocaleDateString() : ''}</span></form>`).join('')}
        <p class="dim">A window opens. Log in like you normally do, then close that window.<br>Clubessential: nothing to log in to. Charge files land in Desktop &gt; ClubMode Imports.</p>
-       <form method="post" action="/pause"><button>${cfg.paused ? 'Resume' : 'Pause'}</button></form>
+       <form method="post" action="/${cfg.paused ? 'resume' : 'pause'}?t=${TOKEN}"><button>${cfg.paused ? 'Resume' : 'Pause'}</button></form>
        <h2>Recent work</h2>
        ${recent.length ? `<ul>${recent.map((r) => `<li>${r.ok ? '' : '⚠️ '}${esc(r.at)}: ${esc(r.text || r.kind)}</li>`).join('')}</ul>` : '<p class="dim">Nothing yet.</p>'}`;
   return `<!doctype html><meta charset="utf-8"><title>ClubMode Connector</title><meta name="viewport" content="width=device-width">
@@ -193,10 +226,32 @@ ${state.error ? `<p class="err">${esc(state.error)}</p>` : ''}${body}<p class="d
 function serve() {
   return new Promise((resolve, reject) => {
     const srv = http.createServer((req, res) => {
+      const deny = (code) => { res.writeHead(code, { 'content-type': 'text/plain' }); res.end('Not allowed'); };
       const done = () => { res.writeHead(303, { location: '/' }); res.end(); };
-      if (req.method === 'POST' && req.url.startsWith('/login/')) { const site = req.url.slice(7); loginWindow(site).catch((e) => log('login failed', site, e.message)); return done(); }
-      if (req.method === 'POST' && req.url === '/pause') { cfg.paused = !cfg.paused; save(); log(cfg.paused ? 'paused' : 'resumed'); return done(); }
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(page());
+      req.resume();
+      // Only this computer's own browser, asking for this page by its own address. A website that
+      // points its name at 127.0.0.1 arrives with its own name in Host and is turned away.
+      if (!LOCAL.includes(String(req.headers.host || '').toLowerCase())) return deny(403);
+      let u; try { u = new URL(req.url, `http://${LOCAL[0]}`); } catch { return deny(400); }
+      if (req.method === 'POST') {
+        const origin = req.headers.origin;
+        if (origin && !LOCAL.some((h) => origin === `http://${h}`)) return deny(403);
+        const t = Buffer.from(String(u.searchParams.get('t') || '')), want = Buffer.from(TOKEN);
+        if (t.length !== want.length || !crypto.timingSafeEqual(t, want)) return deny(403);
+        if (u.pathname.startsWith('/login/')) {
+          const site = u.pathname.slice(7);
+          if (!knownSite(site)) return deny(404);
+          loginWindow(site).catch((e) => log('login failed', site, e.message)); return done();
+        }
+        if (u.pathname === '/pause' || u.pathname === '/resume') { cfg.paused = u.pathname === '/pause'; save(); log(cfg.paused ? 'paused' : 'resumed'); return done(); }
+        return deny(404);
+      }
+      if (req.method !== 'GET' || u.pathname !== '/') return deny(404);
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'DENY', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer',
+        'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      });
+      res.end(page());
     });
     srv.on('error', reject);
     srv.listen(PORT, '127.0.0.1', resolve);
@@ -204,7 +259,8 @@ function serve() {
 }
 const openPage = () => spawn('cmd', ['/c', 'start', '', `http://127.0.0.1:${PORT}/`], { detached: true, stdio: 'ignore' }).unref();
 
-(async () => {
+module.exports = { serve, importName, knownSite, TOKEN };
+if (require.main === module) (async () => {
   try { await serve(); }
   catch (e) { if (e.code === 'EADDRINUSE') { openPage(); return; } throw e; } // already running: just show it
   log('ClubMode Connector', VERSION, 'started on', os.hostname());
