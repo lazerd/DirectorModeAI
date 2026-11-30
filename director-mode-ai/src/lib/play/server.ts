@@ -9,13 +9,14 @@ import { formatLabel, whenLine } from './core';
 import { DrawError, addLateEntry, buildDraw, fillCourts, isDrawFormat, matchEntries, moveMatch, type Draw, type DrawFormat, type DrawHow } from './draw';
 import { MAX_POOLS, isQuadsScoring } from './drawGroups';
 import { cleanPairs, scoreDraw, scoreOnly } from './drawScore';
-import { crownChanged, nearbyNeedOne, watchCrown } from './notify';
+import { crownChanged, hostLinkEmail, nearbyNeedOne, watchCrown } from './notify';
 import { LEVEL_SCALE, levelNum, type LevelSport } from './levels';
 import { standings } from '@/lib/mixer/guestMixer';
 import { normalizeDraft, type PlayDraft, type PlayEvent, type PlayRsvp, type PlayState } from './core';
 import { cleanEmail } from './groups';
 import { inviteRegulars, youreIn } from './series';
 import { moveLine, planPromotion } from './seriesPlan';
+import { scoreBlock } from './scoreGuard';
 
 const ALPHA = 'abcdefghjkmnpqrstuvwxyz23456789';
 const code = (n = 6) => [...randomBytes(n)].map((b) => ALPHA[b % ALPHA.length]).join('');
@@ -51,7 +52,9 @@ export async function view(c: string, key?: string | null): Promise<PlayEvent | 
     const { data } = await getSupabaseAdmin().from('play_events').select('code').eq('id', row.parent_id).maybeSingle();
     prevCode = data?.code ?? null;
   }
-  const { host_key, id, parent_id, ...pub } = row as Row & { source_text?: string; updated_at?: string };
+  // host_email / host_reminded_at are private to us: strip them before anything goes to a browser
+  const { host_key, id, parent_id, host_email: _he, host_reminded_at: _hr, ...pub } = row as Row & { source_text?: string; updated_at?: string; host_email?: string | null; host_reminded_at?: string | null };
+  void _he; void _hr;
   delete (pub as Record<string, unknown>).source_text;
   const cr = row.location ? await crownFor(row.location, { excludeCode: row.status === 'done' ? undefined : row.code }).catch(() => null) : null;
   const slim = (r: { name: string; wins: number } | null | undefined) => (r ? { name: r.name, wins: r.wins } : null);
@@ -68,18 +71,20 @@ export async function view(c: string, key?: string | null): Promise<PlayEvent | 
   };
 }
 
-export async function createEvent(d: Partial<PlayDraft>, host: { name?: string | null; playing?: boolean; gender?: 'male' | 'female' | null }, opts: { source?: string; parentId?: string; hostId?: string | null; clubCode?: string | null; drawFormat?: DrawFormat | null } = {}) {
+export async function createEvent(d: Partial<PlayDraft>, host: { name?: string | null; playing?: boolean; gender?: 'male' | 'female' | null; email?: string | null }, opts: { source?: string; parentId?: string; hostId?: string | null; clubCode?: string | null; drawFormat?: DrawFormat | null } = {}) {
   const db = getSupabaseAdmin();
   const draft = normalizeDraft(d);
   // A tournament remembers its draw type until the start (round robin singles unless picked).
   const state: PlayState = draft.format === 'tournament' ? { drawFormat: isDrawFormat(opts.drawFormat) ? opts.drawFormat : 'rr-singles' } : {};
   const hostKey = newKey();
+  const hostEmail = cleanEmail(host.email ?? null);
   for (let i = 0; i < 5; i++) {
     const c = code();
     const { data, error } = await db.from('play_events').insert({
       ...draft, code: c, host_key: hostKey, host_name: host.name?.trim().slice(0, 40) || null,
       source_text: opts.source?.slice(0, 500) ?? null, parent_id: opts.parentId ?? null, state,
       host_id: opts.hostId?.slice(0, 64) ?? null, club_code: opts.clubCode?.slice(0, 20) ?? null,
+      ...(hostEmail ? { host_email: hostEmail } : {}),
     }).select('id, code').single();
     if (error?.code === '23505') continue;
     if (error) throw new PlayError(error.message, 500);
@@ -88,6 +93,7 @@ export async function createEvent(d: Partial<PlayDraft>, host: { name?: string |
       playerKey = hostKey; // the host's own RSVP answers to the host key
       await db.from('play_rsvps').insert({ event_id: data.id, name: host.name.trim().slice(0, 40), gender: host.gender ?? null, player_key: hostKey, is_host: true, status: 'in', team: draft.format === 'team-battle' ? 'A' : null });
     }
+    if (hostEmail) await hostLinkEmail({ code: data.code as string, title: draft.title, hostKey, name: host.name ?? null, email: hostEmail, when: whenLine(draft as never, 'America/Los_Angeles') ?? null, location: draft.location ?? null }).catch(() => {});
     return { code: data.code as string, hostKey, playerKey };
   }
   throw new PlayError('Could not make a link, try again.', 500);
@@ -184,7 +190,33 @@ function swapIn(r: GuestRound, a: string, b: string): GuestRound {
   return { ...r, matches, sittingOut: r.sittingOut.map(put) };
 }
 
+/** Steps worth counting in the funnel (Admin → /play scorecard). One row per step, written after it succeeds. */
+const STEP_EVENT: Record<string, string> = {
+  join: 'play_join', checkin: 'play_checkin', checkin_all: 'play_checkin', start: 'play_start',
+  score: 'play_score', draw_score: 'play_score', end: 'play_end', runback: 'play_run_it_back',
+};
+const STEP_TEST_HOST = /(test|demo|qa|e2e)/i;
+
 export async function act(c: string, key: string | null, body: Body): Promise<{ playerKey?: string; code?: string }> {
+  const out = await actInner(c, key, body);
+  const name = STEP_EVENT[String(body.action || '')];
+  if (name) {
+    // tracking must never break a game (awaited: a serverless function can stop right after it answers)
+    await (async () => {
+      try {
+        const row = await loadRow(c);
+        if (!row || STEP_TEST_HOST.test(row.host_name ?? '')) return;
+        await getSupabaseAdmin().from('analytics_events').insert({
+          event_type: 'feature_use', event_name: name, product: 'courtconnect',
+          metadata: { code: c, sport: row.sport, format: row.format, by_host: !!key && key === row.host_key, ...(out.code ? { next_code: out.code } : {}) },
+        });
+      } catch { /* tracking only */ }
+    })();
+  }
+  return out;
+}
+
+async function actInner(c: string, key: string | null, body: Body): Promise<{ playerKey?: string; code?: string }> {
   const db = getSupabaseAdmin();
   const row = await loadRow(c);
   if (!row) throw new PlayError('Event not found', 404);
@@ -426,9 +458,9 @@ export async function act(c: string, key: string | null, body: Body): Promise<{ 
       if (a != null && a === b && !tb) throw new PlayError(`Tied ${a}–${b}. Who won the tiebreak?`);
       await mutate(row, (r) => {
         const m = r.state?.mixer; if (!m) throw new PlayError('Not started yet.');
-        // Players score the current round while it's live; past rounds and finished nights are the host's to fix.
-        if (!isHost && (r.status !== 'live' || rn !== m.rounds[m.rounds.length - 1]?.number)) throw new PlayError('Scores for that round are locked. Ask the host to fix it.', 403);
-        if (!m.rounds.some((x) => x.number === rn && x.matches.some((y) => y.court === ct))) throw new PlayError('That court isn’t in this round.');
+        // Players score the current round while it's live, and can't overwrite another court's score; past rounds and finished nights are the host's to fix.
+        const no = scoreBlock(m, { isHost, playerId: mine && mine.status !== 'out' ? mine.id : null, live: r.status === 'live' }, rn, ct);
+        if (no) throw new PlayError(no, /isn’t in this round/.test(no) ? 400 : 403);
         const rounds = m.rounds.map((x) => x.number !== rn ? x : { ...x, matches: x.matches.map((y) => y.court !== ct ? y : { ...y, scoreA: a, scoreB: b, tiebreak: a != null && a === b ? tb : null }) });
         return { state: { ...r.state, mixer: { ...m, rounds } } };
       });
@@ -648,7 +680,7 @@ async function makeNext(row: Row, rs: Awaited<ReturnType<typeof loadRsvps>>, aut
   const r2 = row as Row & { host_id?: string | null; club_code?: string | null };
   const gate = await hostingAllowed(r2.host_id ?? null, r2.club_code ?? null, { runback: true });
   if (!gate.ok && passCheckoutUrl('host', r2.host_id ?? 'x')) { if (auto) throw new Error('paywall'); throw new PlayError('PAYWALL', 402); }
-  const made = await createEvent({ ...row, starts_at: next, when_text: next ? null : row.when_text }, { name: row.host_name, playing: !!host, gender: host?.gender ?? null }, { parentId: row.id, hostId: r2.host_id, clubCode: r2.club_code });
+  const made = await createEvent({ ...row, starts_at: next, when_text: next ? null : row.when_text }, { name: row.host_name, playing: !!host, gender: host?.gender ?? null, email: (row as Row & { host_email?: string | null }).host_email ?? null }, { parentId: row.id, hostId: r2.host_id, clubCode: r2.club_code });
   // the new event answers to the same host key
   await db.from('play_events').update({ host_key: row.host_key }).eq('code', made.code);
   if (host) await db.from('play_rsvps').update({ player_key: row.host_key }).eq('player_key', made.hostKey);

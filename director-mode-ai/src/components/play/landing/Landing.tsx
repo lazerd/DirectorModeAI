@@ -188,6 +188,8 @@ export default function Landing() {
             <a href={CTA.fullDemo.href} className="rl-focus inline-block rounded px-1 py-2 hover:text-white">Full demo</a>
             <a href={CTA.join.href} className="rl-focus inline-block rounded px-1 py-2 hover:text-white">Find a game</a>
             <a href="/guides" className="rl-focus inline-block rounded px-1 py-2 hover:text-white">Guides</a>
+            <a href="/privacy" className="rl-focus inline-block rounded px-1 py-2 hover:text-white">Privacy</a>
+            <a href="/terms" className="rl-focus inline-block rounded px-1 py-2 hover:text-white">Terms</a>
           </nav>
         </div>
       </footer>

@@ -132,3 +132,66 @@ export async function confirmRestoreCode(email: string, hostId: string, code: st
   await db.from('play_pass_codes').delete().eq('id', c.id);
   return true;
 }
+
+/* ---------- host emails: your private link at create, and one reminder the morning of ---------- */
+
+type HostMail = { code: string; title: string; hostKey: string; name: string | null; email: string; when: string | null; location: string | null };
+const hostUrl = (m: { code: string; hostKey: string }) => `${APP}/p/${m.code}?host=${m.hostKey}`;
+const bare = (u: string) => u.replace(/^https?:\/\//, '');
+const hostFoot = `<p style="color:#6a7b71;font-size:13px;margin-top:28px">You asked for this when you made the game. The button above is your private host link: keep it to yourself. Players use the other link.</p>`;
+
+/** Sent once, right after the game is made, only if the host left an email. */
+export async function hostLinkEmail(m: HostMail): Promise<boolean> {
+  if (!okEmail(m.email)) return false;
+  const share = `${APP}/p/${m.code}`;
+  await sendBilledEmail(null, {
+    platformPaid: true, operational: true, fromName: 'Racquets IRL', to: m.email,
+    subject: `Your host link: ${m.title}`.slice(0, 120),
+    html: shell(`${m.name ? `${m.name}, your` : 'Your'} game is ready.`,
+      `<p><b>${esc(m.title)}</b>${m.when ? `<br>${esc(m.when)}` : ''}${m.location ? `<br>${esc(m.location)}` : ''}</p>
+      <p><b>1. Send this to your group:</b><br><a href="${share}" style="color:#103c32">${bare(share)}</a></p>
+      <p><b>2. Run the night from the button below.</b> It works on any phone, so you can't lose it.</p>${hostFoot}`,
+      { href: hostUrl(m), label: 'Open my host page' }),
+  } as Parameters<typeof sendBilledEmail>[1]);
+  return true;
+}
+
+/** The morning of: who's in, and the taps that run the night. */
+export async function hostReminderEmail(m: HostMail & { inCount: number; spots: number | null }): Promise<boolean> {
+  if (!okEmail(m.email)) return false;
+  const share = `${APP}/p/${m.code}`;
+  const who = m.inCount === 0 ? 'Nobody has joined yet.' : `${m.inCount} ${m.inCount === 1 ? 'person is' : 'people are'} in${m.spots != null ? ` of ${m.spots}` : ''}.`;
+  const nudge = m.spots == null || m.inCount < m.spots ? `<p>Want more players? Drop the link in your group once more:<br><a href="${share}" style="color:#103c32">${bare(share)}</a></p>` : '';
+  await sendBilledEmail(null, {
+    platformPaid: true, operational: true, fromName: 'Racquets IRL', to: m.email,
+    subject: `Today: ${m.title}${m.when ? ` · ${m.when}` : ''}`.slice(0, 120),
+    html: shell(`${m.title} is today.`,
+      `<p>${esc(who)}${m.when ? `<br>${esc(m.when)}` : ''}${m.location ? `<br>${esc(m.location)}` : ''}</p>${nudge}
+      <p><b>At the courts:</b> open your host page, check people in as they arrive (or tap Check in everyone), then tap Start. The courts are made for you.</p>${hostFoot}`,
+      { href: hostUrl(m), label: 'Open my host page' }),
+  } as Parameters<typeof sendBilledEmail>[1]);
+  return true;
+}
+
+/**
+ * Daily: one reminder to each host who left an email, for open games starting in the next 24 hours.
+ * Marked before sending, so a re-run (or a crash mid-send) never emails a host twice.
+ */
+export async function sendHostReminders(now = new Date()): Promise<{ due: number; sent: number }> {
+  const db = getSupabaseAdmin();
+  const until = new Date(now.getTime() + 24 * 3600_000).toISOString();
+  const { data } = await db.from('play_events')
+    .select('id, code, title, host_key, host_name, host_email, starts_at, when_text, location, spots, sport')
+    .eq('status', 'open').not('host_email', 'is', null).is('host_reminded_at', null)
+    .gte('starts_at', now.toISOString()).lte('starts_at', until).limit(500);
+  let sent = 0;
+  for (const ev of data ?? []) {
+    const { data: took } = await db.from('play_events').update({ host_reminded_at: new Date().toISOString() }).eq('id', ev.id).is('host_reminded_at', null).select('id');
+    if (!took?.length) continue;
+    const { count } = await db.from('play_rsvps').select('id', { count: 'exact', head: true }).eq('event_id', ev.id).eq('status', 'in');
+    try {
+      if (await hostReminderEmail({ code: ev.code, title: ev.title, hostKey: ev.host_key, name: ev.host_name, email: ev.host_email, when: whenLine(ev as never, 'America/Los_Angeles') ?? null, location: ev.location, inCount: count ?? 0, spots: ev.spots })) sent++;
+    } catch (e) { console.error('[play] host reminder failed', ev.code, e instanceof Error ? e.message : e); }
+  }
+  return { due: (data ?? []).length, sent };
+}

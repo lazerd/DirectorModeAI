@@ -51,10 +51,13 @@ export default function HostClient({ initial, club, resume }: { initial?: string
   const [mic, setMic] = useState<null | (() => void)>(null);
   const [micOk, setMicOk] = useState(false);
   const [host, setHost] = useState('');
+  const [hostEmail, setHostEmail] = useState('');
   const [playing, setPlaying] = useState(true);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
   const started = useRef(false);
+  const nameRef = useRef<HTMLInputElement>(null);
+  const [nameMissing, setNameMissing] = useState(false);
   const [paywall, setPaywall] = useState<PaywallInfo | null>(null);
   // Tournament: which draw (round robin singles / doubles). Sent with the create; changeable on the event page until the start.
   const [drawFormat, setDrawFormat] = useState<DrawFormat>('rr-singles');
@@ -149,11 +152,11 @@ export default function HostClient({ initial, club, resume }: { initial?: string
 
   async function create(d = draft, h = host, pl = playing, src = text, df = drawFormat) {
     if (!d) return;
-    if (!h.trim()) { setErr('Add your name so people know who is hosting.'); return; }
+    if (!h.trim()) { setErr('Add your name so people know who is hosting.'); setNameMissing(true); nameRef.current?.focus(); nameRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' }); return; }
     setSaving(true); setErr('');
     try {
       setName(h.trim());
-      const r = await apiRaw('/api/p', { draft: d, host: { name: h.trim(), playing: pl }, source: src, hostId: getHostId(), clubCode: getClub() || undefined, ...(d.format === 'tournament' ? { drawFormat: df } : {}) });
+      const r = await apiRaw('/api/p', { draft: d, host: { name: h.trim(), playing: pl, email: hostEmail.trim() || undefined }, source: src, hostId: getHostId(), clubCode: getClub() || undefined, ...(d.format === 'tournament' ? { drawFormat: df } : {}) });
       const j = await r.json().catch(() => ({}));
       if (r.status === 402) {
         savePending({ draft: d, host: h.trim(), playing: pl, text: src, drawFormat: df });
@@ -328,7 +331,16 @@ export default function HostClient({ initial, club, resume }: { initial?: string
 
         <Step n={4} title="You">
           <div className="grid gap-3">
-            <input value={host} onChange={(e) => setHost(e.target.value)} placeholder="Your first name" aria-label="Your name" className={field} style={{ borderColor: C.line }} />
+            <input ref={nameRef} value={host} onChange={(e) => { setHost(e.target.value); if (nameMissing) { setNameMissing(false); setErr(''); } }} placeholder="Your first name" aria-label="Your name" aria-invalid={nameMissing}
+              autoComplete="given-name" autoCapitalize="words" autoCorrect="off" enterKeyHint="go"
+              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); if (!saving && !thinking) create({ ...d, listed: listed && d.place_lat != null }); } }}
+              className={field} style={{ borderColor: nameMissing ? '#b4432f' : C.line }} />
+            {nameMissing && <p className="-mt-1 text-[14px] font-semibold text-[#b4432f]">Add your name so people know who is hosting.</p>}
+            <div>
+              <input type="email" inputMode="email" value={hostEmail} onChange={(e) => setHostEmail(e.target.value)} placeholder="Your email (optional)" aria-label="Your email, optional"
+                autoComplete="email" autoCapitalize="none" autoCorrect="off" className={field} style={{ borderColor: C.line }} />
+              <p className="mt-1 text-[13px]" style={{ color: C.muted }}>We&apos;ll email your host link and one reminder the morning of. Nothing else.</p>
+            </div>
             <label className="flex items-center gap-2 text-[14px]">
               <input type="checkbox" checked={playing} onChange={(e) => setPlaying(e.target.checked)} className="h-5 w-5 bg-white accent-[#103c32]" />
               I&apos;m playing too{d.spots != null ? ` (counts as 1 of the ${d.spots})` : ''}
@@ -338,7 +350,7 @@ export default function HostClient({ initial, club, resume }: { initial?: string
         </Step>
 
         <section className="mt-5 grid gap-2">
-          {err && <p className="text-[14px] text-[#b4432f]">{err}</p>}
+          {err && !nameMissing && <p className="text-[14px] text-[#b4432f]">{err}</p>}
           <button onClick={() => create({ ...d, listed: listed && d.place_lat != null })} disabled={saving || thinking} className="flex h-14 items-center justify-center gap-2 rounded-2xl text-[17px] font-semibold disabled:opacity-60" style={{ background: C.lime, color: C.ink }}>
             {saving ? <Loader2 className="h-5 w-5 animate-spin" /> : null} Make my link
           </button>
@@ -375,7 +387,7 @@ function Seg({ value, options, onChange }: { value: string; options: [string, st
   return (
     <div role="radiogroup" className="grid gap-1 rounded-xl p-1" style={{ background: '#e7ece2', gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}>
       {options.map(([v, l]) => (
-        <button key={v} type="button" role="radio" aria-checked={v === value} onClick={() => onChange(v)} className="rounded-lg py-2 text-[14px] font-semibold"
+        <button key={v} type="button" role="radio" aria-checked={v === value} onClick={() => onChange(v)} className="h-11 rounded-lg text-[15px] font-semibold"
           style={v === value ? { background: C.ink, color: '#fff' } : { color: C.ink }}>{l}</button>
       ))}
     </div>
@@ -395,9 +407,9 @@ function Stepper<N extends number | null = number>({ label, value, min, max, ste
     <div className="flex items-center justify-between rounded-xl border bg-white px-3 py-2" style={{ borderColor: C.line }}>
       <span className="text-[14px]" style={{ color: C.muted }}>{label}</span>
       <span className="flex items-center gap-2">
-        <button type="button" aria-label={`Fewer ${label}`} onClick={down} disabled={value == null} className="grid h-8 w-8 place-items-center rounded-lg disabled:opacity-40" style={{ background: '#eef1e8' }}>−</button>
+        <button type="button" aria-label={`Fewer ${label}`} onClick={down} disabled={value == null} className="grid h-10 w-10 place-items-center rounded-lg text-[18px] disabled:opacity-40" style={{ background: '#eef1e8' }}>−</button>
         <b className="min-w-6 text-center text-[16px]">{value ?? nullable?.off ?? ''}</b>
-        <button type="button" aria-label={`More ${label}`} onClick={up} className="grid h-8 w-8 place-items-center rounded-lg" style={{ background: '#eef1e8' }}>+</button>
+        <button type="button" aria-label={`More ${label}`} onClick={up} className="grid h-10 w-10 place-items-center rounded-lg text-[18px]" style={{ background: '#eef1e8' }}>+</button>
       </span>
     </div>
   );

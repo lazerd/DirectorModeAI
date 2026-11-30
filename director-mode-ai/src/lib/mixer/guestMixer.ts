@@ -193,6 +193,23 @@ function history(m: GuestMixer): HistoricalMatch[] {
       rows.push({ player1_id: id, player2_id: null, player3_id: null, player4_id: null, round_number: r.number });
     }
   }
+  // Rounds someone missed (arrived late, or left and came back) count as the share of sit-outs
+  // their peers took meanwhile. Otherwise the generator sees "0 byes" and benches the newcomer
+  // round after round until they have caught up with people who have been here all night.
+  const info = new Map(m.players.map((p) => [p.id, p]));
+  const peers = (id: string) => (m.format === 'team-battle' ? info.get(id)?.team ?? '' : m.format === 'mixed-doubles' ? info.get(id)?.gender ?? '' : '');
+  for (const p of activePlayers(m)) {
+    let share = 0;
+    for (const r of m.rounds) {
+      const on = r.matches.flatMap((x) => [...x.teamA, ...x.teamB]);
+      if (on.includes(p.id) || r.sittingOut.includes(p.id)) continue;
+      const sat = r.sittingOut.filter((id) => peers(id) === peers(p.id)).length;
+      const there = sat + on.filter((id) => peers(id) === peers(p.id)).length;
+      if (there) share += sat / there;
+    }
+    // No round_number: these are not "sat last round".
+    for (let i = 0; i < Math.round(share); i++) rows.push({ player1_id: p.id, player2_id: null, player3_id: null, player4_id: null });
+  }
   return rows;
 }
 
@@ -217,7 +234,7 @@ export function generateRound(m: GuestMixer, opts: { seed?: number; replaceLast?
   const st = new Map(standings(base).map((x) => [x.id, x]));
   const gen = new RoundGenerator(
     active.map((p) => ({
-      player_id: p.id, name: p.name, gender: p.gender, team_id: p.team, strength_order: order.get(p.id)!,
+      player_id: p.id, name: p.name, gender: p.gender, team_id: p.team, strength_order: order.get(p.id)!, level: p.level ?? null,
       wins: st.get(p.id)?.wins ?? 0, losses: st.get(p.id)?.losses ?? 0,
       games_won: st.get(p.id)?.gamesFor ?? 0, games_lost: st.get(p.id)?.gamesAgainst ?? 0,
     })),
@@ -339,6 +356,10 @@ export function parseSaved(raw: string | null): GuestMixer | null {
  * move down; court 1 is the King court (its winners stay), the bottom court's
  * losers stay or rotate out for anyone who sat. Winners split up so nobody keeps
  * a partner. Returns null when the roster or courts changed (then it reshuffles).
+ *
+ * Everyone waiting comes on if there are losers to make room: the longest wait first,
+ * losers leaving from the bottom court up. Winners never sit. (It used to bring on
+ * exactly two, so one person waiting sat all night and four waiting took turns in twos.)
  */
 function riverRound(m: GuestMixer, number: number): GuestRound | null {
   const prev = m.rounds[m.rounds.length - 1];
@@ -351,26 +372,41 @@ function riverRound(m: GuestMixer, number: number): GuestRound | null {
   const W = ms.map((x) => (winnerOf(x) === 'A' ? x.teamA : x.teamB));
   const L = ms.map((x) => (winnerOf(x) === 'A' ? x.teamB : x.teamA));
   const n = ms.length;
+  // anyone who sat (or just arrived) comes in from the bottom court up; the losers they replace sit.
+  // Longest wait comes in first, so nobody sits twice while someone else keeps playing.
+  const satStreak = (id: string) => { let n = 0; for (let i = m.rounds.length - 1; i >= 0 && m.rounds[i].sittingOut.includes(id); i--) n++; return n; };
+  const sits = (id: string) => m.rounds.reduce((c, r) => c + (r.sittingOut.includes(id) ? 1 : 0), 0);
+  const waiting = [...active].filter((id) => !onCourt.includes(id)).sort((a, b) => satStreak(b) - satStreak(a) || sits(b) - sits(a));
+  const coming = waiting.slice(0, Math.min(waiting.length, 2 * n));
+  const next = L.map((pair) => [...pair]); // each losing pair as it will line up next round
+  const off: string[] = [];
+  for (let i = n - 1, q = 0; i >= 0 && q < coming.length; i--) {
+    // An odd one in: of this pair, whoever has sat least makes room.
+    const seats = coming.length - q >= 2 ? [0, 1] : [sits(next[i][0]) <= sits(next[i][1]) ? 0 : 1];
+    for (const k of seats) { off.push(next[i][k]); next[i][k] = coming[q++]; }
+  }
+  const sittingOut = [...off, ...waiting.slice(coming.length)];
   const groups: string[][][] = Array.from({ length: n }, () => []);
   for (let i = 0; i < n; i++) {
     groups[Math.max(0, i - 1)].push(W[i]);
-    groups[Math.min(n - 1, i + 1)].push(L[i]);
+    groups[Math.min(n - 1, i + 1)].push(next[i]);
   }
-  // anyone who sat (or just arrived) comes in on the bottom court; the bottom losers sit
-  // Longest wait comes in first, so nobody sits twice while someone else keeps playing.
-  const satStreak = (id: string) => { let n = 0; for (let i = m.rounds.length - 1; i >= 0 && m.rounds[i].sittingOut.includes(id); i--) n++; return n; };
-  const waiting = [...active].filter((id) => !onCourt.includes(id)).sort((a, b) => satStreak(b) - satStreak(a));
-  let sittingOut: string[] = [];
-  if (waiting.length >= 2) {
-    const inc = waiting.slice(0, 2);
-    const bottom = groups[n - 1];
-    const losersHere = bottom[bottom.length - 1];
-    sittingOut = [...losersHere, ...waiting.slice(2)];
-    bottom[bottom.length - 1] = inc;
-  } else sittingOut = waiting;
+  // Each arriving pair is split across the net. Of the two ways to do that, take the one with
+  // fewer partners who have already played together, then the more even one by level.
+  const partnered = new Set<string>();
+  for (const r of m.rounds) for (const x of r.matches) for (const t of [x.teamA, x.teamB]) if (t.length === 2) partnered.add([...t].sort().join('|'));
+  const level = new Map(m.players.map((p) => [p.id, p.level]));
+  const cost = (a: string[], b: string[]) => {
+    const repeats = [a, b].filter((t) => partnered.has([...t].sort().join('|'))).length;
+    const lv = [...a, ...b].map((id) => level.get(id));
+    const gap = lv.every((v) => v != null) ? Math.abs(lv[0]! + lv[1]! - lv[2]! - lv[3]!) : 0;
+    return repeats * 1000 + gap;
+  };
   const matches: GuestMatch[] = groups.map((g, i) => {
-    const [x, y] = g; // split each incoming pair across the net-side teams
-    return { court: i + 1, teamA: [x[0], y[1]], teamB: [x[1], y[0]], scoreA: null, scoreB: null };
+    const [x, y] = g;
+    const cross = [[x[0], y[1]], [x[1], y[0]]], straight = [[x[0], y[0]], [x[1], y[1]]];
+    const [teamA, teamB] = cost(straight[0], straight[1]) < cost(cross[0], cross[1]) ? straight : cross;
+    return { court: i + 1, teamA, teamB, scoreA: null, scoreB: null };
   });
   return { number, matches, sittingOut };
 }

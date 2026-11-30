@@ -10,6 +10,8 @@ interface Player {
   games_lost?: number;
   team_id?: string;
   strength_order?: number;
+  /** Rating on the sport's scale, when known. Only used to split a court's four into even teams. */
+  level?: number | null;
 }
 
 export type GenerationMode = 'multi-random' | 'single-r1-balanced' | 'single-rN-tiered';
@@ -49,6 +51,14 @@ const MIXED_OPPONENT_REPEAT = 10;
 const MIXED_OPEN_COURT_AGAIN = 3;
 const MIXED_RESTARTS = 8;
 const MIXED_ITERATIONS_PER_SLOT = 250;
+
+// Splitting a court's four into teams: each rating point of team-sum gap costs this much. More than
+// one repeat opponent (200), far less than a repeat partner (10000). Only applies when all four have a level.
+const LEVEL_GAP_WEIGHT = 500;
+// Team Battle: doubles pools above this size are matched in strength blocks (15!! = 2,027,025
+// matchings for 16 players froze the round for ~20 s).
+const MAX_MATCHING_POOL = 12;
+const MATCHING_BLOCK = 8;
 
 /** Small seedable PRNG (mulberry32), so a seeded generator repeats exactly. */
 function seededRandom(seed: number): () => number {
@@ -280,11 +290,18 @@ export class RoundGenerator {
       { p1: a, p2: b, p3: d, p4: c, bonus: preferBalanced ? 100 : 0 }, // {a,d} vs {b,c}  (balanced)
     ];
 
+    // Known levels: the even split wins unless it would repeat a partner (or two opponents).
+    const haveLevels = [a, b, c, d].every(p => p.level != null);
+    const levelGap = (cfg: typeof configs[number]) => haveLevels
+      ? Math.abs((cfg.p1.level! + cfg.p3.level!) - (cfg.p2.level! + cfg.p4.level!))
+      : 0;
+
     let best = configs[0];
     let bestScore = -Infinity;
     for (const cfg of configs) {
       const s = this.scoreCourtConfig(cfg.p1.player_id, cfg.p2.player_id, cfg.p3.player_id, cfg.p4.player_id)
         + cfg.bonus
+        - LEVEL_GAP_WEIGHT * levelGap(cfg)
         + (Math.random() * 10 - 5);
       if (s > bestScore) {
         bestScore = s;
@@ -300,15 +317,14 @@ export class RoundGenerator {
     };
   }
 
-  // Assign byes to players with the FEWEST byes so far, random tiebreak.
+  // Assign byes to players with the FEWEST byes so far; among equals, whoever did NOT sit
+  // last round (nobody sits twice running while someone else could), then chance.
   private selectByes(active: Player[], byesNeeded: number): { byes: Player[]; playable: Player[] } {
     if (byesNeeded <= 0) return { byes: [], playable: [...active] };
-    const sorted = [...active].sort((a, b) => {
-      const bA = this.getHistory(a.player_id)?.byeCount ?? 0;
-      const bB = this.getHistory(b.player_id)?.byeCount ?? 0;
-      if (bA !== bB) return bA - bB;
-      return Math.random() - 0.5;
-    });
+    const sorted = active
+      .map(p => ({ p, byes: this.getHistory(p.player_id)?.byeCount ?? 0, last: Number(this.lastByes.has(p.player_id)), r: Math.random() }))
+      .sort((a, b) => a.byes - b.byes || a.last - b.last || a.r - b.r)
+      .map(x => x.p);
     return { byes: sorted.slice(0, byesNeeded), playable: sorted.slice(byesNeeded) };
   }
 
@@ -393,6 +409,8 @@ export class RoundGenerator {
         const hB = this.getHistory(b.player_id);
         const byeDiff = (hA?.byeCount ?? 0) - (hB?.byeCount ?? 0);
         if (byeDiff !== 0) return byeDiff;
+        const lastDiff = Number(this.lastByes.has(a.player_id)) - Number(this.lastByes.has(b.player_id));
+        if (lastDiff !== 0) return lastDiff; // sat last round: sits again only if nobody else can
         const playDiff = (hB?.timesPlayed ?? 0) - (hA?.timesPlayed ?? 0);
         if (playDiff !== 0) return playDiff;
         return Math.random() - 0.5;
@@ -547,6 +565,16 @@ export class RoundGenerator {
   // perfect matching, scored for rank spread within pairs (-100/line skipped)
   // and repeat partners (-450).
   private matchingCandidates(pool: Player[], cap: number): Array<{ pairs: Player[][]; score: number }> {
+    if (pool.length > MAX_MATCHING_POOL) {
+      // Big rosters: match inside strength blocks (partners are meant to be near in rank anyway)
+      // and stitch the blocks' k-th best together, instead of enumerating every matching.
+      const blocks: Array<Array<{ pairs: Player[][]; score: number }>> = [];
+      for (let i = 0; i < pool.length; i += MATCHING_BLOCK) blocks.push(this.matchingCandidates(pool.slice(i, i + MATCHING_BLOCK), cap));
+      return Array.from({ length: Math.max(...blocks.map(b => b.length)) }, (_, k) => {
+        const picks = blocks.map(b => b[Math.min(k, b.length - 1)]);
+        return { pairs: picks.flatMap(x => x.pairs), score: picks.reduce((sum, x) => sum + x.score, 0) };
+      });
+    }
     const idxOf = new Map(pool.map((p, i) => [p.player_id, i] as const));
     const idxSum = (pair: Player[]) => idxOf.get(pair[0].player_id)! + idxOf.get(pair[1].player_id)!;
     const scored = this.enumerateDoublesMatchings(pool).map(pairs => {
@@ -845,8 +873,13 @@ export class RoundGenerator {
     const pairings: Pairing[] = [];
     const active = [...this.players];
 
+    // Who sits is decided first (fewest byes, not last round's sitters). It used to be whoever
+    // the court search left over, which could sit the same people again.
+    const usableCourts = Math.min(this.numCourts, Math.floor(active.length / 4));
+    const { byes, playable } = this.selectByes(active, active.length - usableCourts * 4);
+
     // Sort so players with MORE prior byes play first (they're "due"), random tiebreak.
-    let available = [...active].sort((a, b) => {
+    let available = [...playable].sort((a, b) => {
       const bA = this.getHistory(a.player_id)?.byeCount ?? 0;
       const bB = this.getHistory(b.player_id)?.byeCount ?? 0;
       if (bA !== bB) return bB - bA;
@@ -892,7 +925,8 @@ export class RoundGenerator {
       });
     }
 
-    // Remaining players sit out (BYE).
+    // The chosen sitters (plus anyone the search could not place) get a BYE row.
+    available.push(...byes);
     while (available.length > 0) {
       const byePlayer = available.shift()!;
       pairings.push({
@@ -976,18 +1010,16 @@ export class RoundGenerator {
     const pairings: Pairing[] = [];
     let available: Player[];
 
+    // Who sits is decided first: fewest byes so far, not last round's sitters. It used to be
+    // whoever the pairing search left over, and only knew "has sat" / "has not", so on a long
+    // night some people sat three or four times more than others.
+    const usableCourts = Math.min(this.numCourts, Math.floor(this.players.length / 2));
+    const { byes, playable } = this.selectByes(this.players, this.players.length - usableCourts * 2);
+
     if (this.randomize) {
-      const byePlayers = this.players.filter(p => {
-        const h = this.getHistory(p.player_id);
-        return h && h.byeCount > 0;
-      });
-      const nonByePlayers = this.players.filter(p => {
-        const h = this.getHistory(p.player_id);
-        return !h || h.byeCount === 0;
-      });
-      available = [...shuffle(byePlayers), ...shuffle(nonByePlayers)];
+      available = shuffle(playable);
     } else {
-      available = [...this.players];
+      available = [...playable];
       available.sort((a, b) => {
         const historyA = this.getHistory(a.player_id);
         const historyB = this.getHistory(b.player_id);
@@ -1047,6 +1079,7 @@ export class RoundGenerator {
       }
     }
 
+    available.push(...byes);
     while (available.length > 0) {
       const byePlayer = available.shift()!;
       pairings.push({

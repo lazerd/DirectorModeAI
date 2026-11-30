@@ -130,7 +130,8 @@ export function verifyUnsub(token: string | null | undefined, secret: string): U
   if (s.length !== want.length || !timingSafeEqual(Buffer.from(s), Buffer.from(want))) return null;
   try {
     const [email, ownerId, groupId] = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as string[];
-    if (!cleanEmail(email) || !ownerId) return null;
+    // an empty owner is valid: it is the "stop all game emails" link (see groupsServer.unsubscribe)
+    if (!cleanEmail(email) || typeof ownerId !== 'string') return null;
     return { email, ownerId, groupId: groupId || null };
   } catch { return null; }
 }

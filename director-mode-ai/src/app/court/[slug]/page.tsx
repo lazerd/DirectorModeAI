@@ -15,7 +15,8 @@ export async function generateMetadata({ params }: { params: { slug: string } })
   const c = place ? await crownFor(place) : null;
   const t = place ? `King of the Court · ${place}` : 'King of the Court';
   const d = c?.king ? `👑 ${c.king.name} holds the crown with ${c.king.wins} wins in ${CROWN_DAYS} days. Come take it.` : 'The crown is open. Win a game here and it’s yours.';
-  return { title: t, description: d, openGraph: { title: t, description: d } };
+  // player first names appear here, so keep the page out of search engines
+  return { title: t, description: d, openGraph: { title: t, description: d }, robots: { index: false, follow: false } };
 }
 
 export default async function CourtCrownPage({ params }: { params: { slug: string } }) {

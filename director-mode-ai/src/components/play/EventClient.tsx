@@ -35,7 +35,7 @@ function Fold({ title, sub, open, onToggle, children }: { title: string; sub?: s
 /** A small text disclosure ("Add your level (optional) ⌄"). */
 function MiniToggle({ open, onClick, children }: { open: boolean; onClick: () => void; children: React.ReactNode }) {
   return (
-    <button type="button" aria-expanded={open} onClick={onClick} className="flex items-center gap-1 text-[13px] font-semibold" style={{ color: open ? C.ink : C.muted }}>
+    <button type="button" aria-expanded={open} onClick={onClick} className="flex min-h-[40px] items-center gap-1 text-[14px] font-semibold" style={{ color: open ? C.ink : '#4f6157' }}>
       {children}<ChevronDown className={`h-3.5 w-3.5 transition-transform ${open ? 'rotate-180' : ''}`} />
     </button>
   );
@@ -78,10 +78,14 @@ export default function EventClient({ code, initial }: { code: string; initial: 
   }, [code]);
 
   // Server time costs money (free plan), so poll gently: live 10s, open 60s, done never.
+  // Open but people are arriving (this is the host's phone, someone is checked in, or it starts within 45 min / started under 3 h ago): 12s,
+  // so the host sees "I'm here" taps and players see their court when Start is pressed.
+  const startMs = e.starts_at ? Date.parse(e.starts_at) - Date.now() : NaN;
+  const atCourts = e.status === 'open' && (e.isHost || e.rsvps.some((r) => r.status !== 'out' && !!r.checked_in_at) || (startMs < 45 * 60000 && startMs > -3 * 3600000));
   // Pause when the tab is hidden, and stop after 10 idle minutes until the person touches the page.
   useEffect(() => {
     if (e.status === 'done') return;
-    const ms = e.status === 'live' ? 10000 : 60000;
+    const ms = e.status === 'live' ? 10000 : atCourts ? 12000 : 60000;
     let last = Date.now();
     const poke = () => { const idle = Date.now() - last > 10 * 60000; last = Date.now(); if (idle) refresh(); };
     const id = setInterval(() => { if (!document.hidden && Date.now() - last < 10 * 60000) refresh(); }, ms);
@@ -92,7 +96,7 @@ export default function EventClient({ code, initial }: { code: string; initial: 
       clearInterval(id); document.removeEventListener('visibilitychange', vis);
       for (const ev of ['pointerdown', 'keydown', 'scroll'] as const) window.removeEventListener(ev, poke);
     };
-  }, [e.status, refresh]);
+  }, [e.status, atCourts, refresh]);
 
   // a new round: buzz the phone
   const rounds = e.state.mixer?.rounds ?? [];
@@ -106,6 +110,8 @@ export default function EventClient({ code, initial }: { code: string; initial: 
     try {
       const r = await api<Res>(`/api/p/${code}`, body, key);
       if (r.playerKey) { setKey(code, r.playerKey); setK(r.playerKey); }
+      // Run it back: next week's game answers to the same host key, so this phone keeps hosting it.
+      if (body.action === 'runback' && r.code && key) setKey(r.code, key);
       if (r.event) setE(r.event);
       return r;
     } catch (x) {
@@ -114,6 +120,10 @@ export default function EventClient({ code, initial }: { code: string; initial: 
     }
     finally { setBusy(''); }
   }
+
+  // Next week's game (run it back, or the weekly series) uses this game's host key: carry it over.
+  const nextCode = e.state.nextCode;
+  useEffect(() => { if (e.isHost && key && nextCode && !getKey(nextCode)) setKey(nextCode, key); }, [e.isHost, key, nextCode]);
 
   const meR = e.rsvps.find((r) => r.id === e.me);
   // Scanned the court QR (?here=1) and already on the list: that's a check-in.
@@ -124,16 +134,38 @@ export default function EventClient({ code, initial }: { code: string; initial: 
   // Times and the share link depend on this phone's clock and address: render after mount only.
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
-  if (!mounted) return <div className="min-h-screen" style={{ background: C.paper }} />;
+  if (!mounted) return (
+    <div className="min-h-screen" style={{ background: C.paper, color: C.ink }}>
+      <PlayHeader />
+      <main className="mx-auto w-full max-w-xl px-4">
+        <section className="rounded-3xl p-5 text-white shadow-lg" style={{ background: C.ink }}>
+          <div className="text-[12px] font-semibold uppercase tracking-[1.5px]" style={{ color: '#bccdbb' }}>{initial.sport}</div>
+          <h1 className="mt-2 text-[28px] font-medium leading-[1.05] tracking-tight">{initial.title}</h1>
+          <div className="mt-3 grid gap-1.5 text-[15px]">
+            {initial.location && <div>{initial.location}</div>}
+            {initial.host_name && <div className="text-[13px]" style={{ color: '#bccdbb' }}>Hosted by {initial.host_name}</div>}
+          </div>
+        </section>
+        <p className="mt-6 flex items-center justify-center gap-2 text-[15px]" style={{ color: C.muted }}><Loader2 className="h-4 w-4 animate-spin" />Loading the game…</p>
+      </main>
+    </div>
+  );
   const hostPanel = e.isHost ? <HostPanel e={e} busy={busy} act={act} hostKey={key} onMove={() => { setMoving(true); scrollTo({ top: 0, behavior: 'smooth' }); }} /> : null;
   return (
     <div className="min-h-screen pb-24" style={{ background: C.paper, color: C.ink }}>
       <PlayHeader right={e.isHost ? <span className="rounded-full px-3 py-1 text-[11px] font-semibold" style={{ background: C.lime }}>You&apos;re hosting</span> : null} />
       <main className="mx-auto w-full max-w-xl px-4">
-        {e.prevCode == null && isNew && e.isHost && e.status === 'open' && (
+        {/* Just made (or run back) and nobody else is in yet: the one job is sending the link. Once people join it gets out of the way. */}
+        {isNew && e.isHost && e.status === 'open' && !e.rsvps.some((r) => !r.is_host && r.status !== 'out') && (
           <div className="mb-3 rounded-2xl p-4 text-[14px]" style={{ background: C.lime }}>
-            <b>Your link is ready.</b> Send it to your group chat. Everything else happens on this page, so keep it handy.
-            {key && <HostLinkButtons code={code} hostKey={key} />}
+            <b>{e.prevCode == null ? 'Your link is ready.' : 'Next week’s game is ready, with a new link.'}</b> Send it to your group chat. Players tap it, type a name, and they&apos;re in.
+            <div className="mt-3"><GroupChatButtons text={() => groupText(e, `${location.origin}/p/${code}`)} onLime /></div>
+            {key && e.prevCode == null && (
+              <div className="mt-3 border-t pt-3" style={{ borderColor: '#103c3226' }}>
+                <div className="text-[13px]"><b>You run the night from this page on this phone.</b> Want it on another phone too? Send yourself the private host link. Don&apos;t post that one in the group.</div>
+                <HostLinkButtons code={code} hostKey={key} />
+              </div>
+            )}
           </div>
         )}
         <EventCard e={e} onStatus={() => setSheet(true)} compact={e.status !== 'open'} />
@@ -175,7 +207,7 @@ export function EventCard({ e, onStatus, compact }: { e: PlayEvent; onStatus: ()
   const n = e.rsvps.filter((r) => r.status === 'in').length;
   const kicker = `${e.sport} · ${formatLabel(e)}${e.level_min != null || e.level_max != null ? ` · ${levelLabel({ min: e.level_min ?? null, max: e.level_max ?? null }, e.sport)}` : e.level ? ` · ${e.level}` : ''}`;
   const pill = (
-    <button type="button" onClick={onStatus} aria-label="Game status" className="flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold uppercase tracking-[1.5px]" style={e.status === 'live' ? { background: C.lime, color: C.ink } : { background: '#ffffff24', color: '#fff' }}>
+    <button type="button" onClick={onStatus} aria-label="Game status" className="flex min-h-[40px] shrink-0 items-center gap-1 rounded-full px-3.5 py-2 text-[12px] font-semibold uppercase tracking-[1.5px]" style={e.status === 'live' ? { background: C.lime, color: C.ink } : { background: '#ffffff24', color: '#fff' }}>
       {e.status === 'open' ? 'Open' : e.status === 'live' ? '● Live' : 'Final'} <span aria-hidden>›</span>
     </button>
   );
@@ -261,7 +293,7 @@ function JoinBox({ e, act, busy, here }: { e: PlayEvent; act: (b: Record<string,
         {e.status === 'live' ? 'Add your name and you’re in the next round.' : here ? 'Add your name and you’re checked in for tonight.' : full ? 'If someone drops, you move up automatically.' : 'Just your name. No app, no account.'}
       </p>
       <form className="mt-3 grid gap-2" onSubmit={(x) => { x.preventDefault(); go(); }}>
-        <input value={name} onChange={(x) => setN(x.target.value)} placeholder="First name + last initial" aria-label="Your name" maxLength={40}
+        <input value={name} onChange={(x) => setN(x.target.value)} placeholder="First name + last initial" aria-label="Your name" maxLength={40} autoComplete="given-name" autoCapitalize="words" autoCorrect="off" enterKeyHint="go"
           className="w-full rounded-xl border bg-white px-3 py-3 text-[16px] outline-none" style={{ borderColor: C.line }} />
         {full && !optIn && (
           <input type="email" value={email} onChange={(x) => setEmail(x.target.value)} placeholder="Email me if a spot opens (optional)" aria-label="Email if a spot opens" autoComplete="email" maxLength={200}
@@ -307,6 +339,9 @@ function JoinBox({ e, act, busy, here }: { e: PlayEvent; act: (b: Record<string,
             className="mt-2 w-full rounded-xl border bg-white px-3 py-2.5 text-[16px] outline-none" style={{ borderColor: C.line }} />
         )}
       </>}
+      <p className="mt-3 text-[12px]" style={{ color: C.muted }}>
+        Only your first name is shown to the group. Under 13? Ask a parent to add you. <a href="/privacy" className="underline">Privacy</a> · <a href="/terms" className="underline">Terms</a>
+      </p>
     </section>
   );
 }
@@ -323,7 +358,7 @@ function groupText(e: PlayEvent, url: string) {
 }
 
 /** WhatsApp with the message filled in, or copy it to paste anywhere (falls back to selected text). */
-function GroupChatButtons({ text, extra }: { text: () => string; compact?: boolean; extra?: React.ReactNode }) {
+function GroupChatButtons({ text, extra, onLime }: { text: () => string; compact?: boolean; extra?: React.ReactNode; onLime?: boolean }) {
   const [copied, setCopied] = useState(false);
   const [shown, setShown] = useState<string | null>(null);
   const copy = async () => {
@@ -335,11 +370,11 @@ function GroupChatButtons({ text, extra }: { text: () => string; compact?: boole
   return (
     <div className="grid gap-2">
       <div className={`grid gap-2 ${extra ? 'grid-cols-3' : 'grid-cols-2'}`}>
-        <a href={`https://wa.me/?text=${encodeURIComponent(text())}`} target="_blank" rel="noopener noreferrer" className={`${b} text-white`} style={{ background: '#1f9e57' }}>
+        <a href={`https://wa.me/?text=${encodeURIComponent(text())}`} target="_blank" rel="noopener noreferrer" className={`${b} text-white`} style={{ background: '#15803d' }}>
           <MessageCircle className="h-4 w-4 shrink-0" />WhatsApp
         </a>
-        <button type="button" onClick={copy} className={b} style={{ background: '#eef1e8', color: C.ink }}>
-          {copied ? <Check className="h-4 w-4 shrink-0" /> : <Copy className="h-4 w-4 shrink-0" />}{copied ? 'Copied!' : 'Copy'}
+        <button type="button" onClick={copy} className={b} style={{ background: onLime ? '#ffffffd9' : '#eef1e8', color: C.ink }}>
+          {copied ? <Check className="h-4 w-4 shrink-0" /> : <Copy className="h-4 w-4 shrink-0" />}{copied ? 'Copied!' : onLime ? 'Copy invite' : 'Copy'}
         </button>
         {extra}
       </div>
@@ -483,6 +518,11 @@ export function LiveView({ e, tab, setTab, busy, act, canScore, hereLink, hostSl
   const late = left != null && left <= 0;
   const clockLine = round ? <span className="tabular-nums">Round {round.number}{mm ? <> · <span style={late || paused ? { color: '#b4432f' } : undefined}>{paused ? `paused ${mm}` : late ? 'Time!' : `${mm} left`}</span></> : ''}</span> : null;
   const myCard = !!(e.me && inRotation && round);
+  // Someone left (or was taken off the list) while their court is still playing: the host needs a sub.
+  const active = new Set(m.players.filter((p) => !p.out).map((p) => p.id));
+  const gaps = !round ? [] : round.matches.filter((x) => !isScored(x)).flatMap((x) => [...x.teamA, ...x.teamB].filter((id) => !active.has(id)).map((id) => ({ id, court: courtLabel(m, x.court) })));
+  const bench = !round ? [] : round.sittingOut.filter((id) => active.has(id));
+  const maxPick = e.sport === 'pickleball' ? 11 : 7;
   return (
     <>
       {/* Where do I play now: the player's court, first and biggest, with the round clock on it. */}
@@ -525,26 +565,36 @@ export function LiveView({ e, tab, setTab, busy, act, canScore, hereLink, hostSl
 
       <div role="tablist" aria-label="Courts or leaderboard" className="mt-4 flex gap-2 rounded-2xl bg-white p-1 text-[14px] font-semibold">
         {(['courts', 'table'] as const).map((t) => (
-          <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)} className="flex-1 rounded-xl py-2" style={tab === t ? { background: C.ink, color: '#fff' } : {}}>{t === 'courts' ? 'Courts' : 'Leaderboard'}</button>
+          <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)} className="h-11 flex-1 rounded-xl" style={tab === t ? { background: C.ink, color: '#fff' } : {}}>{t === 'courts' ? 'Courts' : 'Leaderboard'}</button>
         ))}
       </div>
 
       {tab === 'courts' && round && e.isHost && (
         <div className="mt-3 flex items-center gap-2">
-          <button onClick={() => { setSwapping((v) => !v); setPick(null); }} className="flex items-center gap-1.5 rounded-xl px-3 py-2 text-[13px] font-semibold" style={swapping ? { background: C.ink, color: '#fff' } : { background: '#fff' }}>
+          <button onClick={() => { setSwapping((v) => !v); setPick(null); }} className="flex h-11 shrink-0 items-center gap-1.5 rounded-xl px-3.5 text-[14px] font-semibold" style={swapping ? { background: C.ink, color: '#fff' } : { background: '#fff' }}>
             <ArrowLeftRight className="h-4 w-4" />{swapping ? 'Done swapping' : 'Swap players'}
           </button>
           {swapping && <span className="text-[13px]" style={{ color: C.muted }}>{pick ? `Now tap who ${name(pick)} trades places with` : 'Tap a player, then who they trade places with (sit-outs too).'}</span>}
         </div>
       )}
+      {tab === 'courts' && e.isHost && gaps.map((g, i) => (
+        <div key={g.id} className="mt-3 rounded-2xl p-4 text-[15px]" style={{ background: '#fff7d6' }}>
+          <b>{name(g.id)} left, and Court {g.court} is a player short.</b>
+          {bench[i] ? (
+            <button disabled={!!busy} onClick={() => act({ action: 'swap', a: g.id, b: bench[i] }, 'swap')} className="mt-2 flex h-12 w-full items-center justify-center gap-2 rounded-xl text-[15px] font-semibold text-white disabled:opacity-60" style={{ background: C.ink }}>
+              {busy === 'swap' ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowLeftRight className="h-4 w-4" />}Put {name(bench[i])} on Court {g.court}
+            </button>
+          ) : <div className="mt-1 text-[14px]">Nobody is sitting out. Tap <b>Swap players</b> to move someone over, or <b>Reshuffle</b> to redo this round.</div>}
+        </div>
+      ))}
       {tab === 'courts' && round && (
         <section className="mt-3 grid gap-3">
-          {round.matches.map((x) => <CourtCard key={x.court} x={x} label={courtLabel(m, x.court)} name={name} me={e.me} canScore={canScore} onTap={tap} picked={pick}
+          {round.matches.map((x) => <CourtCard key={x.court} x={x} label={courtLabel(m, x.court)} name={name} me={e.me} canScore={canScore} onTap={tap} picked={pick} maxPick={maxPick}
             save={(a, b, tiebreak) => act({ action: 'score', round: round.number, court: x.court, a, b, tiebreak }, `score${x.court}`)} saving={busy === `score${x.court}`} />)}
-          {round.sittingOut.length > 0 && (
-            <p className="px-2 text-[14px]" style={{ color: C.muted }}>Sitting out:{' '}
-              {round.sittingOut.map((id, i) => tap
-                ? <button key={id} onClick={() => tap(id)} className="mr-1 rounded-lg px-2 py-0.5 font-semibold" style={{ background: pick === id ? C.lime : '#fff', color: C.ink }}>{name(id)}</button>
+          {(tap ? round.sittingOut : bench).length > 0 && (
+            <p className="px-2 text-[15px]" style={{ color: '#4f6157' }}>Sitting out:{' '}
+              {(tap ? round.sittingOut : bench).map((id, i) => tap
+                ? <button key={id} onClick={() => tap(id)} className="mb-1 mr-1.5 min-h-[40px] rounded-lg px-3 py-2 font-semibold" style={{ background: pick === id ? C.lime : '#fff', color: C.ink }}>{name(id)}</button>
                 : <span key={id}>{i ? ', ' : ''}{name(id)}</span>)}
             </p>
           )}
@@ -562,7 +612,7 @@ export function LiveView({ e, tab, setTab, busy, act, canScore, hereLink, hostSl
   );
 }
 
-function CourtCard({ x, label, name, me, canScore, save, saving, onTap, picked }: { x: GuestMatch; label: string; name: (id: string) => string; me: string | null; canScore: boolean; save: (a: number | null, b: number | null, tiebreak: 'A' | 'B' | null) => void; saving: boolean; onTap?: (id: string) => void; picked?: string | null }) {
+function CourtCard({ x, label, name, me, canScore, save, saving, onTap, picked, maxPick = 7 }: { x: GuestMatch; label: string; name: (id: string) => string; me: string | null; canScore: boolean; save: (a: number | null, b: number | null, tiebreak: 'A' | 'B' | null) => void; saving: boolean; onTap?: (id: string) => void; picked?: string | null; maxPick?: number }) {
   const [a, setA] = useState<number | null>(x.scoreA ?? null);
   const [b, setB] = useState<number | null>(x.scoreB ?? null);
   const [tb, setTb] = useState<'A' | 'B' | null>(x.tiebreak ?? null);
@@ -573,18 +623,29 @@ function CourtCard({ x, label, name, me, canScore, save, saving, onTap, picked }
   const w = winnerOf(x);
   const tied = a != null && b != null && a === b && a > 0;
   const who = (ids: string[]) => ids.map((i) => (i === me ? 'You' : name(i))).join(' & ');
-  const Side = ({ ids, v, setV, won }: { ids: string[]; v: number | null; setV: (n: number | null) => void; won: boolean }) => (
-    <div className="flex items-center justify-between gap-2 py-1.5">
-      <div className={`text-[16px] ${won ? 'font-bold' : ''}`}>{onTap
-        ? ids.map((i, k) => <button key={i} onClick={() => onTap(i)} className="mr-1 rounded-lg px-1.5 py-0.5" style={{ background: picked === i ? C.lime : '#eef1e8' }}>{k ? '& ' : ''}{name(i)}</button>)
-        : who(ids)}{won && x.scoreA === x.scoreB ? <span className="ml-1 text-[11px] font-semibold" style={{ color: C.muted }}>(tiebreak)</span> : null}</div>
-      {editing ? (
-        <div className="flex items-center gap-1.5">
-          <button aria-label="minus" onClick={() => setV(Math.max(0, (v ?? 0) - 1))} className="grid h-9 w-9 place-items-center rounded-lg" style={{ background: '#eef1e8' }}><Minus className="h-4 w-4" /></button>
-          <b className="w-7 text-center text-[20px] tabular-nums">{v ?? 0}</b>
-          <button aria-label="plus" onClick={() => setV(Math.min(99, (v ?? 0) + 1))} className="grid h-9 w-9 place-items-center rounded-lg" style={{ background: '#eef1e8' }}><Plus className="h-4 w-4" /></button>
+  // Called as a function (not <Side/>), so the buttons keep their place while the score changes.
+  const side = ({ ids, v, setV, won }: { ids: string[]; v: number | null; setV: (n: number | null) => void; won: boolean }) => (
+    <div className="py-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <div className={`min-w-0 text-[17px] ${won ? 'font-bold' : ''}`}>{onTap
+          ? ids.map((i, k) => <button key={i} onClick={() => onTap(i)} className="mb-1 mr-1 min-h-[40px] rounded-lg px-2.5 py-1.5" style={{ background: picked === i ? C.lime : '#eef1e8' }}>{k ? '& ' : ''}{name(i)}</button>)
+          : who(ids)}{won && x.scoreA === x.scoreB ? <span className="ml-1 text-[12px] font-semibold" style={{ color: C.muted }}>(tiebreak)</span> : null}</div>
+        {editing ? (
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button aria-label={`One fewer for ${who(ids)}`} onClick={() => setV(Math.max(0, (v ?? 0) - 1))} className="grid h-10 w-10 place-items-center rounded-lg" style={{ background: '#eef1e8' }}><Minus className="h-4 w-4" /></button>
+            <b className="w-8 text-center text-[24px] tabular-nums">{v ?? '–'}</b>
+            <button aria-label={`One more for ${who(ids)}`} onClick={() => setV(Math.min(99, (v ?? 0) + 1))} className="grid h-10 w-10 place-items-center rounded-lg" style={{ background: '#eef1e8' }}><Plus className="h-4 w-4" /></button>
+          </div>
+        ) : <b className="text-[24px] tabular-nums">{v ?? '–'}</b>}
+      </div>
+      {editing && (
+        <div className="mt-1.5 grid gap-1" style={{ gridTemplateColumns: `repeat(${maxPick > 7 ? 6 : maxPick + 1}, minmax(0, 1fr))` }}>
+          {Array.from({ length: maxPick + 1 }, (_, n) => (
+            <button key={n} type="button" aria-label={`${n} for ${who(ids)}`} aria-pressed={v === n} onClick={() => setV(n)} className="h-11 rounded-lg text-[18px] font-semibold tabular-nums"
+              style={v === n ? { background: C.ink, color: '#fff' } : { background: '#eef1e8', color: C.ink }}>{n}</button>
+          ))}
         </div>
-      ) : <b className="text-[22px] tabular-nums">{v ?? '–'}</b>}
+      )}
     </div>
   );
   return (
@@ -592,26 +653,27 @@ function CourtCard({ x, label, name, me, canScore, save, saving, onTap, picked }
       <div className="mb-1 flex items-center justify-between text-[12px] font-semibold uppercase tracking-[1.5px]" style={{ color: C.muted }}>
         <span>Court {label}</span>{done && !editing ? <span className="text-[#2f7a4f]">✓ in</span> : null}
       </div>
-      <Side ids={x.teamA} v={a} setV={setA} won={!editing && w === 'A'} />
+      {editing && <div className="mb-1 text-[13px]" style={{ color: '#4f6157' }}>Tap the games each side won.</div>}
+      {side({ ids: x.teamA, v: a, setV: setA, won: !editing && w === 'A' })}
       <div className="border-t" style={{ borderColor: '#eef1e8' }} />
-      <Side ids={x.teamB} v={b} setV={setB} won={!editing && w === 'B'} />
+      {side({ ids: x.teamB, v: b, setV: setB, won: !editing && w === 'B' })}
       {canScore && editing && tied && (
         <div className="mt-2 rounded-xl p-2 text-[13px]" style={{ background: '#fff7d6' }}>
           <div className="mb-1.5 font-semibold">Tied {a}–{b}. Who won the tiebreak?</div>
           <div className="grid grid-cols-2 gap-2">
             {(['A', 'B'] as const).map((t) => (
-              <button key={t} onClick={() => setTb(t)} className="truncate rounded-lg px-2 py-2 font-semibold" style={tb === t ? { background: C.ink, color: '#fff' } : { background: '#fff' }}>{who(t === 'A' ? x.teamA : x.teamB)}</button>
+              <button key={t} onClick={() => setTb(t)} className="h-11 truncate rounded-lg px-2 font-semibold" style={tb === t ? { background: C.ink, color: '#fff' } : { background: '#fff' }}>{who(t === 'A' ? x.teamA : x.teamB)}</button>
             ))}
           </div>
         </div>
       )}
       {canScore && (editing ? (
         <div className="mt-2 flex gap-2">
-          <button disabled={(a ?? 0) === 0 && (b ?? 0) === 0 || (tied && !tb)} onClick={() => { save(a ?? 0, b ?? 0, tied ? tb : null); setEditing(false); }} className="flex-1 rounded-xl py-2.5 text-[15px] font-semibold disabled:opacity-40" style={{ background: C.ink, color: '#fff' }}>Save score</button>
-          <button onClick={() => setEditing(false)} className="rounded-xl px-4 text-[14px]" style={{ background: '#eef1e8' }}>Cancel</button>
+          <button disabled={a == null || b == null || (a === 0 && b === 0) || (tied && !tb)} onClick={() => { save(a ?? 0, b ?? 0, tied ? tb : null); setEditing(false); }} className="h-12 flex-1 rounded-xl text-[16px] font-semibold disabled:opacity-40" style={{ background: C.ink, color: '#fff' }}>{a == null || b == null ? 'Pick both scores' : a === 0 && b === 0 ? '0–0 isn’t a score' : tied && !tb ? 'Pick the tiebreak winner' : `Save ${a}–${b}`}</button>
+          <button onClick={() => setEditing(false)} className="h-12 rounded-xl px-4 text-[15px]" style={{ background: '#eef1e8' }}>Cancel</button>
         </div>
       ) : (
-        <button onClick={() => { setA(x.scoreA ?? 0); setB(x.scoreB ?? 0); setEditing(true); }} className="mt-2 w-full rounded-xl py-2 text-[14px] font-semibold" style={{ background: '#eef1e8' }}>
+        <button onClick={() => { setA(x.scoreA ?? null); setB(x.scoreB ?? null); setEditing(true); }} className="mt-2 h-12 w-full rounded-xl text-[15px] font-semibold" style={mineHere && !done ? { background: C.ink, color: '#fff' } : { background: '#eef1e8' }}>
           {saving ? 'Saving…' : done ? 'Fix score' : 'Enter score'}
         </button>
       ))}
@@ -877,7 +939,7 @@ export function HostPanel({ e, busy, act, hostKey, onMove }: { e: PlayEvent; bus
             <ClockControls e={e} busy={busy} act={act} />
           </>
         )}
-        <button onClick={() => setOpen((v) => !v)} aria-expanded={open} className="flex items-center justify-center gap-1.5 py-1 text-[13px] font-semibold" style={{ color: C.muted }}>
+        <button onClick={() => setOpen((v) => !v)} aria-expanded={open} className="flex min-h-[44px] items-center justify-center gap-1.5 py-2 text-[14px] font-semibold" style={{ color: '#4f6157' }}>
           <UserPlus className="h-4 w-4" />Add players or manage the list<ChevronDown className={`h-3.5 w-3.5 transition-transform ${open ? 'rotate-180' : ''}`} />
         </button>
         {open && (
@@ -888,11 +950,11 @@ export function HostPanel({ e, busy, act, hostKey, onMove }: { e: PlayEvent; bus
             <Btn onClick={async () => { await act({ action: 'add', names, checkin: addHere }); setNames(''); }} disabled={!names.trim()}>Add</Btn>
             <div className="flex flex-wrap gap-2 pt-1">
               {e.rsvps.filter((r) => r.status !== 'out').map((r) => (
-                <span key={r.id} className="inline-flex items-center gap-1 rounded-full py-1 pl-1 pr-1 text-[13px]" style={{ background: '#eef1e8' }}>
+                <span key={r.id} className="inline-flex items-center gap-1.5 rounded-full py-1 pl-1 pr-1 text-[14px]" style={{ background: '#eef1e8' }}>
                   <button aria-label={isHere(r.id) ? `Check ${r.name} out` : `Check ${r.name} in`} title={isHere(r.id) ? 'Here (tap to check out)' : 'Not here (tap to check in)'}
                     onClick={() => act({ action: isHere(r.id) ? 'checkout' : 'checkin', id: r.id })}
-                    className="grid h-6 w-6 place-items-center rounded-full border" style={isHere(r.id) ? { background: C.ink, color: '#fff', borderColor: C.ink } : { background: '#fff', borderColor: '#b9c4b5' }}>
-                    {isHere(r.id) ? <Check className="h-3.5 w-3.5" /> : null}
+                    className="grid h-9 w-9 place-items-center rounded-full border" style={isHere(r.id) ? { background: C.ink, color: '#fff', borderColor: C.ink } : { background: '#fff', borderColor: '#b9c4b5' }}>
+                    {isHere(r.id) ? <Check className="h-4 w-4" /> : null}
                   </button>
                   {r.name}{r.status === 'wait' ? ' (waitlist)' : ''}
                   {e.format === 'team-battle' && (
@@ -901,7 +963,7 @@ export function HostPanel({ e, busy, act, hostKey, onMove }: { e: PlayEvent; bus
                   {e.format === 'mixed-doubles' && (
                     <button onClick={() => act({ action: 'gender', id: r.id, gender: r.gender === 'male' ? 'female' : 'male' })} className="rounded-full bg-white px-1.5 text-[11px] font-bold">{r.gender === 'male' ? 'M' : r.gender === 'female' ? 'W' : 'M/W?'}</button>
                   )}
-                  {!r.is_host && <button aria-label={`Remove ${r.name}`} onClick={() => act({ action: 'remove', id: r.id })} className="grid h-6 w-6 place-items-center rounded-full bg-white"><X className="h-3.5 w-3.5" /></button>}
+                  {!r.is_host && <button aria-label={`Remove ${r.name}`} onClick={() => { if (confirm(e.status === 'live' ? `Take ${r.name} off the list? They are out of the rotation from the next round.` : `Take ${r.name} off the list?`)) act({ action: 'remove', id: r.id }); }} className="ml-1 grid h-9 w-9 place-items-center rounded-full bg-white"><X className="h-4 w-4" /></button>}
                 </span>
               ))}
             </div>
@@ -958,7 +1020,10 @@ export function HostPanel({ e, busy, act, hostKey, onMove }: { e: PlayEvent; bus
 /* ---------- Check-in (MixerMode's "who's here"): only checked-in players go on courts ---------- */
 function CheckInList({ e, busy, act }: { e: PlayEvent; busy: string; act: (b: Record<string, unknown>, l?: string) => Promise<Res | undefined> }) {
   const list = e.rsvps.filter((r) => r.status !== 'out');
-  const here = list.filter((r) => r.checked_in_at).length;
+  // The playing host presses Start at the courts, so they count as here (same rule as the Start button).
+  const hostHere = (r: PlayEvent['rsvps'][number]) => r.is_host && r.status === 'in';
+  const isHere = (r: PlayEvent['rsvps'][number]) => !!r.checked_in_at || hostHere(r);
+  const here = list.filter(isHere).length;
   const [qr, setQr] = useState('');
   const [showQr, setShowQr] = useState(false);
   const url = `${location.origin}/p/${e.code}?here=1`;
@@ -968,21 +1033,21 @@ function CheckInList({ e, busy, act }: { e: PlayEvent; busy: string; act: (b: Re
       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
         <div className="whitespace-nowrap text-[14px] font-semibold">Check-in · {here} of {list.length} here</div>
         <div className="flex gap-1.5 text-[12px] font-semibold">
-          <button disabled={!!busy || !list.length} onClick={() => act({ action: 'checkin_all' }, 'checkin_all')} className="whitespace-nowrap rounded-lg bg-white px-2.5 py-1.5">Check in everyone</button>
-          {here > 0 && <button disabled={!!busy} onClick={() => { if (confirm('Clear every check-in?')) act({ action: 'checkin_clear' }, 'checkin_clear'); }} className="rounded-lg bg-white/60 px-2.5 py-1.5">Clear</button>}
+          <button disabled={!!busy || !list.length} onClick={() => act({ action: 'checkin_all' }, 'checkin_all')} className="whitespace-nowrap rounded-lg bg-white px-3 py-2.5">Check in everyone</button>
+          {list.some((r) => r.checked_in_at) && <button disabled={!!busy} onClick={() => { if (confirm('Clear every check-in?')) act({ action: 'checkin_clear' }, 'checkin_clear'); }} className="rounded-lg bg-white/60 px-3 py-2.5">Clear</button>}
         </div>
       </div>
-      <p className="mt-1 text-[12px]" style={{ color: C.muted }}>Tap names as people arrive, or they tap “I’m here” on the link (or scan the court QR). Only checked-in players get courts.</p>
-      <div className="mt-2 flex flex-wrap gap-1.5">
+      <p className="mt-1 text-[13px]" style={{ color: '#4f6157' }}>Tap names as people arrive, or they tap “I’m here” on the link (or scan the court QR). Only checked-in players get courts.</p>
+      <div className="mt-2 flex flex-wrap gap-2">
         {list.map((r) => (
-          <button key={r.id} disabled={!!busy} onClick={() => act({ action: r.checked_in_at ? 'checkout' : 'checkin', id: r.id }, 'ci' + r.id)}
-            className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[14px]" style={r.checked_in_at ? { background: C.ink, color: '#fff' } : { background: '#fff' }}>
-            {r.checked_in_at ? <Check className="h-3.5 w-3.5" /> : null}{r.name}{r.status === 'wait' ? ' (wait)' : ''}
+          <button key={r.id} disabled={!!busy || (hostHere(r) && !r.checked_in_at)} aria-pressed={isHere(r)} onClick={() => act({ action: r.checked_in_at ? 'checkout' : 'checkin', id: r.id }, 'ci' + r.id)}
+            className="inline-flex min-h-[42px] items-center gap-1 rounded-full px-3.5 py-2 text-[15px]" style={isHere(r) ? { background: C.ink, color: '#fff' } : { background: '#fff' }}>
+            {isHere(r) ? <Check className="h-4 w-4" /> : null}{r.name}{hostHere(r) ? ' (you)' : ''}{r.status === 'wait' ? ' (wait)' : ''}
           </button>
         ))}
         {!list.length && <span className="text-[13px]" style={{ color: C.muted }}>Nobody has tapped in yet.</span>}
       </div>
-      <button onClick={() => setShowQr((v) => !v)} className="mt-2 flex items-center gap-1.5 text-[13px] font-semibold" style={{ color: C.muted }}><QrCode className="h-4 w-4" />{showQr ? 'Hide' : 'Show'} the check-in QR for the courts</button>
+      <button onClick={() => setShowQr((v) => !v)} className="mt-1 flex items-center gap-1.5 py-2.5 text-[13px] font-semibold" style={{ color: '#4f6157' }}><QrCode className="h-4 w-4" />{showQr ? 'Hide' : 'Show'} the check-in QR for the courts</button>
       {showQr && qr && (
         <div className="mt-2 text-center">
           {/* eslint-disable-next-line @next/next/no-img-element */}

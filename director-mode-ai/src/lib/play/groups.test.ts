@@ -79,6 +79,8 @@ describe('unsubscribe token', () => {
     const t = signUnsub({ email: 'Ann@X.com', ownerId: 'u1', groupId: 'g1' }, secret);
     expect(verifyUnsub(t, secret)).toEqual({ email: 'ann@x.com', ownerId: 'u1', groupId: 'g1' });
     expect(verifyUnsub(signUnsub({ email: 'a@x.com', ownerId: 'u1', groupId: null }, secret), secret)).toEqual({ email: 'a@x.com', ownerId: 'u1', groupId: null });
+    // the weekly email's "stop all game emails" link has no owner
+    expect(verifyUnsub(signUnsub({ email: 'a@x.com', ownerId: '', groupId: null }, secret), secret)).toEqual({ email: 'a@x.com', ownerId: '', groupId: null });
     expect(t).toMatch(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
   });
   it('rejects tampering, another secret and junk', () => {

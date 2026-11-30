@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, onTestFinished } from 'vitest';
 import { bindPack } from '../framework';
 import { programsPack, levelFits } from './programs';
 
@@ -432,6 +432,9 @@ describe('reads for staff', () => {
   });
 
   it('find_classes filters by audience, level and weekend', async () => {
+    // the fixture clinic ends 2026-11-24 and ended classes are hidden, so pin "today" inside its run
+    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-11-10T18:00:00Z'));
+    onTestFinished(() => { vi.useRealTimers(); });
     const r = await setup().pack.execute('find_classes', { audience: 'adult', level: 3.0, days: 'weekend' });
     expect(r.count).toBe(0);
     const r2 = await setup().pack.execute('find_classes', { audience: 'adult', level: 3.0 });

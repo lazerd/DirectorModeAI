@@ -11,7 +11,7 @@ import { isDrawFormat } from '@/lib/play/draw';
  */
 export async function POST(req: Request) {
   try {
-    const b = (await req.json()) as { drawFormat?: string; draft?: Partial<PlayDraft>; host?: { name?: string; playing?: boolean; gender?: 'male' | 'female' | null }; source?: string; hostId?: string; clubCode?: string; clubName?: string };
+    const b = (await req.json()) as { drawFormat?: string; draft?: Partial<PlayDraft>; host?: { name?: string; playing?: boolean; gender?: 'male' | 'female' | null; email?: string | null }; source?: string; hostId?: string; clubCode?: string; clubName?: string };
     const hostId = typeof b.hostId === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(b.hostId) ? b.hostId : null;
     const clubCode = typeof b.clubCode === 'string' && /^[a-z0-9]{4,20}$/.test(b.clubCode) ? b.clubCode : null;
     const gate = await hostingAllowed(hostId, clubCode);
