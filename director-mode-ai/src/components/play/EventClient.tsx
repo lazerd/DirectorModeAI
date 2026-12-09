@@ -997,8 +997,8 @@ export function HostPanel({ e, busy, act, hostKey, onMove }: { e: PlayEvent; bus
           {e.format === 'team-battle' && <TeamSplit e={e} busy={busy} act={act} />}
           <ChangePlace e={e} busy={busy} act={act} />
           {e.status === 'open' && onMove && <Btn onClick={onMove}><Clock className="h-4 w-4" />Move the game (rain check)</Btn>}
-          <Toggle on={!!e.listed} disabled={!!busy || (!e.listed && e.place_lat == null)} onChange={(v) => act({ action: 'list', on: v }, 'list')}
-            title="Let nearby players find it" sub={e.place_lat == null ? 'Pin the place first. Then players near you at this level can find it and tap in.' : 'Shows on “Games near me” while it needs players, and pings nearby players at this level.'} />
+          <Toggle on={!!e.listed} disabled={!!busy || (!e.listed && e.place_lat == null && !e.location)} onChange={(v) => act({ action: 'list', on: v }, 'list')}
+            title="Let nearby players find it" sub={e.place_lat == null ? (e.location ? 'Turn on and we’ll find the place on the map, then nearby players at this level can find it and tap in.' : 'Add a place first. Then players near you at this level can find it and tap in.') : 'Shows on “Games near me” while it needs players, and pings nearby players at this level.'} />
           <Toggle on={!!e.repeat_weekly} disabled={!!busy} onChange={(v) => act({ action: 'weekly', on: v }, 'weekly')}
             title="Every week" sub="When this one ends, next week’s game posts itself and this week’s players get the link first (the ones who asked for game emails). A season table keeps score across nights." />
           {e.repeat_weekly && e.state.weeklyPaywall && !e.state.nextCode && (

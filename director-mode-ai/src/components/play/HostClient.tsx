@@ -321,9 +321,9 @@ export default function HostClient({ initial, club, resume }: { initial?: string
                 <input type="checkbox" checked={!!d.repeat_weekly} onChange={(e) => set({ repeat_weekly: e.target.checked })} className="h-4 w-4 accent-[#103c32]" />
                 <span>Every week <span style={{ color: C.muted }}>(next week&apos;s game makes itself)</span></span>
               </label>
-              <label className="flex items-start gap-2 rounded-xl border bg-white px-3 py-2.5" style={{ borderColor: C.line, opacity: d.place_lat == null ? 0.6 : 1 }}>
-                <input type="checkbox" checked={listed && d.place_lat != null} disabled={d.place_lat == null} onChange={(e) => setListed(e.target.checked)} className="mt-1 h-4 w-4 accent-[#103c32]" />
-                <span>Let nearby players find it<span className="block text-[12px]" style={{ color: C.muted }}>{d.place_lat == null ? 'Pick the place from the map suggestions to turn this on.' : 'Shows on “Games near me” while it needs players.'}</span></span>
+              <label className="flex items-start gap-2 rounded-xl border bg-white px-3 py-2.5" style={{ borderColor: C.line }}>
+                <input type="checkbox" checked={!listed} onChange={(e) => setListed(!e.target.checked)} className="mt-1 h-4 w-4 accent-[#103c32]" />
+                <span>Private <span style={{ color: C.muted }}>(only people with the link)</span><span className="block text-[12px]" style={{ color: C.muted }}>{listed ? (d.location ? 'Otherwise it shows on “Games near me” and nearby players who asked get told.' : 'Add a place so nearby players can find it.') : 'It won’t show on “Games near me”.'}</span></span>
               </label>
             </div>
           )}
@@ -333,7 +333,7 @@ export default function HostClient({ initial, club, resume }: { initial?: string
           <div className="grid gap-3">
             <input ref={nameRef} value={host} onChange={(e) => { setHost(e.target.value); if (nameMissing) { setNameMissing(false); setErr(''); } }} placeholder="Your first name" aria-label="Your name" aria-invalid={nameMissing}
               autoComplete="given-name" autoCapitalize="words" autoCorrect="off" enterKeyHint="go"
-              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); if (!saving && !thinking) create({ ...d, listed: listed && d.place_lat != null }); } }}
+              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); if (!saving && !thinking) create({ ...d, listed }); } }}
               className={field} style={{ borderColor: nameMissing ? '#b4432f' : C.line }} />
             {nameMissing && <p className="-mt-1 text-[14px] font-semibold text-[#b4432f]">Add your name so people know who is hosting.</p>}
             <div>
@@ -351,7 +351,7 @@ export default function HostClient({ initial, club, resume }: { initial?: string
 
         <section className="mt-5 grid gap-2">
           {err && !nameMissing && <p className="text-[14px] text-[#b4432f]">{err}</p>}
-          <button onClick={() => create({ ...d, listed: listed && d.place_lat != null })} disabled={saving || thinking} className="flex h-14 items-center justify-center gap-2 rounded-2xl text-[17px] font-semibold disabled:opacity-60" style={{ background: C.lime, color: C.ink }}>
+          <button onClick={() => create({ ...d, listed })} disabled={saving || thinking} className="flex h-14 items-center justify-center gap-2 rounded-2xl text-[17px] font-semibold disabled:opacity-60" style={{ background: C.lime, color: C.ink }}>
             {saving ? <Loader2 className="h-5 w-5 animate-spin" /> : null} Make my link
           </button>
           {paywall ? <Paywall info={paywall} /> : <p className="text-center text-[12px]" style={{ color: C.muted }}>{PRICING_LINE}</p>}

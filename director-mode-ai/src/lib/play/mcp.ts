@@ -9,6 +9,7 @@ import { act, createEvent, PlayError, view } from './server';
 import { formatLabel, whenLine, type PlayDraft, type PlayEvent, type PlayRsvp } from './core';
 import { DRAW_FORMATS, isDrawFormat, matchEntries, standingsFor, type Draw } from './draw';
 import { hostingAllowed, passCheckoutUrl, PASS_PRICES } from './passes';
+import { nearbyNeedOne } from './notify';
 import type { Organizer } from './mcpAuth';
 
 /**
@@ -177,6 +178,7 @@ export function buildRirlServer(org: Organizer): McpServer {
       round_minutes: z.number().int().min(5).max(120).optional(),
       notes: z.string().max(300).optional(),
       repeat_weekly: z.boolean().optional().describe('Make next week\'s game automatically after this one is played'),
+      private: z.boolean().optional().describe('true = only people with the link can find it. Default: public, listed on "Games near me" so nearby players who asked are told.'),
       host_name: z.string().max(40).optional().describe('The organizer\'s name'),
       host_playing: z.boolean().optional().describe('Is the organizer playing too?'),
     },
@@ -185,6 +187,7 @@ export function buildRirlServer(org: Organizer): McpServer {
       sport: a.sport, title: a.title, starts_at: a.starts_at ?? null, when_text: a.when_text ?? null, location: a.location ?? null,
       level: a.level ?? null, courts: a.courts, spots: a.spots ?? null, round_minutes: a.round_minutes, notes: a.notes ?? null,
       repeat_weekly: a.repeat_weekly === true,
+      listed: a.private !== true,
       ...(a.format ? { format: a.format } : {}),
     };
     const hostId = hostIdOf(org);
@@ -194,9 +197,13 @@ export function buildRirlServer(org: Organizer): McpServer {
       source: 'mcp', hostId, drawFormat: a.format === 'tournament' && a.tournament_format && isDrawFormat(a.tournament_format) ? a.tournament_format : null,
     });
     await getSupabaseAdmin().from('play_events').update({ organizer_id: org.id, host_id: hostId }).eq('code', made.code);
+    await nearbyNeedOne(made.code).catch(() => {});
     const e = await mustView(made.code, made.hostKey);
     const s = summary(e, made.hostKey);
-    return ok(`Game created.\n\nInvite message for the group chat:\n${invite(e)}\n\n${s.text}`, { ...s.data, invite: invite(e) });
+    const reach = e.listed ? 'Listed on Games near me, and nearby players who asked are being told.'
+      : a.private ? 'Private: only people with the link can find it.'
+      : 'Not listed nearby: give a place we can find on the map (a club or park name) to list it.';
+    return ok(`Game created. ${reach}\n\nInvite message for the group chat:\n${invite(e)}\n\n${s.text}`, { ...s.data, invite: invite(e) });
   }));
 
   server.registerTool('get_game', {

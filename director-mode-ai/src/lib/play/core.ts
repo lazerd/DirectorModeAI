@@ -38,7 +38,7 @@ export interface PlayDraft {
   /** Derived from `level` and the sport's scale (NTRP / DUPR / Playtomic). */
   level_min?: number | null;
   level_max?: number | null;
-  /** Shows up in "Games near me" (needs a pinned place). */
+  /** Shows up in "Games near me" (needs a pinned place). On by default; false = private (link only). */
   listed?: boolean;
   /** A weekly series: next week's game is made when this one is played. */
   repeat_weekly?: boolean;
@@ -157,6 +157,7 @@ export function normalizeDraft(d: Partial<PlayDraft>): PlayDraft {
   const dflt = kind === 'game' ? 'Doubles' : 'Mixer';
   void dflt;
   const str = (v: unknown, n: number) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, n) : null);
+  const place = normalizePlace(d);
   let starts: string | null = null;
   if (typeof d.starts_at === 'string' && !isNaN(Date.parse(d.starts_at))) starts = new Date(d.starts_at).toISOString();
   return {
@@ -165,10 +166,11 @@ export function normalizeDraft(d: Partial<PlayDraft>): PlayDraft {
     when_text: str(d.when_text, 80),
     starts_at: starts,
     location: str(d.location, 120),
-    ...normalizePlace(d),
+    ...place,
     level: str(d.level, 40),
     ...(() => { const r = parseLevelRange(str(d.level, 40), sport); return { level_min: r?.min ?? null, level_max: r?.max ?? null }; })(),
-    listed: d.listed === true,
+    // Public by default: listed whenever the place is pinned, unless the host made it private.
+    listed: d.listed !== false && place.place_lat != null,
     repeat_weekly: d.repeat_weekly === true,
     spots, courts,
     round_minutes: clampInt(d.round_minutes, 5, 120, sport === 'pickleball' ? 15 : 20),

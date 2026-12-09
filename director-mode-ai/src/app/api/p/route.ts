@@ -22,8 +22,11 @@ export async function POST(req: Request) {
         paywall: { prices: PASS_PRICES, host: passCheckoutUrl('host', hostId), club: passCheckoutUrl('club', hostId, b.clubName) },
       }, { status: 402 });
     }
-    const made = await createEvent(b.draft ?? {}, b.host ?? {}, { source: b.source, hostId, clubCode, drawFormat: isDrawFormat(b.drawFormat) ? b.drawFormat : null });
-    if (b.draft?.listed) await nearbyNeedOne(made.code).catch(() => {});
+    const lat = Number(req.headers.get('x-vercel-ip-latitude')), lng = Number(req.headers.get('x-vercel-ip-longitude'));
+    const near = Number.isFinite(lat) && Number.isFinite(lng) && (lat || lng) ? { lat, lng } : null;
+    const made = await createEvent(b.draft ?? {}, b.host ?? {}, { source: b.source, hostId, clubCode, near, drawFormat: isDrawFormat(b.drawFormat) ? b.drawFormat : null });
+    // Listed by default now; nearbyNeedOne itself skips private or unpinned games.
+    await nearbyNeedOne(made.code).catch(() => {});
     return NextResponse.json(made);
   } catch (e) {
     const err = e instanceof PlayError ? e : new PlayError('Something went wrong', 500);

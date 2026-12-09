@@ -10,6 +10,7 @@ import { DrawError, addLateEntry, buildDraw, fillCourts, isDrawFormat, matchEntr
 import { MAX_POOLS, isQuadsScoring } from './drawGroups';
 import { cleanPairs, scoreDraw, scoreOnly } from './drawScore';
 import { crownChanged, hostLinkEmail, nearbyNeedOne, watchCrown } from './notify';
+import { pinFor } from './place';
 import { LEVEL_SCALE, levelNum, type LevelSport } from './levels';
 import { standings } from '@/lib/mixer/guestMixer';
 import { normalizeDraft, type PlayDraft, type PlayEvent, type PlayRsvp, type PlayState } from './core';
@@ -71,8 +72,13 @@ export async function view(c: string, key?: string | null): Promise<PlayEvent | 
   };
 }
 
-export async function createEvent(d: Partial<PlayDraft>, host: { name?: string | null; playing?: boolean; gender?: 'male' | 'female' | null; email?: string | null }, opts: { source?: string; parentId?: string; hostId?: string | null; clubCode?: string | null; drawFormat?: DrawFormat | null } = {}) {
+export async function createEvent(d: Partial<PlayDraft>, host: { name?: string | null; playing?: boolean; gender?: 'male' | 'female' | null; email?: string | null }, opts: { source?: string; parentId?: string; hostId?: string | null; clubCode?: string | null; drawFormat?: DrawFormat | null; near?: { lat: number; lng: number } | null } = {}) {
   const db = getSupabaseAdmin();
+  // A typed place with no pin (picked no suggestion, or made from ChatGPT/Claude): pin it, so the game can be listed nearby.
+  if (d.listed !== false && d.place_lat == null && typeof d.location === 'string' && d.location.trim()) {
+    const pin = await pinFor(d.location, opts.near ?? null).catch(() => null);
+    if (pin) d = { ...d, ...pin };
+  }
   const draft = normalizeDraft(d);
   // A tournament remembers its draw type until the start (round robin singles unless picked).
   const state: PlayState = draft.format === 'tournament' ? { drawFormat: isDrawFormat(opts.drawFormat) ? opts.drawFormat : 'rr-singles' } : {};
@@ -337,7 +343,13 @@ async function actInner(c: string, key: string | null, body: Body): Promise<{ pl
     }
     case 'edit': {
       hostOnly();
-      const d = normalizeDraft({ ...row, ...(body.draft as Partial<PlayDraft>) });
+      const patch = { ...(body.draft as Partial<PlayDraft>) };
+      // A new place name without a new pin: re-pin it (or drop the old pin), so "near me" never points at the old place.
+      if (typeof patch.location === 'string' && patch.location.trim() !== (row.location ?? '') && patch.place_lat == null) {
+        const pin = await pinFor(patch.location).catch(() => null);
+        Object.assign(patch, pin ?? { place_address: null, place_lat: null, place_lng: null });
+      }
+      const d = normalizeDraft({ ...row, ...patch });
       // Mixer <-> tournament is a different event once it's running.
       if (row.status !== 'open' && (d.format === 'tournament') !== (row.format === 'tournament')) throw new PlayError('A tournament and a social can’t switch once it has started.');
       // A live night can switch format (people didn't show: doubles -> Optimize Courts); it applies from the next round.
@@ -361,8 +373,12 @@ async function actInner(c: string, key: string | null, body: Body): Promise<{ pl
     }
     case 'list': {
       hostOnly();
-      if (body.on === true && row.place_lat == null) throw new PlayError('Pin the place on the map first, so nearby players can find it.');
-      await mutate(row, () => ({ listed: body.on === true }));
+      let pin: Awaited<ReturnType<typeof pinFor>> = null;
+      if (body.on === true && row.place_lat == null) {
+        pin = await pinFor(row.location).catch(() => null);
+        if (!pin) throw new PlayError('Pin the place on the map first, so nearby players can find it.');
+      }
+      await mutate(row, () => ({ listed: body.on === true, ...(pin ?? {}) }));
       if (body.on === true) await nearbyNeedOne(row.code).catch(() => {});
       return {};
     }
