@@ -4,7 +4,8 @@ import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { sendBilledEmail } from '@/lib/email';
 import { placeSlug } from './crown';
 import { miles } from './near';
-import { levelFits, levelLabel } from './levels';
+import { levelLabel } from './levels';
+import { gameDue, isDigestHour, memberFits, pickInstant, type PingGame, type PingKind, type PingMember } from './pingPlan';
 import { SPORT_LABEL, whenLine } from './core';
 
 /**
@@ -51,49 +52,125 @@ export async function crownChanged(place: string, before: string | null, after: 
   }
 }
 
-/* ---------- "a game near me needs one" ---------- */
+/* ---------- "a game near me needs one" (R3: matched, capped) ---------- */
 /**
- * A listed game with open spots tells nearby players who asked to hear about
- * their sport at their level. One email per game per person, at most one every
- * three hours per person, 25 people per send. ClubMode pays.
+ * Listed games with open spots email nearby members who match sport, level, distance
+ * and days. Rules live in pingPlan.ts (tested): one email per member per game (plus one
+ * last call inside 26h), at most weekly_cap a week, none 9pm–7am Pacific, never under 2h
+ * before start. Digest members get one Mon/Thu email instead. The send row is written
+ * BEFORE the email so a re-run never doubles. ClubMode pays.
  */
-export async function nearbyNeedOne(code: string) {
-  const db = getSupabaseAdmin();
-  const { data: ev } = await db.from('play_events').select('id, code, title, sport, format, starts_at, when_text, location, place_address, place_lat, place_lng, level, level_min, level_max, spots, listed, status').eq('code', code).maybeSingle();
-  if (!ev || !ev.listed || ev.status !== 'open' || ev.place_lat == null || !ev.starts_at) return;
-  const start = Date.parse(ev.starts_at);
-  if (start < Date.now() + 30 * 60e3 || start > Date.now() + 10 * 864e5) return;
-  const { count } = await db.from('play_rsvps').select('id', { count: 'exact', head: true }).eq('event_id', ev.id).eq('status', 'in');
-  const open = ev.spots == null ? 1 : Math.max(0, ev.spots - (count ?? 0)); // no cap: always room for one more
-  if (!open) return;
-  const here = { lat: Number(ev.place_lat), lng: Number(ev.place_lng) };
+const GAME_COLS = 'id, code, title, sport, format, starts_at, when_text, location, place_address, place_lat, place_lng, level, level_min, level_max, spots, listed, status';
+const MEMBER_COLS = 'id, token, email, sport, level, lat, lng, radius_mi, days_ok, digest, weekly_cap, stopped_at, last_sent_at';
+type GameRow = { id: string; code: string; title: string; sport: string; starts_at: string | null; location: string | null; place_address: string | null;
+  place_lat: number | null; place_lng: number | null; level_min: number | null; level_max: number | null; spots: number | null; listed: boolean; status: string };
+type MemberRow = PingMember & { token: string };
+
+const num = (v: unknown) => (v == null ? null : Number(v));
+async function asPingGame(ev: GameRow): Promise<PingGame> {
+  const { count } = await getSupabaseAdmin().from('play_rsvps').select('id', { count: 'exact', head: true }).eq('event_id', ev.id).eq('status', 'in');
+  return { id: ev.id, sport: ev.sport, listed: !!ev.listed, status: ev.status, starts_at: ev.starts_at, place_lat: num(ev.place_lat), place_lng: num(ev.place_lng),
+    level_min: num(ev.level_min), level_max: num(ev.level_max), open: ev.spots == null ? 1 : Math.max(0, ev.spots - (count ?? 0)) };
+}
+const asMember = (a: Record<string, unknown>): MemberRow => ({ ...(a as unknown as MemberRow), level: num(a.level), lat: Number(a.lat), lng: Number(a.lng), radius_mi: Number(a.radius_mi),
+  weekly_cap: Number(a.weekly_cap ?? 3), days_ok: (a.days_ok as number[] | null) ?? null, digest: !!a.digest });
+
+async function membersNear(sport: string, lat: number) {
   const d = 50 / 69;
-  const { data: alerts } = await db.from('play_alerts').select('id, token, email, level, lat, lng, radius_mi, last_sent_at').eq('sport', ev.sport)
-    .gte('lat', here.lat - d).lte('lat', here.lat + d).limit(2000);
-  const { data: sent } = await db.from('play_alert_sends').select('alert_id').eq('event_id', ev.id);
-  const done = new Set((sent ?? []).map((x) => x.alert_id));
-  const range = { min: ev.level_min == null ? null : Number(ev.level_min), max: ev.level_max == null ? null : Number(ev.level_max) };
-  const due = (alerts ?? []).map((a) => ({ ...a, mi: miles(here, { lat: a.lat, lng: a.lng }) }))
-    .filter((a) => !done.has(a.id) && a.mi <= Number(a.radius_mi) && levelFits(range, a.level == null ? null : Number(a.level), ev.sport)
-      && (!a.last_sent_at || Date.parse(a.last_sent_at) < Date.now() - 3 * 3600e3))
-    .sort((x, y) => x.mi - y.mi).slice(0, 25);
-  if (!due.length) return;
+  const { data } = await getSupabaseAdmin().from('play_alerts').select(MEMBER_COLS).eq('sport', sport).is('stopped_at', null)
+    .gte('lat', lat - d).lte('lat', lat + d).limit(2000);
+  return (data ?? []).map(asMember);
+}
+
+const footer = (sport: string, token: string) => `<p style="color:#6a7b71;font-size:13px;margin-top:28px">You asked to hear about ${esc(sport.toLowerCase())} games near you. Up to 3 a week, never at night.
+  <a href="${APP}/play/alerts/prefs?t=${token}" style="color:#6a7b71">Pick days or get a twice-a-week digest</a> · <a href="${APP}/play/alerts/off?t=${token}" style="color:#6a7b71">Stop these</a>.</p>`;
+
+async function pingGame(ev: GameRow, kind: PingKind, now: number): Promise<number> {
+  const g = await asPingGame(ev);
+  if (!gameDue(g, now, kind)) return 0;
+  const db = getSupabaseAdmin();
+  const members = await membersNear(ev.sport, g.place_lat!);
+  if (!members.length) return 0;
+  const [{ data: sentRows }, { data: rs }, { data: week }] = await Promise.all([
+    db.from('play_alert_sends').select('alert_id, kind').eq('event_id', ev.id),
+    db.from('play_rsvps').select('email').eq('event_id', ev.id).neq('status', 'out'),
+    db.from('play_alert_sends').select('alert_id').in('alert_id', members.map((m) => m.id)).in('kind', ['new', 'last_call']).gte('sent_at', new Date(now - 7 * 864e5).toISOString()),
+  ]);
+  const sent = { new: new Set<string>(), last_call: new Set<string>() };
+  for (const r of sentRows ?? []) (r.kind === 'last_call' ? sent.last_call : sent.new).add(r.alert_id);
+  const weekCount = new Map<string, number>();
+  for (const r of week ?? []) weekCount.set(r.alert_id, (weekCount.get(r.alert_id) ?? 0) + 1);
+  const rsvpEmails = new Set((rs ?? []).map((r) => String(r.email ?? '').toLowerCase()).filter(Boolean));
+  const due = pickInstant(g, members, { now, sent, weekCount, rsvpEmails }, kind) as MemberRow[];
   const when = whenLine(ev as never, 'America/Los_Angeles') ?? '';
+  const range = { min: g.level_min, max: g.level_max };
   const lvl = levelLabel(range, ev.sport);
   const sport = SPORT_LABEL[ev.sport as keyof typeof SPORT_LABEL] ?? 'Tennis';
+  let n = 0;
   for (const a of due) {
-    const mi = a.mi < 1 ? 'under a mile' : `${a.mi.toFixed(1)} mi`;
+    const { error } = await db.from('play_alert_sends').insert({ alert_id: a.id, event_id: ev.id, kind });
+    if (error) continue; // someone else's run already claimed it
+    await db.from('play_alerts').update({ last_sent_at: new Date(now).toISOString() }).eq('id', a.id);
+    const mi = miles({ lat: g.place_lat!, lng: g.place_lng! }, a);
+    const far = mi < 1 ? 'under a mile' : `${mi.toFixed(1)} mi`;
     await sendBilledEmail(null, {
       platformPaid: true, fromName: 'Racquets IRL', to: a.email,
-      subject: `${sport}: need ${open} · ${ev.title} · ${when}`.slice(0, 120),
-      html: shell(`${ev.title} needs ${open} more.`,
-        `<p><b>${esc(when)}</b><br>${esc(ev.location ?? '')}${ev.place_address ? `<br><span style="color:#6a7b71">${esc(ev.place_address)}</span>` : ''}<br><span style="color:#6a7b71">${esc(mi)} from you · ${esc(lvl)}</span></p><p>First to tap gets the spot. No app, no account.</p>
-        <p style="color:#6a7b71;font-size:13px;margin-top:28px">You asked to hear about ${esc(sport.toLowerCase())} games near you that need a player. <a href="${APP}/play/alerts/off?t=${a.token}" style="color:#6a7b71">Stop these</a>.</p>`,
+      subject: `${kind === 'last_call' ? 'Last call · ' : ''}${sport}: need ${g.open} · ${ev.title} · ${when}`.slice(0, 120),
+      html: shell(kind === 'last_call' ? `Last call: ${ev.title} still needs ${g.open}.` : `${ev.title} needs ${g.open} more.`,
+        `<p><b>${esc(when)}</b><br>${esc(ev.location ?? '')}${ev.place_address ? `<br><span style="color:#6a7b71">${esc(ev.place_address)}</span>` : ''}<br><span style="color:#6a7b71">${esc(far)} from your area · ${esc(lvl)}</span></p><p>First to tap gets the spot. No app, no account.</p>${footer(sport, a.token)}`,
         { href: `${APP}/p/${ev.code}`, label: "I'm in" }),
     } as Parameters<typeof sendBilledEmail>[1]).catch(() => null);
-    await db.from('play_alert_sends').insert({ alert_id: a.id, event_id: ev.id });
-    await db.from('play_alerts').update({ last_sent_at: new Date().toISOString() }).eq('id', a.id);
+    n++;
   }
+  return n;
+}
+
+/** Right after a game is made, listed, or loses a player. Quiet hours wait for the hourly sweep. */
+export async function nearbyNeedOne(code: string) {
+  const { data: ev } = await getSupabaseAdmin().from('play_events').select(GAME_COLS).eq('code', code).maybeSingle();
+  if (ev) await pingGame(ev as GameRow, 'new', Date.now());
+}
+
+/** Hourly (pg_cron): catch up on night-time games, send 24h last calls, and Mon/Thu digests. */
+export async function sweepPings(now = Date.now()): Promise<{ games: number; instant: number; lastCall: number; digests: number }> {
+  const db = getSupabaseAdmin();
+  const { data } = await db.from('play_events').select(GAME_COLS).eq('listed', true).eq('status', 'open').not('place_lat', 'is', null)
+    .gte('starts_at', new Date(now + 2 * 3600e3).toISOString()).lte('starts_at', new Date(now + 10 * 864e5).toISOString()).order('starts_at').limit(300);
+  const games = (data ?? []) as GameRow[];
+  let instant = 0, lastCall = 0;
+  for (const ev of games) {
+    instant += await pingGame(ev, 'new', now).catch(() => 0);
+    lastCall += await pingGame(ev, 'last_call', now).catch(() => 0);
+  }
+  const digests = isDigestHour(now) ? await sendDigests(games, now) : 0;
+  return { games: games.length, instant, lastCall, digests };
+}
+
+async function sendDigests(games: GameRow[], now: number): Promise<number> {
+  const db = getSupabaseAdmin();
+  const { data } = await db.from('play_alerts').select(MEMBER_COLS).eq('digest', true).is('stopped_at', null).limit(5000);
+  const members = (data ?? []).map(asMember);
+  if (!members.length || !games.length) return 0;
+  const pg = await Promise.all(games.map(async (ev) => ({ ev, g: await asPingGame(ev) })));
+  const live = pg.filter((x) => gameDue(x.g, now, 'digest'));
+  const { data: sentRows } = await db.from('play_alert_sends').select('alert_id, event_id').in('event_id', live.map((x) => x.ev.id));
+  const sent = new Set((sentRows ?? []).map((r) => `${r.alert_id}:${r.event_id}`));
+  let n = 0;
+  for (const m of members) {
+    const mine = live.filter((x) => memberFits(m, x.g) && !sent.has(`${m.id}:${x.ev.id}`)).slice(0, 6);
+    if (!mine.length) continue;
+    const { error } = await db.from('play_alert_sends').insert(mine.map((x) => ({ alert_id: m.id, event_id: x.ev.id, kind: 'new' })));
+    if (error) continue;
+    const sport = SPORT_LABEL[m.sport as keyof typeof SPORT_LABEL] ?? 'Tennis';
+    const rows = mine.map(({ ev, g }) => `<p style="margin:0 0 14px"><a href="${APP}/p/${ev.code}" style="color:#103c32;font-weight:700">${esc(ev.title)}</a><br>${esc(whenLine(ev as never, 'America/Los_Angeles') ?? '')} · ${esc(ev.location ?? '')}<br><span style="color:#6a7b71">needs ${g.open} · ${esc(levelLabel({ min: g.level_min, max: g.level_max }, ev.sport))}</span></p>`).join('');
+    await sendBilledEmail(null, {
+      platformPaid: true, fromName: 'Racquets IRL', to: m.email,
+      subject: `${mine.length} ${sport.toLowerCase()} game${mine.length > 1 ? 's' : ''} near you need players`,
+      html: shell(`${sport} games near you this week`, `${rows}<p>Tap one, type your name, you're in.</p>${footer(sport, m.token)}`),
+    } as Parameters<typeof sendBilledEmail>[1]).catch(() => null);
+    n++;
+  }
+  return n;
 }
 
 /* ---------- restore a pass on another phone ---------- */

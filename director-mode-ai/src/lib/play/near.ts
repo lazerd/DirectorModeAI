@@ -69,7 +69,7 @@ export async function subscribeAlert(a: { email: string; sport: Sport; level: nu
   const sc = LEVEL_SCALE[a.sport as LevelSport];
   const level = a.level != null && Number.isFinite(a.level) && a.level >= sc.min && a.level <= sc.max ? a.level : null;
   const db = getSupabaseAdmin();
-  const row = { email, sport: a.sport, level, lat: a.lat, lng: a.lng, radius_mi: Math.min(50, Math.max(1, a.radius || 10)), place_label: a.label?.slice(0, 80) ?? null,
+  const row = { email, sport: a.sport, level, lat: a.lat, lng: a.lng, radius_mi: Math.min(50, Math.max(1, a.radius || 10)), place_label: a.label?.slice(0, 80) ?? null, stopped_at: null,
     ...(a.adult ? { adult_at: new Date().toISOString() } : {}), ...(a.source ? { source: a.source, source_event_id: a.eventId ?? null } : {}) };
   const { data: have } = await db.from('play_alerts').select('id').ilike('email', email).eq('sport', a.sport).maybeSingle();
   if (have) await db.from('play_alerts').update(row).eq('id', have.id);
@@ -80,8 +80,26 @@ export async function subscribeAlert(a: { email: string; sport: Sport; level: nu
 export async function unsubscribeAlert(token: string): Promise<{ email: string; sport: string } | null> {
   if (!/^[A-Za-z0-9_-]{10,40}$/.test(token)) return null;
   const db = getSupabaseAdmin();
-  const { data } = await db.from('play_alerts').select('id, email, sport').eq('token', token).maybeSingle();
-  if (!data) return null;
-  await db.from('play_alerts').delete().eq('id', data.id);
+  const { data } = await db.from('play_alerts').select('id, email, sport, stopped_at').eq('token', token).maybeSingle();
+  if (!data || data.stopped_at) return null;
+  await db.from('play_alerts').update({ stopped_at: new Date().toISOString() }).eq('id', data.id);
   return { email: data.email, sport: data.sport };
+}
+
+/* ---------- member settings (R3): days and digest, by the token in every email ---------- */
+export type AlertPrefs = { email: string; sport: string; days_ok: number[] | null; digest: boolean; stopped: boolean; place_label: string | null };
+const okToken = (t: string) => /^[A-Za-z0-9_-]{10,40}$/.test(t);
+
+export async function getAlertPrefs(token: string): Promise<AlertPrefs | null> {
+  if (!okToken(token)) return null;
+  const { data } = await getSupabaseAdmin().from('play_alerts').select('email, sport, days_ok, digest, stopped_at, place_label').eq('token', token).maybeSingle();
+  return data ? { email: data.email, sport: data.sport, days_ok: data.days_ok ?? null, digest: !!data.digest, stopped: !!data.stopped_at, place_label: data.place_label } : null;
+}
+
+export async function saveAlertPrefs(token: string, p: { days: number[]; digest: boolean }): Promise<boolean> {
+  if (!okToken(token)) return false;
+  const days = Array.from(new Set(p.days.filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))).sort();
+  const { data } = await getSupabaseAdmin().from('play_alerts')
+    .update({ days_ok: days.length && days.length < 7 ? days : null, digest: !!p.digest, stopped_at: null }).eq('token', token).select('id');
+  return !!data?.length;
 }
