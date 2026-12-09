@@ -10,6 +10,8 @@ import { DrawError, addLateEntry, buildDraw, fillCourts, isDrawFormat, matchEntr
 import { MAX_POOLS, isQuadsScoring } from './drawGroups';
 import { cleanPairs, scoreDraw, scoreOnly } from './drawScore';
 import { crownChanged, hostLinkEmail, nearbyNeedOne, watchCrown } from './notify';
+import { checkOptIn, MEMBER_RADIUS_MI } from './members';
+import { subscribeAlert } from './near';
 import { pinFor } from './place';
 import { LEVEL_SCALE, levelNum, type LevelSport } from './levels';
 import { standings } from '@/lib/mixer/guestMixer';
@@ -392,6 +394,16 @@ async function actInner(c: string, key: string | null, body: Body): Promise<{ pl
       if (!mine) throw new PlayError('Join first, then you can get crown alerts.', 403);
       if (!row.location) throw new PlayError('This game has no place, so there is no crown to watch.');
       const ok = await watchCrown(row.location, mine.name, String(body.email ?? ''));
+      if (!ok) throw new PlayError('That email doesn’t look right.');
+      return {};
+    }
+    case 'nearby': {
+      // R2: a joiner asks for games like this near the venue. Area = venue rounded; 18+ only; never shown to hosts.
+      if (!mine) throw new PlayError('Join first, then you can get nearby games.', 403);
+      const v = checkOptIn({ email: String(body.email ?? ''), optIn: body.opt_in, adult: body.adult, lat: row.place_lat ?? null, lng: row.place_lng ?? null });
+      if (!v.ok) throw new PlayError(v.error);
+      const ok = await subscribeAlert({ email: v.email, sport: row.sport, level: mine.level_num == null ? null : Number(mine.level_num), lat: v.lat, lng: v.lng,
+        radius: MEMBER_RADIUS_MI, label: row.location ?? null, adult: true, source: 'game', eventId: row.id });
       if (!ok) throw new PlayError('That email doesn’t look right.');
       return {};
     }

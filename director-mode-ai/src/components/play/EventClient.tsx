@@ -456,6 +456,7 @@ export function OpenView({ e, meName, busy, act, code, hereLink }: { e: PlayEven
             {ics && <a href={ics} download={`${code}.ics`} className="flex items-center gap-1 underline underline-offset-4"><Calendar className="h-3.5 w-3.5" />Add to calendar</a>}
             {!me.is_host && <button onClick={() => act({ action: 'leave' })} className="underline underline-offset-4" style={{ color: '#3d5a4c' }}>Can&apos;t make it</button>}
           </div>
+          {!me.is_host && <NearbyOptIn e={e} act={act} />}
           <CrownAlert e={e} act={act} />
         </section>
       ) : (
@@ -1286,6 +1287,41 @@ function YourGroup() {
 }
 
 /* "Email me if my crown changes": the only thing we ask for, and only if they want it. */
+/** R2: after joining, one unchecked box to hear about games like this nearby. 18+ only. */
+function NearbyOptIn({ e, act }: { e: PlayEvent; act: (b: Record<string, unknown>, l?: string) => Promise<Res | undefined> }) {
+  const [on, setOn] = useState(false);
+  const [adult, setAdult] = useState(false);
+  const [email, setEmail] = useState('');
+  const [done, setDone] = useState(false);
+  useEffect(() => { try { setDone(localStorage.getItem('rirl_near_' + e.sport) === '1'); setEmail(localStorage.getItem('cc_email') || ''); } catch { /* */ } }, [e.sport]);
+  if (e.place_lat == null || !e.location) return null;
+  const sport = e.sport === 'pickleball' ? 'pickleball' : e.sport === 'padel' ? 'padel' : 'tennis';
+  if (done) return <p className="mt-3 text-[13px]">📍 You&apos;ll get {sport} games near {e.location}. Every email has a one-tap stop.</p>;
+  return (
+    <form className="mt-3 rounded-2xl bg-white px-4 py-3" onSubmit={async (x) => {
+      x.preventDefault();
+      const r = await act({ action: 'nearby', email: email.trim(), opt_in: on, adult }, 'nearby');
+      if (r) { setDone(true); try { localStorage.setItem('rirl_near_' + e.sport, '1'); localStorage.setItem('cc_email', email.trim()); } catch { /* */ } }
+    }}>
+      <label className="flex items-start gap-2 text-[14px] font-semibold">
+        <input type="checkbox" checked={on} onChange={(x) => setOn(x.target.checked)} className="mt-1 h-4 w-4 shrink-0" />
+        Email me {sport} games like this near {e.location}, up to 3 a week
+      </label>
+      {on && (
+        <>
+          <input type="email" required value={email} onChange={(x) => setEmail(x.target.value)} placeholder="you@email.com" aria-label="Email for nearby games"
+            className="mt-2 w-full rounded-xl border bg-white px-3 py-2 text-[16px] outline-none" style={{ borderColor: C.line }} />
+          <label className="mt-2 flex items-center gap-2 text-[13px]">
+            <input type="checkbox" required checked={adult} onChange={(x) => setAdult(x.target.checked)} className="h-4 w-4 shrink-0" />I&apos;m 18 or older
+          </label>
+          <button className="mt-2 h-11 w-full rounded-xl text-[15px] font-semibold text-white" style={{ background: C.ink }}>Send me games</button>
+          <p className="mt-1 text-[11px]" style={{ color: C.muted }}>Hosts never see your email. One tap to stop.</p>
+        </>
+      )}
+    </form>
+  );
+}
+
 function CrownAlert({ e, act, boxed }: { e: PlayEvent; act: (b: Record<string, unknown>, l?: string) => Promise<Res | undefined>; boxed?: boolean }) {
   const [email, setEmail] = useState('');
   const [done, setDone] = useState(false);
