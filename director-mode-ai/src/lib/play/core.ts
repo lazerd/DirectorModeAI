@@ -110,6 +110,8 @@ export interface PlayEvent extends PlayDraft {
   created_at: string;
   rsvps: PlayRsvp[];
   isHost: boolean;
+  /** R5, host only: Notified · Opened · Clicked · Joined, and joins by channel. Counts only. */
+  funnel?: import('./links').Funnel | null;
   me: string | null; // my rsvp id
   prevCode?: string | null;
   /** A weekly series' running table (2+ nights played). */

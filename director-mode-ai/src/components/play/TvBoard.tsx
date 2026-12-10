@@ -156,7 +156,7 @@ export default function TvBoard({ code, initial }: { code: string; initial: Play
     try { if (document.fullscreenElement) void document.exitFullscreen(); else void document.documentElement.requestFullscreen(); } catch { /* */ }
   };
 
-  const hereUrl = origin ? `${origin}/p/${code}?here=1` : '';
+  const hereUrl = origin ? `${origin}/r/${code}-h` : ''; // R5: tracked court QR (lands on ?here=1)
   useEffect(() => {
     if (e.status !== 'open' || !hereUrl) return;
     QRCode.toDataURL(hereUrl, { margin: 1, width: 900, color: { dark: C.ink, light: '#ffffff' } }).then(setQr).catch(() => {});

@@ -18,6 +18,10 @@ import { WeatherCard } from './Weather';
 import { ClubGamesLink } from './ClubGamesLink';
 import { trackEvent } from '@/lib/analytics';
 import { HostGroups } from './Groups';
+import { trackedUrl, type Channel } from '@/lib/play/links';
+
+/** R5: every share goes through a tracked link, one per channel. */
+const track = (code: string, ch: Channel) => trackedUrl(location.origin, code, ch);
 
 /** A folded group of rows inside a card (the create page's "More options", as a settings row). */
 function Fold({ title, sub, open, onToggle, children }: { title: string; sub?: string; open: boolean; onToggle: () => void; children: React.ReactNode }) {
@@ -161,7 +165,7 @@ export default function EventClient({ code, initial }: { code: string; initial: 
         {isNew && e.isHost && e.status === 'open' && !e.rsvps.some((r) => !r.is_host && r.status !== 'out') && (
           <div className="mb-3 rounded-2xl p-4 text-[14px]" style={{ background: C.lime }}>
             <b>{e.prevCode == null ? 'Your link is ready.' : 'Next week’s game is ready, with a new link.'}</b> Send it to your group chat. Players tap it, type a name, and they&apos;re in.
-            <div className="mt-3"><GroupChatButtons text={() => groupText(e, `${location.origin}/p/${code}`)} onLime /></div>
+            <div className="mt-3"><GroupChatButtons text={(ch) => groupText(e, track(code, ch))} onLime /></div>
             {key && e.prevCode == null && (
               <div className="mt-3 border-t pt-3" style={{ borderColor: '#103c3226' }}>
                 <div className="text-[13px]"><b>You run the night from this page on this phone.</b> Want it on another phone too? Send yourself the private host link. Don&apos;t post that one in the group.</div>
@@ -360,11 +364,11 @@ function groupText(e: PlayEvent, url: string) {
 }
 
 /** WhatsApp with the message filled in, or copy it to paste anywhere (falls back to selected text). */
-function GroupChatButtons({ text, extra, onLime }: { text: () => string; compact?: boolean; extra?: React.ReactNode; onLime?: boolean }) {
+function GroupChatButtons({ text, extra, onLime }: { text: (ch: Channel) => string; compact?: boolean; extra?: React.ReactNode; onLime?: boolean }) {
   const [copied, setCopied] = useState(false);
   const [shown, setShown] = useState<string | null>(null);
   const copy = async () => {
-    const t = text();
+    const t = text('c');
     try { await navigator.clipboard.writeText(t); setCopied(true); setShown(null); setTimeout(() => setCopied(false), 2500); }
     catch { setShown(t); }
   };
@@ -372,7 +376,7 @@ function GroupChatButtons({ text, extra, onLime }: { text: () => string; compact
   return (
     <div className="grid gap-2">
       <div className={`grid gap-2 ${extra ? 'grid-cols-3' : 'grid-cols-2'}`}>
-        <a href={`https://wa.me/?text=${encodeURIComponent(text())}`} target="_blank" rel="noopener noreferrer" className={`${b} text-white`} style={{ background: '#15803d' }}>
+        <a href={`https://wa.me/?text=${encodeURIComponent(text('w'))}`} target="_blank" rel="noopener noreferrer" className={`${b} text-white`} style={{ background: '#15803d' }}>
           <MessageCircle className="h-4 w-4 shrink-0" />WhatsApp
         </a>
         <button type="button" onClick={copy} className={b} style={{ background: onLime ? '#ffffffd9' : '#eef1e8', color: C.ink }}>
@@ -391,11 +395,11 @@ function ShareBox({ e, code, bare }: { e: PlayEvent; code: string; bare?: boolea
   const [more, setMore] = useState(false);
   const [showQr, setShowQr] = useState(false);
   const url = `${location.origin}/p/${code}`;
-  const msg = () => groupText(e, url);
-  useEffect(() => { if (showQr && !qr) QRCode.toDataURL(url, { margin: 1, width: 480, color: { dark: '#103c32', light: '#ffffff' } }).then(setQr).catch(() => {}); }, [showQr, qr, url]);
+  const msg = (ch: Channel) => groupText(e, track(code, ch));
+  useEffect(() => { if (showQr && !qr) QRCode.toDataURL(track(code, 'q'), { margin: 1, width: 480, color: { dark: '#103c32', light: '#ffffff' } }).then(setQr).catch(() => {}); }, [showQr, qr, url]);
   const share = async () => {
-    try { if (navigator.share) { await navigator.share({ title: e.title, text: msg() }); return; } } catch { return; }
-    await navigator.clipboard?.writeText(msg());
+    try { if (navigator.share) { await navigator.share({ title: e.title, text: msg('s') }); return; } } catch { return; }
+    await navigator.clipboard?.writeText(msg('c'));
   };
   const body = (
     <>
@@ -410,7 +414,7 @@ function ShareBox({ e, code, bare }: { e: PlayEvent; code: string; bare?: boolea
       {more && (
         <>
           <div className="mt-2 grid grid-cols-3 gap-2 text-[13px] font-semibold">
-            <a href={`sms:?&body=${encodeURIComponent(msg())}`} className="flex items-center justify-center gap-1.5 rounded-xl py-2.5" style={{ background: '#eef1e8' }}><MessageCircle className="h-4 w-4" />Text</a>
+            <a href={`sms:?&body=${encodeURIComponent(msg('t'))}`} className="flex items-center justify-center gap-1.5 rounded-xl py-2.5" style={{ background: '#eef1e8' }}><MessageCircle className="h-4 w-4" />Text</a>
             <button onClick={share} className="flex items-center justify-center gap-1.5 rounded-xl py-2.5" style={{ background: '#eef1e8' }}><Share2 className="h-4 w-4" />Share…</button>
             <button onClick={() => setShowQr((v) => !v)} className="flex items-center justify-center gap-1.5 rounded-xl py-2.5" style={{ background: showQr ? C.ink : '#eef1e8', color: showQr ? '#fff' : C.ink }}><QrCode className="h-4 w-4" />QR</button>
           </div>
@@ -692,7 +696,7 @@ export function DoneView({ e, busy, act, code, myName }: { e: PlayEvent; busy: s
   const st = m ? standings(m) : [];
   const [joinedNext, setJoinedNext] = useState(false);
   const next = e.state.nextCode;
-  const url = typeof window !== 'undefined' ? `${location.origin}/p/${code}` : '';
+  const url = typeof window !== 'undefined' ? track(code, 's') : '';
   const share = async () => {
     const text = `${e.title}: ${aw[0] ? `${aw[0].who} took it (${aw[0].why}).` : 'done!'} Full recap:`;
     try { if (navigator.share) { await navigator.share({ title: e.title, text, url }); return; } } catch { return; }
@@ -726,7 +730,7 @@ export function DoneView({ e, busy, act, code, myName }: { e: PlayEvent; busy: s
         ) : (
           <Link href="/play/new" className="flex h-14 items-center justify-center rounded-2xl text-[17px] font-semibold" style={{ background: C.lime, color: C.ink }}>Host your own</Link>
         )}
-        <GroupChatButtons text={() => `🏆 ${e.title}: ${aw[0] ? `${aw[0].who} took it (${aw[0].why}).` : 'final results are in.'}${e.state.recap ? '\n🎙️ ' + e.state.recap.headline : ''}\nFull recap: ${url}`}
+        <GroupChatButtons text={(ch) => `🏆 ${e.title}: ${aw[0] ? `${aw[0].who} took it (${aw[0].why}).` : 'final results are in.'}${e.state.recap ? '\n🎙️ ' + e.state.recap.headline : ''}\nFull recap: ${track(code, ch)}`}
           extra={<button onClick={share} className="flex items-center justify-center gap-1.5 rounded-xl py-3 text-[14px] font-semibold" style={{ background: '#eef1e8' }}><Share2 className="h-4 w-4" />Share…</button>} />
         {joinedNext && next && <p className="text-center text-[13px]"><Link className="underline" href={`/p/${next}`}>See next week&apos;s game</Link></p>}
       </div>
@@ -788,7 +792,7 @@ function MoveGame({ e, busy, act, onDone }: { e: PlayEvent; busy: string; act: (
     <section className="mt-4 rounded-3xl p-5 shadow-sm" style={{ background: C.lime }}>
       <div className="text-[17px] font-semibold">Moved to {moved}. Now tell the group.</div>
       <p className="mt-1 text-[14px]">Same link. Everyone who was in is still in.</p>
-      <div className="mt-3"><GroupChatButtons text={() => `🌧️ Rain check: ${e.title} is moved to ${moved}.\nSame link, you're still in. Can't make the new time? Tap "Can't make it" so a sub gets your spot.\n${url}`} /></div>
+      <div className="mt-3"><GroupChatButtons text={(ch) => `🌧️ Rain check: ${e.title} is moved to ${moved}.\nSame link, you're still in. Can't make the new time? Tap "Can't make it" so a sub gets your spot.\n${track(e.code, ch)}`} /></div>
       <button onClick={onDone} className="mt-3 text-[14px] font-semibold underline underline-offset-4">Done</button>
     </section>
   );
@@ -860,6 +864,21 @@ function ChangePlace({ e, busy, act }: { e: PlayEvent; busy: string; act: (b: Re
   );
 }
 
+/** R5: who your links reached. Counts only, never names. */
+function ReachCard({ e }: { e: PlayEvent }) {
+  const f = e.funnel;
+  if (!f || (!f.notified && !f.clicked && !f.joined)) return null;
+  const cell = (n: number, l: string) => <div className="text-center"><div className="text-[22px] font-semibold tabular-nums leading-none">{n}</div><div className="mt-1 text-[11px] font-semibold uppercase tracking-[1px]" style={{ color: C.muted }}>{l}</div></div>;
+  return (
+    <div className="rounded-2xl p-3" style={{ background: '#eef1e8' }}>
+      <div className="text-[13px] font-semibold">Reach</div>
+      <div className="mt-2 grid grid-cols-4 gap-1">{cell(f.notified, 'Emailed')}{cell(f.opened, 'Opened')}{cell(f.clicked, 'Clicked')}{cell(f.joined, 'Joined')}</div>
+      {f.byChannel.length > 0 && <p className="mt-2 text-[12px]" style={{ color: C.muted }}>Joins by link: {f.byChannel.map((c) => `${c.label} ${c.n}`).join(' · ')}</p>}
+      <p className="mt-1 text-[11px]" style={{ color: C.muted }}>Emailed = nearby players we told about this game. Clicked = people who opened any of your links.</p>
+    </div>
+  );
+}
+
 export function HostPanel({ e, busy, act, hostKey, onMove }: { e: PlayEvent; busy: string; act: (b: Record<string, unknown>, l?: string) => Promise<Res | undefined>; hostKey: string | null; onMove?: () => void }) {
   const [names, setNames] = useState('');
   const [open, setOpen] = useState(false);
@@ -888,6 +907,7 @@ export function HostPanel({ e, busy, act, hostKey, onMove }: { e: PlayEvent; bus
   const toolsFold = (
     <Fold title={e.status === 'done' ? 'Host tools' : 'Share & tools'} open={tools} onToggle={() => setTools((v) => !v)}
       sub={e.status === 'done' ? 'Reopen, print sheets, results, save as a group' : e.status === 'open' ? 'Sub call, TV board, print sheets, host link, groups' : 'Invite, TV board, print sheets, host link, groups'}>
+      <ReachCard e={e} />
       {e.status === 'done' && <button className="rounded-2xl py-3 text-[14px] font-semibold" style={{ background: '#eef1e8' }} onClick={() => act({ action: 'reopen' })}>Reopen this event</button>}
       {e.status === 'open' && <SubButton e={e} />}
       {e.status === 'live' && <ShareBox e={e} code={e.code} bare />}
@@ -1030,7 +1050,7 @@ function CheckInList({ e, busy, act }: { e: PlayEvent; busy: string; act: (b: Re
   const here = list.filter(isHere).length;
   const [qr, setQr] = useState('');
   const [showQr, setShowQr] = useState(false);
-  const url = `${location.origin}/p/${e.code}?here=1`;
+  const url = track(e.code, 'h');
   useEffect(() => { if (showQr && !qr) QRCode.toDataURL(url, { margin: 1, width: 520, color: { dark: '#103c32', light: '#ffffff' } }).then(setQr).catch(() => {}); }, [showQr, qr, url]);
   return (
     <div className="rounded-2xl p-3" style={{ background: '#eef1e8' }}>
@@ -1138,7 +1158,7 @@ function SubButton({ e }: { e: PlayEvent }) {
   const url = `${location.origin}/p/${e.code}`;
   const soon = e.starts_at && Date.parse(e.starts_at) - Date.now() < 18 * 3600e3;
   const when = whenLine(e) ?? '';
-  const msg = () => `Need ${open} for ${e.format === 'singles' ? 'singles' : e.sport === 'pickleball' ? 'pickleball' : 'doubles'}${soon ? ' — ' + (when.toUpperCase() || 'SOON') : when ? ' ' + when : ''}${e.location ? ', ' + e.location : ''}${e.level ? ', ' + e.level : ''}. First to tap gets it: ${url}`;
+  const msg = (ch: Channel = 'c') => `Need ${open} for ${e.format === 'singles' ? 'singles' : e.sport === 'pickleball' ? 'pickleball' : 'doubles'}${soon ? ' — ' + (when.toUpperCase() || 'SOON') : when ? ' ' + when : ''}${e.location ? ', ' + e.location : ''}${e.level ? ', ' + e.level : ''}. First to tap gets it: ${track(e.code, ch)}`;
   return (
     <div className="rounded-2xl border p-3" style={{ borderColor: '#eef1e8' }}>
       <div className="mb-2 text-[14px] font-semibold">Need {open} more? Send the sub call</div>
@@ -1191,7 +1211,7 @@ function SportsDesk({ e, act, busy, code }: { e: PlayEvent; act: (b: Record<stri
   const shareMine = async () => {
     if (!mine) return;
     setSharing(true);
-    const url = `${location.origin}/p/${code}`;
+    const url = track(code, 's');
     const text = `${mine.tag}: ${mine.line} ${url}`;
     try {
       const blob = await fetch(`/p/${code}/card/${mine.id}`).then((x) => x.blob());
@@ -1424,11 +1444,11 @@ export function StatusSheet({ e, busy, act, hostKey, onClose }: { e: PlayEvent; 
   const ms = e.starts_at ? Date.parse(e.starts_at) - Date.now() : NaN;
   const until = Number.isFinite(ms) && ms > 0 ? (ms > 36 * 3600e3 ? `in ${Math.round(ms / 86400e3)} days` : ms > 3600e3 ? `in ${Math.round(ms / 3600e3)} hours` : `in ${Math.max(1, Math.round(ms / 60e3))} min`) : '';
   const url = `${location.origin}/p/${e.code}`;
-  const nudge = () => [
+  const nudge = (ch: Channel = 'c') => [
     `🏓 ${e.title}${when ? ' · ' + when : ''}`,
     `In so far: ${ins.map((r) => r.name.split(' ')[0]).join(', ') || 'nobody yet'}.`,
     missing.length ? `Still need a tap from ${missing.join(', ')} 👀` : open ? `${open} spot${open === 1 ? '' : 's'} left.` : 'Full. Waitlist is open.',
-    `Tap "I'm in" (5 seconds, no app): ${url}`,
+    `Tap "I'm in" (5 seconds, no app): ${track(e.code, ch)}`,
   ].join('\n');
   const isHost = !!hostKey;
   const plan = here >= need ? `${here} checked in, ready to start` : here ? `${here} checked in, need ${need - here} more to start` : `${ins.length} signed up · check people in as they arrive`;

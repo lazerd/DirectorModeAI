@@ -14,6 +14,9 @@ export async function GET(req: Request, { params }: { params: { code: string } }
 export async function POST(req: Request, { params }: { params: { code: string } }) {
   try {
     const body = (await req.json()) as Record<string, unknown>;
+    // R5: which tracked link brought them is set by /r (httpOnly cookie), never by the browser's body.
+    delete body.src;
+    if (body.action === 'join') { const m = /(?:^|;\s*)rirl_src_([a-z0-9]+)=([a-z])/g; for (const x of (req.headers.get('cookie') ?? '').matchAll(m)) if (x[1] === params.code) body.src = x[2]; }
     const out = await act(params.code, keyOf(req), body);
     const key = out.playerKey ?? keyOf(req);
     const e = await view(out.code && body.action !== 'runback' ? out.code : params.code, key);

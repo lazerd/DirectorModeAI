@@ -13,6 +13,8 @@ import { crownChanged, hostLinkEmail, nearbyNeedOne, watchCrown } from './notify
 import { checkOptIn, MEMBER_RADIUS_MI } from './members';
 import { linkSecret, subscribeAlert } from './near';
 import { memberPlayerKey, readInToken } from './oneTap';
+import { isChannel } from './links';
+import { funnelFor } from './linksServer';
 import { pinFor } from './place';
 import { LEVEL_SCALE, levelNum, type LevelSport } from './levels';
 import { standings } from '@/lib/mixer/guestMixer';
@@ -70,6 +72,8 @@ export async function view(c: string, key?: string | null): Promise<PlayEvent | 
     level_max: row.level_max == null ? null : Number(row.level_max),
     season: await seasonFor(row).catch(() => null),
     isHost: !!key && key === host_key,
+    // R5: the host sees reach counts (never names).
+    funnel: !!key && key === host_key ? await funnelFor(id).catch(() => null) : null,
     me: me?.id ?? null,
     prevCode,
   };
@@ -260,7 +264,7 @@ async function actInner(c: string, key: string | null, body: Body): Promise<{ pl
       const levelText = level_num != null ? `${levelNum(level_num)} ${sc.short}` : s(body.level, 20) || null;
       // Someone who left (or was removed) and comes back keeps their row, so their rounds still count.
       const back = mine && mine.status === 'out' ? mine : !mine ? rs.find((r) => r.status === 'out' && r.name.toLowerCase() === name.toLowerCase()) : undefined;
-      const fields = { name, gender: gender(body.gender), level: levelText, level_num, player_key: pk, status, team, ...(here ? { checked_in_at: nowIso(), checked_in_by: 'self' } : {}) };
+      const fields = { name, gender: gender(body.gender), level: levelText, level_num, player_key: pk, status, team, ...(isChannel(body.src) ? { src: body.src } : {}), ...(here ? { checked_in_at: nowIso(), checked_in_by: 'self' } : {}) };
       // Groups: "Email me when <host> posts a game". Only stored when ticked; never sent back to other players (view() lists rsvp fields explicitly).
       const optIn = body.email_opt_in === true ? cleanEmail(body.email) : null;
       if (optIn) Object.assign(fields, { email: optIn, email_opt_in: true });
@@ -808,7 +812,7 @@ export async function oneTapJoin(token: string): Promise<{ code: string; playerK
   if (!m.name) return { code: ev.code, needName: true };
   const pk = memberPlayerKey(secret, m.id, ev.id);
   try {
-    await act(ev.code, pk, { action: 'join', name: m.name, level_num: m.level == null ? null : Number(m.level) });
+    await act(ev.code, pk, { action: 'join', src: 'e', name: m.name, level_num: m.level == null ? null : Number(m.level) });
   } catch (e) {
     return { code: ev.code, error: e instanceof PlayError ? e.message : 'Couldn’t join. Try from the game page.' };
   }

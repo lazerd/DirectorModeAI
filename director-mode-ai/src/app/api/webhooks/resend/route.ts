@@ -69,6 +69,12 @@ export async function POST(req: NextRequest) {
   }
 
   const type = payload.type ?? '';
+  // Racquets IRL R5: "Opened" on the host's funnel. Only game-ping emails are matched (by Resend id); first open wins.
+  if (type === 'email.opened') {
+    const id = payload.data?.email_id;
+    if (id) await getSupabaseAdmin().from('play_alert_sends').update({ opened_at: new Date().toISOString() }).eq('resend_id', id).is('opened_at', null);
+    return NextResponse.json({ ok: true });
+  }
   if (type !== 'email.bounced' && type !== 'email.complained') {
     return NextResponse.json({ ok: true, ignored: type });
   }

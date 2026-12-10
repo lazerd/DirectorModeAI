@@ -3,8 +3,8 @@ import { createHash, randomInt } from 'crypto';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { sendBilledEmail } from '@/lib/email';
 import { placeSlug } from './crown';
-import { linkSecret, miles } from './near';
-import { signInToken } from './oneTap';
+import { miles } from './near';
+import { emailLink } from './linksServer';
 import { levelLabel } from './levels';
 import { gameDue, isDigestHour, memberFits, pickInstant, type PingGame, type PingKind, type PingMember } from './pingPlan';
 import { SPORT_LABEL, whenLine } from './core';
@@ -61,15 +61,16 @@ export async function crownChanged(place: string, before: string | null, after: 
  * before start. Digest members get one Mon/Thu email instead. The send row is written
  * BEFORE the email so a re-run never doubles. ClubMode pays.
  */
+/** Game pings send from racquetsirl.com (open tracking on there only, for the host funnel); ClubMode mail is untouched. */
+const PING_FROM = 'Racquets IRL <games@racquetsirl.com>';
 const GAME_COLS = 'id, code, title, sport, format, starts_at, when_text, location, place_address, place_lat, place_lng, level, level_min, level_max, spots, listed, status';
 const MEMBER_COLS = 'id, token, email, sport, level, lat, lng, radius_mi, days_ok, digest, weekly_cap, stopped_at, last_sent_at';
 type GameRow = { id: string; code: string; title: string; sport: string; starts_at: string | null; location: string | null; place_address: string | null;
   place_lat: number | null; place_lng: number | null; level_min: number | null; level_max: number | null; spots: number | null; listed: boolean; status: string };
 type MemberRow = PingMember & { token: string };
 
-/** R4: one tap joins as this member; dies at start. */
-const inLink = (memberId: string, ev: { id: string; code: string; starts_at: string | null }) =>
-  ev.starts_at ? `${APP}/play/in/${signInToken(linkSecret(), memberId, ev.id, Date.parse(ev.starts_at))}` : `${APP}/p/${ev.code}`;
+/** R4 + R5: a tracked link per email; the click becomes a one-tap join as this member until start. */
+const inLink = (memberId: string, ev: { id: string; code: string }) => emailLink(APP, ev.id, memberId).catch(() => `${APP}/p/${ev.code}`);
 const num = (v: unknown) => (v == null ? null : Number(v));
 async function asPingGame(ev: GameRow): Promise<PingGame> {
   const { count } = await getSupabaseAdmin().from('play_rsvps').select('id', { count: 'exact', head: true }).eq('event_id', ev.id).eq('status', 'in');
@@ -117,13 +118,15 @@ async function pingGame(ev: GameRow, kind: PingKind, now: number): Promise<numbe
     await db.from('play_alerts').update({ last_sent_at: new Date(now).toISOString() }).eq('id', a.id);
     const mi = miles({ lat: g.place_lat!, lng: g.place_lng! }, a);
     const far = mi < 1 ? 'under a mile' : `${mi.toFixed(1)} mi`;
-    await sendBilledEmail(null, {
-      platformPaid: true, fromName: 'Racquets IRL', to: a.email,
+    const href = await inLink(a.id, ev);
+    const res = await sendBilledEmail(null, {
+      platformPaid: true, from: PING_FROM, to: a.email,
       subject: `${kind === 'last_call' ? 'Last call · ' : ''}${sport}: need ${g.open} · ${ev.title} · ${when}`.slice(0, 120),
       html: shell(kind === 'last_call' ? `Last call: ${ev.title} still needs ${g.open}.` : `${ev.title} needs ${g.open} more.`,
         `<p><b>${esc(when)}</b><br>${esc(ev.location ?? '')}${ev.place_address ? `<br><span style="color:#6a7b71">${esc(ev.place_address)}</span>` : ''}<br><span style="color:#6a7b71">${esc(far)} from your area · ${esc(lvl)}</span></p><p>One tap puts you on the list. No app, no account.</p>${footer(sport, a.token)}`,
-        { href: inLink(a.id, ev), label: "I'm in" }),
+        { href, label: "I'm in" }),
     } as Parameters<typeof sendBilledEmail>[1]).catch(() => null);
+    if (res && res.sent && res.messageId) await db.from('play_alert_sends').update({ resend_id: res.messageId }).eq('alert_id', a.id).eq('event_id', ev.id).eq('kind', kind);
     n++;
   }
   return n;
@@ -166,9 +169,10 @@ async function sendDigests(games: GameRow[], now: number): Promise<number> {
     const { error } = await db.from('play_alert_sends').insert(mine.map((x) => ({ alert_id: m.id, event_id: x.ev.id, kind: 'new' })));
     if (error) continue;
     const sport = SPORT_LABEL[m.sport as keyof typeof SPORT_LABEL] ?? 'Tennis';
-    const rows = mine.map(({ ev, g }) => `<p style="margin:0 0 14px"><a href="${APP}/p/${ev.code}" style="color:#103c32;font-weight:700">${esc(ev.title)}</a> · <a href="${inLink(m.id, ev)}" style="color:#103c32">I'm in</a><br>${esc(whenLine(ev as never, 'America/Los_Angeles') ?? '')} · ${esc(ev.location ?? '')}<br><span style="color:#6a7b71">needs ${g.open} · ${esc(levelLabel({ min: g.level_min, max: g.level_max }, ev.sport))}</span></p>`).join('');
+    const hrefs = await Promise.all(mine.map(({ ev }) => inLink(m.id, ev)));
+    const rows = mine.map(({ ev, g }, i) => `<p style="margin:0 0 14px"><a href="${APP}/p/${ev.code}" style="color:#103c32;font-weight:700">${esc(ev.title)}</a> · <a href="${hrefs[i]}" style="color:#103c32">I'm in</a><br>${esc(whenLine(ev as never, 'America/Los_Angeles') ?? '')} · ${esc(ev.location ?? '')}<br><span style="color:#6a7b71">needs ${g.open} · ${esc(levelLabel({ min: g.level_min, max: g.level_max }, ev.sport))}</span></p>`).join('');
     await sendBilledEmail(null, {
-      platformPaid: true, fromName: 'Racquets IRL', to: m.email,
+      platformPaid: true, from: PING_FROM, to: m.email,
       subject: `${mine.length} ${sport.toLowerCase()} game${mine.length > 1 ? 's' : ''} near you need players`,
       html: shell(`${sport} games near you this week`, `${rows}<p>Tap “I'm in” and you're on the list. No app, no account.</p>${footer(sport, m.token)}`),
     } as Parameters<typeof sendBilledEmail>[1]).catch(() => null);
