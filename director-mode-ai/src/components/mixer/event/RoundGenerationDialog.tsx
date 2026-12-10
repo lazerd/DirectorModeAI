@@ -11,9 +11,11 @@ interface RoundGenerationDialogProps {
   onOpenChange: (open: boolean) => void;
   onGenerate: (numRounds: number, randomize: boolean) => void;
   maxRounds: number;
+  /** Round styles are on: the per-round picker decides how rounds are made, so hide the old mode choice. */
+  stylesNote?: string;
 }
 
-const RoundGenerationDialog = ({ open, onOpenChange, onGenerate, maxRounds }: RoundGenerationDialogProps) => {
+const RoundGenerationDialog = ({ open, onOpenChange, onGenerate, maxRounds, stylesNote }: RoundGenerationDialogProps) => {
   const [numRounds, setNumRounds] = useState(3);
   const [mode, setMode] = useState<"smart" | "random">("smart");
 
@@ -48,6 +50,9 @@ const RoundGenerationDialog = ({ open, onOpenChange, onGenerate, maxRounds }: Ro
             />
           </div>
 
+          {stylesNote ? (
+            <p className="rounded-lg bg-muted/50 p-4 text-sm text-muted-foreground">{stylesNote}</p>
+          ) : (<>
           <div className="space-y-2">
             <Label>Pairing Mode</Label>
             <RadioGroup value={mode} onValueChange={(v) => setMode(v as "smart" | "random")}>
@@ -86,6 +91,7 @@ const RoundGenerationDialog = ({ open, onOpenChange, onGenerate, maxRounds }: Ro
               )}
             </ul>
           </div>
+          </>)}
         </div>
 
         <DialogFooter>

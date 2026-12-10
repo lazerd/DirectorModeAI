@@ -1,6 +1,8 @@
 'use client';
 
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import type { RoundStyle } from '@/lib/advancedMatchGeneration';
+import { RECIPES, STYLE_INFO, STYLE_ORDER, STYLED_FORMATS, defaultPlan, planWith, planWithRecipe, styleFor } from '@/lib/mixer/roundStyleInfo';
 import Link from 'next/link';
 import QRCode from 'qrcode';
 import {
@@ -1014,7 +1016,8 @@ export function HostPanel({ e, busy, act, hostKey, onMove }: { e: PlayEvent; bus
             </div>
           )}
           {e.status === 'live' && social && <FormatSwitch e={e} busy={busy} act={act} />}
-          {social && <Toggle on={pairing === 'smart'} disabled={!!busy} onChange={(v) => act({ action: 'pairing', mode: v ? 'smart' : 'random' }, 'pairing')}
+          {social && STYLED_FORMATS.has(e.format) && <RoundStylePicker e={e} next={(m?.rounds.length ?? 0) + 1} pairing={pairing} busy={busy} act={act} />}
+          {social && !STYLED_FORMATS.has(e.format) && <Toggle on={pairing === 'smart'} disabled={!!busy} onChange={(v) => act({ action: 'pairing', mode: v ? 'smart' : 'random' }, 'pairing')}
             title="Balance courts by level"
             sub={pairing === 'smart' ? 'Round 1 puts strong and newer players on every court (by the levels people picked). Then courts are grouped by how people are doing. Partners still rotate.' : 'Random shuffle each round (still no repeat partners and fair sit-outs).'} />}
           {e.format === 'team-battle' && <TeamNames e={e} act={act} />}
@@ -1098,6 +1101,34 @@ function ClockControls({ e, busy, act }: { e: PlayEvent; busy: string; act: (b: 
 }
 
 /* People didn't show (or more did): switch the format mid-night; it applies from the next round. */
+/** Round styles (12/10/26): how the next rounds are made. Same engine and names as MixerMode. */
+function RoundStylePicker({ e, next, pairing, busy, act }: { e: PlayEvent; next: number; pairing: 'smart' | 'random'; busy: string; act: (b: Record<string, unknown>, l?: string) => Promise<Res | undefined> }) {
+  const plan = (e.state.roundStyles?.length ? e.state.roundStyles : defaultPlan(pairing)) as RoundStyle[];
+  const save = (styles: RoundStyle[]) => act({ action: 'round-styles', styles }, 'round-styles');
+  const rows = [next, next + 1, next + 2];
+  return (
+    <div className="rounded-2xl px-3 py-3 text-[14px]" style={{ background: '#eef1e8' }}>
+      <div className="font-semibold">How rounds are made</div>
+      <div className="mt-2 flex flex-wrap gap-1.5">
+        {RECIPES.map((r) => (
+          <button key={r.name} disabled={!!busy} onClick={() => save(planWithRecipe(plan, next, r.styles))} className="rounded-full bg-white px-3 py-1 text-[12px] font-semibold">{r.name}</button>
+        ))}
+      </div>
+      <div className="mt-2 grid gap-1.5">
+        {rows.map((n) => (
+          <label key={n} className="flex items-center justify-between gap-2">
+            <span className="text-[13px]">Round {n}{n === next ? ' (next)' : ''}</span>
+            <select aria-label={`Round ${n} style`} disabled={!!busy} value={styleFor(plan, n)} onChange={(ev) => save(planWith(plan, n, ev.target.value as RoundStyle))} className="rounded-lg bg-white px-2 py-1 text-[13px]">
+              {STYLE_ORDER.map((st) => <option key={st} value={st}>{STYLE_INFO[st].label}</option>)}
+            </select>
+          </label>
+        ))}
+      </div>
+      <p className="mt-2 text-[12px] opacity-75">{STYLE_INFO[styleFor(plan, next)].how} Ranking = the levels people picked (strongest first), then sign-up order. Partners don’t repeat when avoidable, sit-outs take turns{e.format === 'maximize-courts' ? ', and nobody plays singles twice before everyone has had a turn' : ''}.</p>
+    </div>
+  );
+}
+
 function FormatSwitch({ e, busy, act }: { e: PlayEvent; busy: string; act: (b: Record<string, unknown>, l?: string) => Promise<Res | undefined> }) {
   const opts: GuestFormat[] = ['maximize-courts', 'doubles', 'mixed-doubles', 'singles', 'king-of-court', 'team-battle'];
   return (

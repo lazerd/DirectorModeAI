@@ -72,6 +72,8 @@ export interface PlayState {
   courtLabels?: string[] | null;
   /** Chosen before the start, copied into the mixer when it starts. */
   pairingPref?: 'smart' | 'random';
+  /** Round styles (12/10/26): how each round is made, index 0 = round 1, last repeats. Doubles/Optimize Courts. */
+  roundStyles?: import('@/lib/advancedMatchGeneration').RoundStyle[];
   teamSplit?: { singles: number; doubles: number } | null;
   nextCode?: string | null;
   /** Weekly series: how many of this week's regulars were emailed next week's link. */

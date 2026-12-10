@@ -7,7 +7,8 @@
  * exactly like the real thing. This module is pure (no React, no storage) so
  * the whole flow is testable without a browser.
  */
-import { RoundGenerator, type GenerationMode, type HistoricalMatch } from '@/lib/advancedMatchGeneration';
+import { RoundGenerator, type GenerationMode, type HistoricalMatch, type RoundStyle } from '@/lib/advancedMatchGeneration';
+import { STYLED_FORMATS, styleFor } from '@/lib/mixer/roundStyleInfo';
 import { computeIndividualStandings } from '@/lib/mixerBoard';
 
 export type GuestFormat = 'maximize-courts' | 'king-of-court' | 'team-battle' | 'doubles' | 'mixed-doubles' | 'singles';
@@ -61,6 +62,8 @@ export interface GuestMixer {
   teamSplit?: { singles: number; doubles: number } | null;
   /** Club court numbers/names in order, e.g. ['5','6','7','8']. Unset = 1..N. */
   courtLabels?: string[] | null;
+  /** Round styles (12/10/26), doubles/Optimize Courts: overrides `pairing` when set. */
+  roundStyles?: RoundStyle[] | null;
 }
 
 /** The side that won a scored match, or null when it isn't decided yet. */
@@ -260,6 +263,7 @@ export function generateRound(m: GuestMixer, opts: { seed?: number; replaceLast?
     const mode: GenerationMode = base.rounds.length === 0 ? (hasLevels ? 'single-r1-balanced' : 'multi-random') : 'single-rN-tiered';
     gen.setMode(mode);
   }
+  if (base.roundStyles?.length && STYLED_FORMATS.has(base.format)) gen.setStylePlan([styleFor(base.roundStyles, number)]);
   if (opts.seed != null) gen.setSeed(opts.seed);
   const past = history(base);
   if (past.length) gen.seedMatchHistory(past, { beforeRound: number });

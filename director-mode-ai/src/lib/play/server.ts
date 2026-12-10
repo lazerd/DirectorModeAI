@@ -1,6 +1,7 @@
 import 'server-only';
 import { randomBytes } from 'crypto';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
+import { cleanPlan, defaultPlan } from '@/lib/mixer/roundStyleInfo';
 import { generateRound, newMixer, roundComplete, cannotGenerate, type GuestMixer, type GuestRound } from '@/lib/mixer/guestMixer';
 import { crownFor } from './crown';
 import { hostingAllowed, passCheckoutUrl } from './passes';
@@ -451,7 +452,8 @@ async function actInner(c: string, key: string | null, body: Body): Promise<{ pl
         if (r.format === 'tournament') throw new PlayError('A tournament runs on its draw, not rounds.');
         const m: GuestMixer = { ...newMixer(), name: r.title, courts: r.courts, format: r.format, players, rounds: [],
           pairing: body.pairing === 'random' || r.state?.pairingPref === 'random' ? 'random' : 'smart',
-          courtLabels: r.state?.courtLabels ?? null, teamSplit: r.state?.teamSplit ?? null };
+          courtLabels: r.state?.courtLabels ?? null, teamSplit: r.state?.teamSplit ?? null,
+          roundStyles: r.state?.roundStyles ?? defaultPlan(body.pairing === 'random' || r.state?.pairingPref === 'random' ? 'random' : 'smart') };
         const why = cannotGenerate(m);
         if (why) throw new PlayError(why);
         m.rounds = [generateRound(m)];
@@ -463,7 +465,8 @@ async function actInner(c: string, key: string | null, body: Body): Promise<{ pl
     case 'reshuffle': {
       hostOnly();
       await mutate(row, (r) => {
-        const m = mixerOf(r);
+        const m0 = mixerOf(r);
+        const m = { ...m0, roundStyles: r.state?.roundStyles ?? m0.roundStyles ?? defaultPlan(m0.pairing) };
         const replace = action === 'reshuffle' && m.rounds.length > 0;
         const why = cannotGenerate(replace ? { ...m, rounds: m.rounds.slice(0, -1) } : m);
         if (why) throw new PlayError(why);
@@ -541,6 +544,12 @@ async function actInner(c: string, key: string | null, body: Body): Promise<{ pl
       hostOnly();
       const labels = parseLabels(body.labels);
       await mutate(row, (r) => ({ state: { ...r.state, courtLabels: labels, ...(r.state?.mixer ? { mixer: { ...r.state.mixer, courtLabels: labels } } : {}), ...(r.state?.draw ? { draw: { ...r.state.draw, courtLabels: labels } } : {}) } }));
+      return {};
+    }
+    case 'round-styles': { // host: how each round is made (12/10/26), index 0 = round 1
+      hostOnly();
+      const plan = cleanPlan(body.styles);
+      await mutate(row, (r) => ({ state: { ...r.state, roundStyles: plan, ...(r.state?.mixer ? { mixer: { ...r.state.mixer, roundStyles: plan } } : {}) } }));
       return {};
     }
     case 'pairing': { // host: smart (balanced by level, then by standings) or random shuffle

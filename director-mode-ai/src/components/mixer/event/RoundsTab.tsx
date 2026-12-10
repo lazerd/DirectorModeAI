@@ -13,7 +13,8 @@ import TournamentMatchScoreDialog from "@/components/mixer/event/TournamentMatch
 import RoundGenerationDialog from "@/components/mixer/event/RoundGenerationDialog";
 import ManualMatchEditor from "@/components/mixer/event/ManualMatchEditor";
 import ManagePlayersDialog from "@/components/mixer/event/ManagePlayersDialog";
-import { RoundGenerator, type GenerationMode } from "@/lib/advancedMatchGeneration";
+import { RoundGenerator, type GenerationMode, type RoundStyle, isRoundStyle } from "@/lib/advancedMatchGeneration";
+import RoundStylePlanner, { STYLE_INFO, styleFor } from "@/components/mixer/event/RoundStylePlanner";
 import { resolveCourtList } from "@/lib/quads";
 
 interface Event {
@@ -76,6 +77,21 @@ const RoundsTab = ({ event }: RoundsTabProps) => {
   const [showManagePlayers, setShowManagePlayers] = useState(false);
 
   const isTeamBattle = event.match_format === 'team-battle';
+  // Round styles (12/10/26): doubles and Optimize Courts pick how each round is made.
+  const usesStyles = event.match_format === 'maximize-courts' || event.match_format === 'doubles';
+  const [stylePlan, setStylePlanState] = useState<RoundStyle[]>(['grouped']);
+  useEffect(() => {
+    if (!usesStyles) return;
+    supabase.from("events").select("round_styles").eq("id", event.id).maybeSingle().then(({ data }) => {
+      const saved = ((data as any)?.round_styles ?? []).filter(isRoundStyle) as RoundStyle[];
+      if (saved.length) setStylePlanState(saved);
+    });
+  }, [event.id, usesStyles]);
+  const saveStylePlan = async (plan: RoundStyle[]) => {
+    setStylePlanState(plan);
+    const { error } = await supabase.from("events").update({ round_styles: plan }).eq("id", event.id);
+    if (error) toast({ variant: "destructive", title: "Couldn't save the round styles", description: error.message });
+  };
 
   // The actual court numbers in use, in court order. Uses the event's custom
   // court_names (e.g. ["2","3","4","5"]) when set, else 1..num_courts.
@@ -335,9 +351,26 @@ const RoundsTab = ({ event }: RoundsTabProps) => {
         ? 'single-r1-balanced'
         : 'single-rN-tiered';
 
+    const startRound = (existingRounds?.length ?? 0) + 1;
+    let styles: RoundStyle[] = [];
+    if (matchFormat === 'maximize-courts' || matchFormat === 'doubles') {
+      styles = Array.from({ length: numRounds }, (_, i) => styleFor(stylePlan, startRound + i));
+      // "By results" needs the round before it scored, so a batch stops just before one.
+      const cut = styles.findIndex((st, i) => i > 0 && st === 'results');
+      if (cut > 0) {
+        toast({
+          title: `Made ${cut} round${cut > 1 ? 's' : ''}`,
+          description: `Round ${startRound + cut} is "By results", so it's made after round ${startRound + cut - 1}'s scores are in.`,
+        });
+        numRounds = cut;
+        styles = styles.slice(0, cut);
+      }
+    }
+
     const generator = new RoundGenerator(playerData, event.num_courts, matchFormat);
     generator.setRandomize(randomize);
     generator.setMode(mode);
+    if (styles.length) generator.setStylePlan(styles);
 
     // Set team battle config if applicable
     if (teamBattleConfig) {
@@ -370,6 +403,7 @@ const RoundsTab = ({ event }: RoundsTabProps) => {
             event_id: event.id,
             round_number: roundNumber,
             status: "upcoming",
+            ...(styles[i] ? { style: styles[i] } : {}),
           },
         ])
         .select()
@@ -399,9 +433,11 @@ const RoundsTab = ({ event }: RoundsTabProps) => {
 
     toast({
       title: `${numRounds} round${numRounds > 1 ? 's' : ''} created!`,
-      description: isTeamBattle 
-        ? "Team vs Team matches generated!" 
-        : "Matches generated with fresh randomized pairings.",
+      description: isTeamBattle
+        ? "Team vs Team matches generated!"
+        : styles.length
+          ? [...new Set(styles)].map((st) => STYLE_INFO[st].label).join(", ")
+          : "Matches generated with fresh randomized pairings.",
     });
 
     setGenerating(false);
@@ -551,6 +587,11 @@ const RoundsTab = ({ event }: RoundsTabProps) => {
     const generator = new RoundGenerator(playerData, event.num_courts, matchFormat);
     generator.setRandomize(true);
     generator.setMode(mode);
+    const regenStyle = (matchFormat === 'maximize-courts' || matchFormat === 'doubles') ? styleFor(stylePlan, currentRoundNumber) : null;
+    if (regenStyle) {
+      generator.setStylePlan([regenStyle]);
+      await supabase.from("rounds").update({ style: regenStyle }).eq("id", roundId);
+    }
 
     if (teamBattleConfig) {
       generator.setTeamBattleConfig(teamBattleConfig);
@@ -895,6 +936,14 @@ const RoundsTab = ({ event }: RoundsTabProps) => {
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
+          {usesStyles && (
+            <RoundStylePlanner
+              plan={stylePlan}
+              made={rounds.map((r: any) => ({ round_number: r.round_number, style: r.style ?? null }))}
+              onChange={saveStylePlan}
+              hasSingles={event.match_format === 'maximize-courts'}
+            />
+          )}
           {rounds.length === 0 ? (
             <div className="text-center py-8 space-y-4">
               <p className="text-gray-500 mb-4">No rounds created yet</p>
@@ -1211,6 +1260,7 @@ const RoundsTab = ({ event }: RoundsTabProps) => {
         onOpenChange={setShowMultiRoundDialog}
         onGenerate={generateMultipleRoundsHandler}
         maxRounds={6}
+        stylesNote={usesStyles ? "Each round uses the style you picked for it above." : undefined}
       />
 
       <ManualMatchEditor

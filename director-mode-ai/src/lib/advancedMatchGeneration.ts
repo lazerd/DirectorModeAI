@@ -16,6 +16,22 @@ interface Player {
 
 export type GenerationMode = 'multi-random' | 'single-r1-balanced' | 'single-rN-tiered';
 
+/**
+ * How one round is made (Darrin 12/10/26). The director picks one per round; doubles and
+ * Optimize Courts only. Every style keeps the same house rules: nobody plays singles again
+ * until everyone has had a singles turn, sit-outs rotate, partners don't repeat when avoidable.
+ *   balanced   – each court gets 2 from the top + 2 from the bottom (#1,#2 with #17,#18)
+ *   grouped    – #1-4 on one court, #5-8 on the next…, partners shuffled inside the four
+ *   random     – ignores the ranking
+ *   near       – you play with people within about 3 spots of you, no fixed groups
+ *   even-teams – strong with weak vs an equal pair (#1+#18 vs #2+#17)
+ *   results    – by live standings: the top four in points share court 1, and so on
+ */
+export type RoundStyle = 'balanced' | 'grouped' | 'random' | 'near' | 'even-teams' | 'results';
+export const ROUND_STYLES: RoundStyle[] = ['grouped', 'balanced', 'even-teams', 'near', 'random', 'results'];
+export const isRoundStyle = (v: unknown): v is RoundStyle => typeof v === 'string' && (ROUND_STYLES as string[]).includes(v);
+
+
 interface Pairing {
   player1_id: string | null;
   player2_id: string | null;
@@ -111,6 +127,9 @@ export class RoundGenerator {
   private teamBattleConfig: TeamBattleConfig | null = null;
   private randomize: boolean = false;
   private mode: GenerationMode = 'multi-random';
+  /** Per-round styles for the rounds this generator makes (index 0 = its first round). Last one repeats. */
+  private stylePlan: RoundStyle[] = [];
+  private currentStyle: RoundStyle | null = null;
   /** Mixed doubles draws from this; setSeed makes it repeatable. */
   private rng: () => number = Math.random;
   /** Who sat out the round just before the one being generated. */
@@ -141,6 +160,11 @@ export class RoundGenerator {
 
   public setMode(mode: GenerationMode): void {
     this.mode = mode;
+  }
+
+  /** Use these styles for the rounds generated next, in order (the last repeats). Empty = the old modes. */
+  public setStylePlan(styles: RoundStyle[]): void {
+    this.stylePlan = styles.filter(isRoundStyle);
   }
 
   public setTeamBattleConfig(config: TeamBattleConfig): void {
@@ -349,6 +373,7 @@ export class RoundGenerator {
     const allRounds: Pairing[][] = [];
 
     for (let round = 0; round < numRounds; round++) {
+      this.currentStyle = this.stylePlan.length ? this.stylePlan[Math.min(round, this.stylePlan.length - 1)] : null;
       const pairings = this.generateRound(round + 1);
       allRounds.push(pairings);
       this.lastByes = new Set(
@@ -371,6 +396,9 @@ export class RoundGenerator {
   }
 
   private generateRound(roundNumber: number): Pairing[] {
+    if (this.currentStyle && (this.format === "maximize-courts" || this.format === "doubles")) {
+      return this.generateStyledRound(this.currentStyle);
+    }
     if (this.format === "team-battle" && this.teamBattleConfig) {
       return this.generateTeamBattleRound(roundNumber);
     } else if (this.format === "singles") {
@@ -626,6 +654,162 @@ export class RoundGenerator {
       this.permutations(rest).forEach(p => out.push([v, ...p]));
     });
     return out;
+  }
+
+  // ───────────────────────── Round styles (12/10/26) ─────────────────────────
+
+  private rankCompare(style: RoundStyle) {
+    return (a: Player, b: Player) => style === 'results' ? this.compareStandings(a, b) : this.compareStrength(a, b);
+  }
+
+  /** Sum of repeat penalties for a court laid out as p1+p3 vs p2+p4 (0 = all fresh). */
+  private courtPenalty(c: Pairing): number {
+    if (!c.player3_id || !c.player4_id) return this.hasPlayedAgainst(c.player1_id!, c.player2_id!) ? -200 : 0;
+    return this.scoreCourtConfig(c.player1_id!, c.player2_id!, c.player3_id, c.player4_id);
+  }
+
+  /**
+   * Who plays singles this round. The rule (Darrin 12/10/26): nobody plays singles a second
+   * time until everyone has played it once. Fewest singles first; among equals, level styles
+   * pick two players close in the ranking (so the singles match is even), random picks by chance.
+   */
+  private pickSinglesPlayers(pool: Player[], k: number, style: RoundStyle): Player[] {
+    if (k <= 0) return [];
+    const sp = (p: Player) => this.getHistory(p.player_id)?.singlesPlayed ?? 0;
+    const byCount = [...pool].sort((a, b) => sp(a) - sp(b));
+    const cutoff = sp(byCount[k - 1]);
+    const forced = byCount.filter(p => sp(p) < cutoff);
+    const tied = shuffle(byCount.filter(p => sp(p) === cutoff), this.rng);
+    const chosen: Player[] = [...forced];
+    if (style === 'random') return [...chosen, ...tied.slice(0, k - chosen.length)];
+
+    const rankOf = new Map([...pool].sort(this.rankCompare(style)).map((p, i) => [p.player_id, i] as const));
+    const gap = (a: Player, b: Player) => Math.abs(rankOf.get(a.player_id)! - rankOf.get(b.player_id)!)
+      + (this.hasPlayedAgainst(a.player_id, b.player_id) ? 3 : 0);
+    const left = [...tied];
+    // Forced players pair with each other in rank order; an odd one out gets the closest tied player.
+    const unpaired = [...forced].sort((a, b) => rankOf.get(a.player_id)! - rankOf.get(b.player_id)!);
+    if (unpaired.length % 2 === 1 && chosen.length < k && left.length) {
+      const lone = unpaired[unpaired.length - 1];
+      left.sort((a, b) => gap(lone, a) - gap(lone, b));
+      chosen.push(left.shift()!);
+    }
+    while (chosen.length + 1 < k && left.length >= 2) {
+      let best: [number, number] = [0, 1];
+      let bestGap = Infinity;
+      for (let i = 0; i < left.length; i++) for (let j = i + 1; j < left.length; j++) {
+        const g = gap(left[i], left[j]);
+        if (g < bestGap) { bestGap = g; best = [i, j]; }
+      }
+      const [i, j] = best;
+      chosen.push(left[i], left[j]);
+      left.splice(j, 1); left.splice(i, 1);
+    }
+    while (chosen.length < k && left.length) chosen.push(left.shift()!);
+    return chosen;
+  }
+
+  /** Pair the singles players: adjacent in the ranking (level styles) or freshest opponents (random). */
+  private pairSingles(players: Player[], style: RoundStyle): Pairing[] {
+    const out: Pairing[] = [];
+    const left = style === 'random' ? shuffle(players, this.rng) : [...players].sort(this.rankCompare(style));
+    while (left.length >= 2) {
+      const a = left.shift()!;
+      let j = left.findIndex(b => !this.hasPlayedAgainst(a.player_id, b.player_id));
+      if (j < 0 || (style !== 'random' && j > 1)) j = 0;
+      const b = left.splice(j, 1)[0];
+      out.push({ player1_id: a.player_id, player2_id: b.player_id, player3_id: null, player4_id: null });
+    }
+    return out;
+  }
+
+  /** Lay out the doubles courts from a pool of exactly 4 × courts players, by style. */
+  private styledDoubles(pool: Player[], courts: number, style: RoundStyle): Pairing[] {
+    if (courts <= 0) return [];
+    const sorted = [...pool].sort(this.rankCompare(style));
+    const N = sorted.length;
+    const total = (cs: Pairing[]) => cs.reduce((t, c) => t + this.courtPenalty(c), 0);
+
+    if (style === 'random') {
+      // Several shuffles, keep the one with the fewest repeats.
+      let best: Pairing[] = []; let bestScore = -Infinity;
+      for (let t = 0; t < 40; t++) {
+        const p = shuffle(pool, this.rng);
+        const cs = Array.from({ length: courts }, (_, i) => this.pickBestCourtConfig(p[4 * i], p[4 * i + 1], p[4 * i + 2], p[4 * i + 3], false));
+        const sc = total(cs);
+        if (sc > bestScore) { bestScore = sc; best = cs; }
+        if (sc === 0) break;
+      }
+      return best;
+    }
+
+    if (style === 'balanced') {
+      return Array.from({ length: courts }, (_, i) =>
+        this.pickBestCourtConfig(sorted[2 * i], sorted[2 * i + 1], sorted[N - 2 * i - 2], sorted[N - 2 * i - 1], true));
+    }
+
+    if (style === 'grouped' || style === 'results') {
+      return Array.from({ length: courts }, (_, i) =>
+        this.pickBestCourtConfig(sorted[4 * i], sorted[4 * i + 1], sorted[4 * i + 2], sorted[4 * i + 3], style === 'results'));
+    }
+
+    if (style === 'near') {
+      // Nudge everyone up to ~3 spots, cut into fours; keep the draw with the fewest repeats.
+      let best: Pairing[] = []; let bestScore = -Infinity;
+      for (let t = 0; t < 60; t++) {
+        const p = sorted.map((pl, i) => ({ pl, k: i + this.rng() * 4 })).sort((a, b) => a.k - b.k).map(x => x.pl);
+        const cs = Array.from({ length: courts }, (_, i) => this.pickBestCourtConfig(p[4 * i], p[4 * i + 1], p[4 * i + 2], p[4 * i + 3], false));
+        const sc = total(cs);
+        if (sc > bestScore) { bestScore = sc; best = cs; }
+      }
+      return best;
+    }
+
+    // even-teams: top half partners bottom half (#1+#N, #2+#N-1…), neighbouring teams meet.
+    // If that repeats a partnership, slide the bottom half until it doesn't.
+    const half = N / 2;
+    const top = sorted.slice(0, half);
+    const bottom = sorted.slice(half).reverse(); // bottom[0] = weakest
+    let best: Pairing[] = []; let bestScore = -Infinity;
+    for (let s = 0; s < half; s++) {
+      const teams = top.map((t, k) => [t, bottom[(k + s) % half]] as const);
+      const cs: Pairing[] = Array.from({ length: courts }, (_, i) => {
+        const [a, b] = teams[2 * i]; const [c, d] = teams[2 * i + 1];
+        return { player1_id: a.player_id, player3_id: b.player_id, player2_id: c.player_id, player4_id: d.player_id };
+      });
+      const sc = total(cs);
+      if (sc > bestScore) { bestScore = sc; best = cs; }
+      if (sc === 0) break;
+    }
+    return best;
+  }
+
+  private generateStyledRound(style: RoundStyle): Pairing[] {
+    const active = [...this.players];
+    let doublesCount: number; let singlesCount: number;
+    if (this.format === 'maximize-courts') {
+      ({ doublesCount, singlesCount } = this.computeMaximizeCourtsAllocation(active.length));
+    } else {
+      doublesCount = Math.min(this.numCourts, Math.floor(active.length / 4));
+      singlesCount = 0;
+    }
+    const playing = doublesCount * 4 + singlesCount * 2;
+    const { byes, playable } = this.selectByes(active, Math.max(0, active.length - playing));
+
+    const singlesPlayers = this.pickSinglesPlayers(playable, singlesCount * 2, style);
+    const singlesIds = new Set(singlesPlayers.map(p => p.player_id));
+    const doublesPool = playable.filter(p => !singlesIds.has(p.player_id));
+
+    const pairings: Pairing[] = [
+      ...this.styledDoubles(doublesPool, doublesCount, style),
+      ...this.pairSingles(singlesPlayers, style),
+    ];
+    for (const p of byes) {
+      pairings.push({ player1_id: p.player_id, player2_id: null, player3_id: null, player4_id: null });
+      const h = this.getHistory(p.player_id);
+      if (h) h.byeCount++;
+    }
+    return pairings;
   }
 
   // Compute how the courts should be split between doubles and singles for maximize-courts.
