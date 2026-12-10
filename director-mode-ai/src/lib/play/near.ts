@@ -63,13 +63,13 @@ export async function nearGames(o: { lat: number; lng: number; radius: number; s
 /* ---------- alerts ---------- */
 const okEmail = (e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e) && e.length <= 200;
 
-export async function subscribeAlert(a: { email: string; sport: Sport; level: number | null; lat: number; lng: number; radius: number; label?: string | null; adult?: boolean; source?: 'near' | 'game'; eventId?: string | null }): Promise<boolean> {
+export async function subscribeAlert(a: { email: string; sport: Sport; level: number | null; lat: number; lng: number; radius: number; label?: string | null; name?: string | null; adult?: boolean; source?: 'near' | 'game'; eventId?: string | null }): Promise<boolean> {
   const email = a.email.trim().toLowerCase();
   if (!okEmail(email) || !isSport(a.sport) || !Number.isFinite(a.lat) || !Number.isFinite(a.lng)) return false;
   const sc = LEVEL_SCALE[a.sport as LevelSport];
   const level = a.level != null && Number.isFinite(a.level) && a.level >= sc.min && a.level <= sc.max ? a.level : null;
   const db = getSupabaseAdmin();
-  const row = { email, sport: a.sport, level, lat: a.lat, lng: a.lng, radius_mi: Math.min(50, Math.max(1, a.radius || 10)), place_label: a.label?.slice(0, 80) ?? null, stopped_at: null,
+  const row = { email, sport: a.sport, level, lat: a.lat, lng: a.lng, radius_mi: Math.min(50, Math.max(1, a.radius || 10)), place_label: a.label?.slice(0, 80) ?? null, stopped_at: null, ...(a.name ? { name: a.name.slice(0, 40) } : {}),
     ...(a.adult ? { adult_at: new Date().toISOString() } : {}), ...(a.source ? { source: a.source, source_event_id: a.eventId ?? null } : {}) };
   const { data: have } = await db.from('play_alerts').select('id').ilike('email', email).eq('sport', a.sport).maybeSingle();
   if (have) await db.from('play_alerts').update(row).eq('id', have.id);
@@ -103,3 +103,6 @@ export async function saveAlertPrefs(token: string, p: { days: number[]; digest:
     .update({ days_ok: days.length && days.length < 7 ? days : null, digest: !!p.digest, stopped_at: null }).eq('token', token).select('id');
   return !!data?.length;
 }
+
+/** Signs the one-tap "I'm in" links (R4). Server-only. */
+export const linkSecret = () => process.env.PLAY_LINK_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY || 'dev-only';

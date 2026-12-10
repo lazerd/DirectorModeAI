@@ -3,7 +3,8 @@ import { createHash, randomInt } from 'crypto';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { sendBilledEmail } from '@/lib/email';
 import { placeSlug } from './crown';
-import { miles } from './near';
+import { linkSecret, miles } from './near';
+import { signInToken } from './oneTap';
 import { levelLabel } from './levels';
 import { gameDue, isDigestHour, memberFits, pickInstant, type PingGame, type PingKind, type PingMember } from './pingPlan';
 import { SPORT_LABEL, whenLine } from './core';
@@ -66,6 +67,9 @@ type GameRow = { id: string; code: string; title: string; sport: string; starts_
   place_lat: number | null; place_lng: number | null; level_min: number | null; level_max: number | null; spots: number | null; listed: boolean; status: string };
 type MemberRow = PingMember & { token: string };
 
+/** R4: one tap joins as this member; dies at start. */
+const inLink = (memberId: string, ev: { id: string; code: string; starts_at: string | null }) =>
+  ev.starts_at ? `${APP}/play/in/${signInToken(linkSecret(), memberId, ev.id, Date.parse(ev.starts_at))}` : `${APP}/p/${ev.code}`;
 const num = (v: unknown) => (v == null ? null : Number(v));
 async function asPingGame(ev: GameRow): Promise<PingGame> {
   const { count } = await getSupabaseAdmin().from('play_rsvps').select('id', { count: 'exact', head: true }).eq('event_id', ev.id).eq('status', 'in');
@@ -117,8 +121,8 @@ async function pingGame(ev: GameRow, kind: PingKind, now: number): Promise<numbe
       platformPaid: true, fromName: 'Racquets IRL', to: a.email,
       subject: `${kind === 'last_call' ? 'Last call · ' : ''}${sport}: need ${g.open} · ${ev.title} · ${when}`.slice(0, 120),
       html: shell(kind === 'last_call' ? `Last call: ${ev.title} still needs ${g.open}.` : `${ev.title} needs ${g.open} more.`,
-        `<p><b>${esc(when)}</b><br>${esc(ev.location ?? '')}${ev.place_address ? `<br><span style="color:#6a7b71">${esc(ev.place_address)}</span>` : ''}<br><span style="color:#6a7b71">${esc(far)} from your area · ${esc(lvl)}</span></p><p>First to tap gets the spot. No app, no account.</p>${footer(sport, a.token)}`,
-        { href: `${APP}/p/${ev.code}`, label: "I'm in" }),
+        `<p><b>${esc(when)}</b><br>${esc(ev.location ?? '')}${ev.place_address ? `<br><span style="color:#6a7b71">${esc(ev.place_address)}</span>` : ''}<br><span style="color:#6a7b71">${esc(far)} from your area · ${esc(lvl)}</span></p><p>One tap puts you on the list. No app, no account.</p>${footer(sport, a.token)}`,
+        { href: inLink(a.id, ev), label: "I'm in" }),
     } as Parameters<typeof sendBilledEmail>[1]).catch(() => null);
     n++;
   }
@@ -162,11 +166,11 @@ async function sendDigests(games: GameRow[], now: number): Promise<number> {
     const { error } = await db.from('play_alert_sends').insert(mine.map((x) => ({ alert_id: m.id, event_id: x.ev.id, kind: 'new' })));
     if (error) continue;
     const sport = SPORT_LABEL[m.sport as keyof typeof SPORT_LABEL] ?? 'Tennis';
-    const rows = mine.map(({ ev, g }) => `<p style="margin:0 0 14px"><a href="${APP}/p/${ev.code}" style="color:#103c32;font-weight:700">${esc(ev.title)}</a><br>${esc(whenLine(ev as never, 'America/Los_Angeles') ?? '')} · ${esc(ev.location ?? '')}<br><span style="color:#6a7b71">needs ${g.open} · ${esc(levelLabel({ min: g.level_min, max: g.level_max }, ev.sport))}</span></p>`).join('');
+    const rows = mine.map(({ ev, g }) => `<p style="margin:0 0 14px"><a href="${APP}/p/${ev.code}" style="color:#103c32;font-weight:700">${esc(ev.title)}</a> · <a href="${inLink(m.id, ev)}" style="color:#103c32">I'm in</a><br>${esc(whenLine(ev as never, 'America/Los_Angeles') ?? '')} · ${esc(ev.location ?? '')}<br><span style="color:#6a7b71">needs ${g.open} · ${esc(levelLabel({ min: g.level_min, max: g.level_max }, ev.sport))}</span></p>`).join('');
     await sendBilledEmail(null, {
       platformPaid: true, fromName: 'Racquets IRL', to: m.email,
       subject: `${mine.length} ${sport.toLowerCase()} game${mine.length > 1 ? 's' : ''} near you need players`,
-      html: shell(`${sport} games near you this week`, `${rows}<p>Tap one, type your name, you're in.</p>${footer(sport, m.token)}`),
+      html: shell(`${sport} games near you this week`, `${rows}<p>Tap “I'm in” and you're on the list. No app, no account.</p>${footer(sport, m.token)}`),
     } as Parameters<typeof sendBilledEmail>[1]).catch(() => null);
     n++;
   }

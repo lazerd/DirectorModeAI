@@ -11,7 +11,8 @@ import { MAX_POOLS, isQuadsScoring } from './drawGroups';
 import { cleanPairs, scoreDraw, scoreOnly } from './drawScore';
 import { crownChanged, hostLinkEmail, nearbyNeedOne, watchCrown } from './notify';
 import { checkOptIn, MEMBER_RADIUS_MI } from './members';
-import { subscribeAlert } from './near';
+import { linkSecret, subscribeAlert } from './near';
+import { memberPlayerKey, readInToken } from './oneTap';
 import { pinFor } from './place';
 import { LEVEL_SCALE, levelNum, type LevelSport } from './levels';
 import { standings } from '@/lib/mixer/guestMixer';
@@ -246,7 +247,8 @@ async function actInner(c: string, key: string | null, body: Body): Promise<{ pl
       const status = row.status === 'live' || row.spots == null || inN < row.spots ? 'in' : 'wait';
       // Joining at the courts (live, or the court QR's ?here) also checks you in.
       const here = row.status === 'live' || body.here === true;
-      const pk = mine?.player_key ?? newKey();
+      // A caller-held key that matches nobody (the email one-tap derives one per member + game) becomes this RSVP's key, so a repeat tap finds it.
+      const pk = mine?.player_key ?? (key && !isHost && /^[A-Za-z0-9_-]{20,40}$/.test(key) ? key : newKey());
       let team: 'A' | 'B' | null = body.team === 'A' || body.team === 'B' ? body.team : null;
       if (row.format === 'team-battle' && !team) {
         const live = rs.filter((r) => r.status === 'in');
@@ -257,7 +259,7 @@ async function actInner(c: string, key: string | null, body: Body): Promise<{ pl
       const level_num = body.level_num != null && body.level_num !== '' && Number.isFinite(ln) && ln >= sc.min && ln <= sc.max ? Math.round(ln * 100) / 100 : null;
       const levelText = level_num != null ? `${levelNum(level_num)} ${sc.short}` : s(body.level, 20) || null;
       // Someone who left (or was removed) and comes back keeps their row, so their rounds still count.
-      const back = !mine ? rs.find((r) => r.status === 'out' && r.name.toLowerCase() === name.toLowerCase()) : undefined;
+      const back = mine && mine.status === 'out' ? mine : !mine ? rs.find((r) => r.status === 'out' && r.name.toLowerCase() === name.toLowerCase()) : undefined;
       const fields = { name, gender: gender(body.gender), level: levelText, level_num, player_key: pk, status, team, ...(here ? { checked_in_at: nowIso(), checked_in_by: 'self' } : {}) };
       // Groups: "Email me when <host> posts a game". Only stored when ticked; never sent back to other players (view() lists rsvp fields explicitly).
       const optIn = body.email_opt_in === true ? cleanEmail(body.email) : null;
@@ -403,7 +405,7 @@ async function actInner(c: string, key: string | null, body: Body): Promise<{ pl
       const v = checkOptIn({ email: String(body.email ?? ''), optIn: body.opt_in, adult: body.adult, lat: row.place_lat ?? null, lng: row.place_lng ?? null });
       if (!v.ok) throw new PlayError(v.error);
       const ok = await subscribeAlert({ email: v.email, sport: row.sport, level: mine.level_num == null ? null : Number(mine.level_num), lat: v.lat, lng: v.lng,
-        radius: MEMBER_RADIUS_MI, label: row.location ?? null, adult: true, source: 'game', eventId: row.id });
+        radius: MEMBER_RADIUS_MI, label: row.location ?? null, name: mine.name, adult: true, source: 'game', eventId: row.id });
       if (!ok) throw new PlayError('That email doesn’t look right.');
       return {};
     }
@@ -784,3 +786,34 @@ async function hype(c: string, joined: { id: string; name: string } | null) {
 }
 
 export { roundComplete };
+
+/* ---------- R4: one-tap "I'm in" from a game email ---------- */
+/**
+ * The token names a member and a game and dies at start time. Joins under the name they
+ * played under (waitlist when full). The player key is derived from member + game, so a
+ * double tap lands on the same RSVP. No name on file → the page asks for one.
+ */
+export async function oneTapJoin(token: string): Promise<{ code: string; playerKey?: string; status?: 'in' | 'wait'; needName?: boolean; error?: string }> {
+  const secret = linkSecret();
+  const t = readInToken(secret, token);
+  if (!t) throw new PlayError('This link has expired or isn’t valid.', 400);
+  const db = getSupabaseAdmin();
+  const [{ data: m }, { data: ev }] = await Promise.all([
+    db.from('play_alerts').select('id, email, name, level, stopped_at').eq('id', t.memberId).maybeSingle(),
+    db.from('play_events').select('id, code, status').eq('id', t.eventId).maybeSingle(),
+  ]);
+  if (!ev) throw new PlayError('That game is gone.', 404);
+  if (!m) return { code: ev.code, needName: true };
+  if (ev.status !== 'open') return { code: ev.code, error: ev.status === 'done' ? 'This one is over.' : 'This one already started. Ask the host.' };
+  if (!m.name) return { code: ev.code, needName: true };
+  const pk = memberPlayerKey(secret, m.id, ev.id);
+  try {
+    await act(ev.code, pk, { action: 'join', name: m.name, level_num: m.level == null ? null : Number(m.level) });
+  } catch (e) {
+    return { code: ev.code, error: e instanceof PlayError ? e.message : 'Couldn’t join. Try from the game page.' };
+  }
+  // Keep the member's email on the RSVP (not a host opt-in) so we never ping them for a game they're in.
+  const { data: r } = await db.from('play_rsvps').update({ email: m.email }).eq('event_id', ev.id).eq('player_key', pk).is('email', null).select('status');
+  const { data: me } = r?.length ? { data: r[0] } : await db.from('play_rsvps').select('status').eq('event_id', ev.id).eq('player_key', pk).neq('status', 'out').maybeSingle();
+  return { code: ev.code, playerKey: pk, status: me?.status === 'wait' ? 'wait' : 'in' };
+}

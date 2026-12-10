@@ -50,6 +50,7 @@ export default function EventClient({ code, initial }: { code: string; initial: 
   const [err, setErr] = useState('');
   const [tab, setTab] = useState<'courts' | 'table'>('courts');
   const [isNew, setIsNew] = useState(false);
+  const [fromEmail, setFromEmail] = useState(false);
   const [sheet, setSheet] = useState(false);
   const [moving, setMoving] = useState(false);
   const [hereLink, setHereLink] = useState(false);
@@ -67,6 +68,7 @@ export default function EventClient({ code, initial }: { code: string; initial: 
     const k = getKey(code);
     setK(k);
     setIsNew(new URLSearchParams(location.search).has('new'));
+    setFromEmail(new URLSearchParams(location.search).get('in') === 'email');
     setHereLink(new URLSearchParams(location.search).get('here') === '1');
     refresh(k);
     // A fresh invite open: this phone has no host/player key for the game yet. Count once per phone.
@@ -175,7 +177,7 @@ export default function EventClient({ code, initial }: { code: string; initial: 
 
         {/* Host first: status, check-in, Start (open) or Next round (live). Everything else folds inside. */}
         {e.status === 'open' && e.isHost && hostPanel}
-        {e.status === 'open' && <OpenView e={e} meName={meR?.name} busy={busy} act={act} code={code} hereLink={hereLink} />}
+        {e.status === 'open' && <OpenView e={e} meName={meR?.name} busy={busy} act={act} code={code} hereLink={hereLink} fromEmail={fromEmail} />}
         {e.status === 'live' && e.format === 'tournament' && <DrawLive e={e} busy={busy} act={act} hostSlot={e.isHost ? hostPanel : null} />}
         {e.status === 'live' && e.format !== 'tournament' && <LiveView e={e} tab={tab} setTab={setTab} busy={busy} act={act} canScore={e.isHost || !!e.me} code={code} hereLink={hereLink} hostSlot={e.isHost ? hostPanel : null} />}
         {e.status === 'done' && e.format === 'tournament' && <><SportsDesk e={e} act={act} busy={busy} code={code} /><DrawDone e={e} busy={busy} act={act} />{e.state.draw && <ResultLinks code={code} />}</>}
@@ -437,7 +439,7 @@ function icsHref(e: PlayEvent, code: string) {
   return `data:text/calendar;charset=utf-8,${encodeURIComponent(body)}`;
 }
 
-export function OpenView({ e, meName, busy, act, code, hereLink }: { e: PlayEvent; meName?: string; busy: string; act: (b: Record<string, unknown>) => Promise<Res | undefined>; code: string; hereLink?: boolean }) {
+export function OpenView({ e, meName, busy, act, code, hereLink, fromEmail }: { e: PlayEvent; meName?: string; busy: string; act: (b: Record<string, unknown>) => Promise<Res | undefined>; code: string; hereLink?: boolean; fromEmail?: boolean }) {
   const ins = e.rsvps.filter((r) => r.status === 'in'), waits = e.rsvps.filter((r) => r.status === 'wait');
   const me = e.rsvps.find((r) => r.id === e.me);
   const ics = icsHref(e, code);
@@ -447,6 +449,7 @@ export function OpenView({ e, meName, busy, act, code, hereLink }: { e: PlayEven
       {me && e.isHost ? null : me ? (
         <section className="mt-4 rounded-3xl p-5 shadow-sm" style={{ background: C.lime }}>
           <div className="flex items-center gap-2 text-[19px] font-semibold leading-tight"><Check className="h-5 w-5 shrink-0" />{me.status === 'wait' ? `You're on the waitlist, ${meName}` : `You're in, ${meName}!`}</div>
+          {fromEmail && !me.checked_in_at && <p className="mt-1 text-[13px] font-semibold">Added from your email{me.status === 'wait' ? ' (the game was full)' : ''}. Tapped by mistake? Undo below.</p>}
           <p className="mt-1 text-[14px]">{me.checked_in_at ? 'You’re checked in. Your court and partner show up here when it starts.' : me.status === 'wait' ? 'If a spot opens you move up automatically, and we email you if you left an address.' : 'At the courts, tap “I’m here”. This page then shows your court and partner.'}</p>
           {me.checked_in_at
             ? <button onClick={() => act({ action: 'checkout' })} className="mt-3 flex items-center gap-1.5 rounded-xl bg-white px-3 py-2 text-[13px] font-semibold"><Check className="h-4 w-4" />Checked in <span className="font-normal" style={{ color: C.muted }}>· undo</span></button>
@@ -454,7 +457,7 @@ export function OpenView({ e, meName, busy, act, code, hereLink }: { e: PlayEven
           <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] font-semibold">
             {me.status === 'wait' && !me.checked_in_at && <button disabled={!!busy} onClick={() => act({ action: 'checkin' })} className="underline underline-offset-4">I’m here</button>}
             {ics && <a href={ics} download={`${code}.ics`} className="flex items-center gap-1 underline underline-offset-4"><Calendar className="h-3.5 w-3.5" />Add to calendar</a>}
-            {!me.is_host && <button onClick={() => act({ action: 'leave' })} className="underline underline-offset-4" style={{ color: '#3d5a4c' }}>Can&apos;t make it</button>}
+            {!me.is_host && <button onClick={() => act({ action: 'leave' })} className="underline underline-offset-4" style={{ color: '#3d5a4c' }}>{fromEmail ? 'Undo' : 'Can’t make it'}</button>}
           </div>
           {!me.is_host && <NearbyOptIn e={e} act={act} />}
           <CrownAlert e={e} act={act} />
