@@ -38,7 +38,10 @@ export async function capitalSnapshot(orgId: string) {
   const cs = (comps ?? []) as (Component & Record<string, any>)[];
   if (!settings) return { components: cs, settings: null, rows: [], firstShort: null, deferred: deferredCents(cs, year), ffb: fullyFundedBalance(cs, year), percentFunded: null as number | null, year };
   const s = settings as ReserveSettings;
-  const rows = projectReserves(cs, s, year, 30);
+  // From October on, this year's remaining work can't realistically happen before year end, so the
+  // projection starts with next year: overdue work lands there instead of in a year that's nearly over.
+  const planYear = new Date().getMonth() >= 9 ? year + 1 : year;
+  const rows = projectReserves(cs, s, planYear, 30);
   const ffb = fullyFundedBalance(cs, year);
   return {
     components: cs, settings: s, rows, year,

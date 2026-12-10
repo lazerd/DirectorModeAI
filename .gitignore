@@ -29,3 +29,5 @@ yarn-error.log*
 # editor / tooling
 .claude/
 .vercel
+director-mode-ai/eval-work/
+director-mode-ai/boardroom-eval-report.json

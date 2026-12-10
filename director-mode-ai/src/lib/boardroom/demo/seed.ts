@@ -82,6 +82,14 @@ The meeting adjourned at 8:40 pm.` },
 GM spending authority. Morgan Ellis moved that the General Manager may approve unbudgeted purchases and contracts up to $7,500 each, reported to the board at its next meeting. Pat Rivera seconded. The motion carried, 7 in favor.
 Court 11 pickleball lines. Taylor Kim moved to add pickleball lines to Court 11 for shared use, with tennis priority before noon on weekends. Jordan Lee seconded. The motion carried, 6 in favor, 1 opposed.
 The meeting adjourned at 8:31 pm.` },
+    { date: '2026-05-14', title: 'Regular Board Meeting, May 14, 2026', body: `Present: all nine directors. Also present: Chris Walker (GM). A quorum was present.
+1. Call to order at 7:02 pm.
+2. Minutes. The minutes of April 9, 2026 were approved as distributed.
+3. GM report. Pool opening is set for May 23. Two lifeguards remain to be hired.
+4. Treasurer's report. Morgan Ellis reported first-quarter results close to budget, with repairs running ahead of plan.
+5. Swim team. The board received the swim team schedule for the summer season. No action taken.
+6. Court resurfacing. Taylor Kim reported that Courts 1–8 are past their resurfacing cycle, with cracking on Courts 3 and 6. Taylor Kim moved that the General Manager obtain three bids for acrylic resurfacing of Courts 1–8 and bring a recommendation to the board before the contract is awarded. Jordan Lee seconded. The motion carried, 7 in favor, 2 opposed. No contract was approved; the contract will come back to the board for a separate vote.
+7. Adjournment at 8:47 pm.` },
   ];
   const minId: Record<string, string> = {};
   for (const m of minutes) {
@@ -97,6 +105,7 @@ The meeting adjourned at 8:31 pm.` },
   await db.from('br_decisions').update({ superseded_by: jr25 }).eq('id', jr30);
   await dec({ title: 'Guest fee: $15 per visit, 6 visits per guest per season', resolution: 'Set the guest fee at $15 per visit, with a limit of 6 visits per guest per season.', decided_on: d('2024-10-08'), status: 'adopted', tally: { yes: 9, no: 0 }, tags: ['guests', 'fees', 'policy'] });
   await dec({ title: '2025 dues increase of 4%', resolution: 'Increase annual dues by 4% effective January 1, 2025.', rationale: 'Payroll and insurance increases; within the 5% the board may approve without a member vote.', decided_on: d('2024-11-12'), status: 'adopted', tally: { yes: 7, no: 2 }, tags: ['dues', 'budget'] });
+  await dec({ title: 'Get three bids for resurfacing Courts 1–8', resolution: 'The General Manager obtains three bids for acrylic resurfacing of Courts 1–8 and brings a recommendation to the board before the contract is awarded.', rationale: 'Courts 1–8 are past their resurfacing cycle, with cracking on Courts 3 and 6.', decided_on: d('2026-05-14'), status: 'adopted', minutes_id: minId['2026-05-14'], tally: { yes: 7, no: 2 }, tags: ['courts', 'resurfacing', 'capital', 'facilities', 'bids'], source_excerpt: 'The motion carried, 7 in favor, 2 opposed. No contract was approved; the contract will come back to the board for a separate vote.' });
   const gm = await dec({ title: 'GM spending authority up to $7,500', resolution: 'The General Manager may approve unbudgeted purchases and contracts up to $7,500 each, reported to the board at its next meeting.', decided_on: d('2025-08-12'), status: 'adopted', minutes_id: minId['2025-08-12'], tally: { yes: 7, no: 0 }, amount_cents: $(7500), tags: ['authority', 'gm', 'spending', 'policy'] });
   await dec({ title: 'Pickleball lines on Court 11 (shared use)', resolution: 'Add pickleball lines to Court 11 for shared use, with tennis priority before noon on weekends.', decided_on: d('2025-08-12'), status: 'adopted', minutes_id: minId['2025-08-12'], tally: { yes: 6, no: 1 }, tags: ['pickleball', 'courts', 'facilities'] });
   await dec({ title: '2026 operating budget', resolution: 'Adopt the 2026 operating budget as presented by the treasurer, with operating revenue of $2,180,000 and operating expenses of $1,960,000.', decided_on: d('2025-11-18'), status: 'adopted', tally: { yes: 9, no: 0 }, amount_cents: $(1960000), tags: ['budget', 'finance'] });
@@ -122,7 +131,7 @@ The meeting adjourned at 8:31 pm.` },
     await db.from('br_motion_versions').insert({ motion_id: data!.id, version: 1, title: data!.title, body: data!.body, amount_cents: data!.amount_cents, created_by: pid.sec });
     return data!;
   };
-  const courts = await motion({ meeting_id: mtg!.id, title: 'Resurface Courts 1–8', body: 'Authorize the General Manager to contract for acrylic resurfacing of Courts 1–8 at a cost not to exceed $121,200, funded from the capital reserve, with work scheduled for March 2027.', category: 'spend', amount_cents: $(121200), method: 'roll_call', status: 'open', moved_by: pid.d1, seconded_by: pid.tres, opens_at: new Date().toISOString(), closes_at: '2026-12-17T07:00:00Z', params: { rationale: 'Courts are two years past their resurfacing cycle; cracking on Courts 3 and 6.' } });
+  const courts = await motion({ meeting_id: mtg!.id, title: 'Resurface Courts 1–8', body: 'Authorize the General Manager to contract for acrylic resurfacing of Courts 1–8 at a cost not to exceed $121,200, funded from the capital reserve, with work scheduled for March 2027.', category: 'spend', amount_cents: $(121200), method: 'roll_call', status: 'open', moved_by: pid.d1, seconded_by: pid.tres, opens_at: new Date().toISOString(), closes_at: null, params: { rationale: 'Courts are two years past their resurfacing cycle; cracking on Courts 3 and 6.' } });
   for (const [k, c] of [['pres', 'yes'], ['d1', 'yes'], ['tres', 'yes'], ['d5', 'no']] as const) await db.from('br_votes').insert({ motion_id: courts.id, motion_version: 1, person_id: pid[k], choice: c });
 
   const holiday = await motion({ title: 'Approve 2027 holiday closure schedule', body: 'Approve the 2027 holiday closure schedule as circulated by the General Manager: closed New Year’s Day, Thanksgiving Day and Christmas Day.', category: 'general', method: 'written_consent', status: 'open', opens_at: new Date().toISOString(), closes_at: '2026-12-20T07:00:00Z' });

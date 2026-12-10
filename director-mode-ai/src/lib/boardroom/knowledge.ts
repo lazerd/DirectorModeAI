@@ -96,9 +96,15 @@ export async function searchMinutes(orgId: string, q: string, opts: { from?: str
 
 /** The passage of a long text that best matches the query (for minutes excerpts). */
 export function bestExcerpt(body: string, q: string, max = 800): string {
+  // The opening paragraph (who was present or absent, whether there was a quorum) always comes
+  // along; then the paragraphs that best match the question, kept in their original order.
   const paras = body.split(/\n+/).filter((p) => p.trim());
+  if (!paras.length) return '';
   const ts = terms(q);
-  let best = paras[0] ?? '', bs = -1;
-  for (const p of paras) { const s = score(p, ts); if (s > bs) { bs = s; best = p; } }
-  return best.length > max ? best.slice(0, max - 1) + '…' : best;
+  const ranked = paras.slice(1).map((p, i) => ({ i: i + 1, s: score(p, ts) })).filter((x) => x.s > 0).sort((a, b) => b.s - a.s);
+  const keep = new Set([0]);
+  let len = paras[0].length;
+  for (const r of ranked) { if (len + paras[r.i].length > max) break; keep.add(r.i); len += paras[r.i].length + 1; }
+  const out = [...keep].sort((a, b) => a - b).map((i) => paras[i]).join('\n');
+  return out.length > max ? out.slice(0, max - 1) + '…' : out;
 }

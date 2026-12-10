@@ -8,7 +8,7 @@ export const BR_MODEL = process.env.AI_MODEL_BOARDROOM ?? 'claude-sonnet-5-5';
 const KEY = process.env.ANTHROPIC_API_KEY ?? process.env.AI_API_KEY;
 export const aiReady = () => !!KEY;
 
-export async function claude(opts: { system: string; user: string; maxTokens?: number; model?: string }): Promise<{ text: string; costMicro: number }> {
+export async function claude(opts: { system: string; user: string; cachedPrefix?: string; maxTokens?: number; model?: string }): Promise<{ text: string; costMicro: number; usage?: any }> {
   if (!KEY) throw new Error('AI is not configured (ANTHROPIC_API_KEY).');
   const client = new Anthropic({ apiKey: KEY });
   const model = opts.model ?? BR_MODEL;
@@ -16,12 +16,12 @@ export async function claude(opts: { system: string; user: string; maxTokens?: n
     model,
     max_tokens: opts.maxTokens ?? 1500,
     system: opts.system,
-    messages: [{ role: 'user', content: opts.user }],
+    messages: [{ role: 'user', content: opts.cachedPrefix ? ([{ type: 'text', text: opts.cachedPrefix, cache_control: { type: 'ephemeral' } }, { type: 'text', text: opts.user }] as any) : opts.user }],
   });
   const text = res.content.map((b: any) => (b.type === 'text' ? b.text : '')).join('');
   let cost = 0;
-  try { cost = costMicro(model, { input_tokens: res.usage.input_tokens, output_tokens: res.usage.output_tokens, cache_write_tokens: 0, cache_read_tokens: 0 } as any); } catch { cost = 0; }
-  return { text, costMicro: cost };
+  try { const u: any = res.usage; cost = costMicro(model, { input_tokens: u.input_tokens, output_tokens: u.output_tokens, cache_write_tokens: u.cache_creation_input_tokens ?? 0, cache_read_tokens: u.cache_read_input_tokens ?? 0 } as any); } catch { cost = 0; }
+  return { text, costMicro: cost, usage: res.usage };
 }
 
 /** Pull the first JSON object out of a model reply (tolerates ```json fences). */
