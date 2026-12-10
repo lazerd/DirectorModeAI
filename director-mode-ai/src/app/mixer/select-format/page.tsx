@@ -310,6 +310,24 @@ export default function SelectFormatPage() {
       </header>
 
       <main className="max-w-5xl mx-auto px-4 py-8 space-y-6">
+        {/* The recommended mixer (Darrin 12/10/26) */}
+        <button
+          type="button"
+          onClick={() => router.push('/mixer/events/new?format=maximize-courts&recommended=1')}
+          className="w-full text-left bg-white rounded-2xl border-2 border-orange-400 p-6 shadow-sm hover:shadow-md transition"
+        >
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-bold uppercase tracking-wide bg-orange-500 text-white rounded-full px-3 py-1">Recommended</span>
+            <h2 className="text-xl font-bold text-gray-900">The best social mixer</h2>
+          </div>
+          <ul className="mt-3 space-y-1 text-gray-700 text-sm">
+            <li>• <b>Doubles</b>, with partners changing every round. Extra players fill a singles court, and nobody plays singles twice until everyone has had a turn.</li>
+            <li>• <b>25-minute rounds.</b> Everyone keeps their own games won.</li>
+            <li>• <b>Round 1: Same level</b>, so every match is close. <b>Then: By results</b>, so the top finishers end up playing each other.</li>
+          </ul>
+          <p className="mt-3 text-sm font-semibold text-orange-600">Use this format →</p>
+        </button>
+
         {/* AI helper */}
         <div className="bg-gradient-to-r from-blue-50 to-blue-100 rounded-2xl border-2 border-blue-200 p-6">
           <div className="flex items-center gap-3 mb-2">

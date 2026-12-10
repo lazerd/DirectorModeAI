@@ -80,7 +80,7 @@ export function demoDraft(now = new Date(), sport: DemoSport = 'tennis'): PlayDr
     // Lakeside Park in Oakland is real, so the map and Directions work in the demo.
     ...(k.place === 'Lakeside Park' ? { place_address: 'Oakland, California', place_lat: 37.8045, place_lng: -122.2561 } : {}),
     listed: true,
-    spots: 12, courts: 3, round_minutes: sport === 'pickleball' ? 15 : 20,
+    spots: 12, courts: 3, round_minutes: sport === 'pickleball' ? 15 : 25,
     notes: `Players: ${CREW.map((c) => first(c.name)).join(', ')}`,
   });
 }

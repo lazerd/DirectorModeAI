@@ -13,16 +13,27 @@ export const STYLE_INFO: Record<RoundStyle, { label: string; how: string }> = {
 /** The only three a director sees (Darrin 12/10/26: "simplify the fuck out of this"). The others still run if saved. */
 export const STYLE_ORDER: RoundStyle[] = ["grouped", "even-teams", "random", "results"];
 
+/**
+ * The recommended mixer (Darrin 12/10/26): round 1 Same level so every match is close from the
+ * start, then By results so the top finishers end up playing each other and the last round
+ * decides the winner. Also the default for any event with no saved plan.
+ */
+export const RECOMMENDED_PLAN: RoundStyle[] = ["grouped", "results"];
+export const RECOMMENDED_ROUND_MINUTES = 25;
+
 export const RECIPES: { name: string; styles: RoundStyle[]; blurb: string }[] = [
+  { name: "Recommended", styles: RECOMMENDED_PLAN, blurb: "Same level first, then by results" },
   { name: "Social", styles: ["grouped"], blurb: "Grouped by level every round" },
   { name: "Competitive", styles: ["balanced", "results"], blurb: "Balanced first, then by results" },
   { name: "Party", styles: ["random"], blurb: "Random every round" },
   { name: "Even teams", styles: ["even-teams"], blurb: "Strong + weak every round" },
 ];
 
-/** The style for a round (1-based); the plan's last entry repeats. No plan = Grouped. */
-export const styleFor = (plan: RoundStyle[] | null | undefined, roundNumber: number): RoundStyle =>
-  plan && plan.length ? plan[Math.min(roundNumber - 1, plan.length - 1)] : "grouped";
+/** The style for a round (1-based); the plan's last entry repeats. No plan = the recommended plan. */
+export const styleFor = (plan: RoundStyle[] | null | undefined, roundNumber: number): RoundStyle => {
+  const p = plan && plan.length ? plan : RECOMMENDED_PLAN;
+  return p[Math.min(roundNumber - 1, p.length - 1)];
+};
 
 /** Formats the styles apply to (they need doubles courts). */
 export const STYLED_FORMATS = new Set(["doubles", "maximize-courts"]);
@@ -45,4 +56,4 @@ export function planWithRecipe(plan: RoundStyle[], next: number, styles: RoundSt
 }
 
 /** Racquets IRL games made before round styles: the old "Balance courts by level" switch maps to Grouped, off to Random. */
-export const defaultPlan = (pairing: 'smart' | 'random' | null | undefined): RoundStyle[] => [pairing === 'random' ? 'random' : 'grouped'];
+export const defaultPlan = (pairing: 'smart' | 'random' | null | undefined): RoundStyle[] => (pairing === 'random' ? ['random'] : RECOMMENDED_PLAN);

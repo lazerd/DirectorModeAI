@@ -177,7 +177,7 @@ export function normalizeDraft(d: Partial<PlayDraft>): PlayDraft {
     listed: d.listed !== false && place.place_lat != null,
     repeat_weekly: d.repeat_weekly === true,
     spots, courts,
-    round_minutes: clampInt(d.round_minutes, 5, 120, sport === 'pickleball' ? 15 : 20),
+    round_minutes: clampInt(d.round_minutes, 5, 120, sport === 'pickleball' ? 15 : 25),
     notes: str(d.notes, 300),
   };
 }

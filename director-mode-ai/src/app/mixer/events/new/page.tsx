@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, Suspense } from 'react';
+import { RECOMMENDED_PLAN, RECOMMENDED_ROUND_MINUTES } from '@/lib/mixer/roundStyleInfo';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { ArrowLeft, Calendar, Users, Swords, DollarSign, AlertCircle } from 'lucide-react';
@@ -47,12 +48,14 @@ function CreateEventForm() {
     const dateStr = now.toISOString().split('T')[0];
     const timeStr = now.toTimeString().slice(0, 5);
     const formatFromUrl = searchParams.get('format') || '';
-    
+    const recommended = searchParams.get('recommended') === '1';
+
     setFormData(prev => ({
       ...prev,
       event_date: dateStr,
       start_time: timeStr,
       match_format: formatFromUrl,
+      ...(recommended ? { scoring_format: 'timed', round_length_minutes: RECOMMENDED_ROUND_MINUTES } : {}),
     }));
   }, [searchParams]);
 
@@ -160,6 +163,7 @@ function CreateEventForm() {
         .insert({
           ...formData,
           ...publicFields,
+          ...(searchParams.get('recommended') === '1' ? { round_styles: RECOMMENDED_PLAN } : {}),
           user_id: user.id,
           event_code: eventCode,
         })
