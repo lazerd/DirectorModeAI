@@ -44,7 +44,7 @@ export async function POST(_req: Request, { params }: { params: Promise<{ id: st
   // Confirmed signups that haven't been imported yet
   const { data: signupsRaw } = await admin
     .from('tournament_entries')
-    .select('id, player_name, partner_name, gender')
+    .select('id, player_name, partner_name, gender, player_email, parent_email')
     .eq('event_id', eventId)
     .eq('position', 'in_draw')
     .in('payment_status', ['paid', 'waived'])
@@ -72,6 +72,8 @@ export async function POST(_req: Request, { params }: { params: Promise<{ id: st
         user_id: user.id,
         name: signup.player_name,
         gender: signup.gender,
+        // Kept so "Email players" on the Share tab can reach them (12/10/26).
+        email: ((signup as any).player_email || (signup as any).parent_email || null),
       })
       .select('id')
       .single();

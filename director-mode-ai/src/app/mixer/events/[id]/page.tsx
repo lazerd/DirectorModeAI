@@ -16,6 +16,7 @@ import StandingsTab from "@/components/mixer/event/StandingsTab";
 import EventSummary from "@/components/mixer/event/EventSummary";
 import EditEventFormatDialog from "@/components/mixer/event/EditEventFormatDialog";
 import EventCodeQR from "@/components/mixer/event/EventCodeQR";
+import EmailPlayersCard from "@/components/mixer/event/EmailPlayersCard";
 import ResultsPoster from "@/components/shared/ResultsPoster";
 import TournamentBracket from "@/components/mixer/event/TournamentBracket";
 import TeamBattleTab from "@/components/mixer/event/TeamBattleTab";
@@ -356,6 +357,7 @@ export default function EventDashboard() {
 
           <TabsContent value="share" className="space-y-4">
             <EventCodeQR eventId={event.id} eventCode={event.event_code} eventName={event.name} />
+            <EmailPlayersCard eventId={event.id} />
           </TabsContent>
 
           {isTeamBattle ? (
