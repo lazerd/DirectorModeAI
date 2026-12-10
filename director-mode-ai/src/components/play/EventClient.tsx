@@ -2,14 +2,15 @@
 
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { RoundStyle } from '@/lib/advancedMatchGeneration';
-import { RECIPES, STYLE_INFO, STYLE_ORDER, STYLED_FORMATS, defaultPlan, planWith, planWithRecipe, styleFor } from '@/lib/mixer/roundStyleInfo';
+import { STYLE_INFO, STYLE_ORDER, STYLED_FORMATS, defaultPlan, planWith, styleFor } from '@/lib/mixer/roundStyleInfo';
+import { rankExample, seedFor } from '@/lib/mixer/roundPlan';
 import Link from 'next/link';
 import QRCode from 'qrcode';
 import {
   ArrowLeftRight, Calendar, Check, ChevronDown, Clock, Copy, Loader2, MapPin, MessageCircle, Minus, Pause, Play, Plus, QrCode, RefreshCw,
   Share2, Shuffle, Square, Trophy, Undo2, UserPlus, X,
 } from 'lucide-react';
-import { standings, teamScore, winnerOf, isScored, courtLabel, type GuestMatch, type GuestFormat } from '@/lib/mixer/guestMixer';
+import { standings, teamScore, winnerOf, isScored, courtLabel, generateRound, type GuestMatch, type GuestFormat } from '@/lib/mixer/guestMixer';
 import { Directions, PlaceMap, PlacePicker, type Place } from './PlacePicker';
 import { FORMAT_NAME, directionsUrl, awards, perCourt, spotsLine, whenLine, checkedIn, formatLabel, type PlayEvent } from '@/lib/play/core';
 import { DrawDone, DrawHostControls, DrawLive } from './DrawViews';
@@ -899,6 +900,7 @@ export function HostPanel({ e, busy, act, hostKey, onMove }: { e: PlayEvent; bus
   const isHere = (id: string) => (e.status === 'live' && e.format !== 'tournament' ? inMixer.has(id) : !!e.rsvps.find((r) => r.id === id)?.checked_in_at);
   const pairing = m?.pairing ?? e.state.pairingPref ?? 'smart';
   const social = e.format !== 'tournament';
+  const [styleBump, setStyleBump] = useState(0);
   const Btn = ({ onClick, children, primary, disabled }: { onClick: () => void; children: React.ReactNode; primary?: boolean; disabled?: boolean }) => (
     <button onClick={onClick} disabled={!!busy || disabled} className={`flex items-center justify-center gap-2 rounded-2xl font-semibold disabled:opacity-50 ${primary ? 'h-14 text-[17px]' : 'py-3 text-[14px]'}`}
       style={primary ? { background: C.lime, color: C.ink } : { background: '#eef1e8' }}>{children}</button>
@@ -945,9 +947,12 @@ export function HostPanel({ e, busy, act, hostKey, onMove }: { e: PlayEvent; bus
       <div className="mt-3 grid grid-cols-[minmax(0,1fr)] gap-2">
         {e.format === 'tournament' && <DrawHostControls e={e} busy={busy} act={act} checkIn={e.status === 'open' ? <CheckInList e={e} busy={busy} act={act} /> : null} />}
         {social && e.status === 'open' && <CheckInList e={e} busy={busy} act={act} />}
+        {social && STYLED_FORMATS.has(e.format) && (e.status === 'open' || e.status === 'live') && (
+          <NextRoundPicker e={e} pairing={pairing} busy={busy} act={act} bump={styleBump} onBump={() => setStyleBump((b) => b + 1)} />
+        )}
         {social && e.status === 'open' && (
           <span data-demo="start" className="grid">
-            <Btn primary onClick={() => act({ action: 'start' })} disabled={here.length < need}>
+            <Btn primary onClick={() => act({ action: 'start', seed: seedFor(e.code, 1, styleBump) })} disabled={here.length < need}>
               {busy === 'start' ? <Loader2 className="h-5 w-5 animate-spin" /> : <Play className="h-5 w-5" />}
               {here.length < need ? (here.length ? `${here.length} checked in · need ${need - here.length} more` : 'Check people in to start') : `Start with ${here.length} checked in`}
             </Btn>
@@ -955,7 +960,7 @@ export function HostPanel({ e, busy, act, hostKey, onMove }: { e: PlayEvent; bus
         )}
         {e.status === 'live' && social && (
           <>
-            <Btn primary onClick={() => { if (unscored && !confirm(`${unscored} court${unscored > 1 ? 's have' : ' has'} no score yet. Start the next round anyway?`)) return; act({ action: 'next' }); }}>
+            <Btn primary onClick={() => { if (unscored && !confirm(`${unscored} court${unscored > 1 ? 's have' : ' has'} no score yet. Start the next round anyway?`)) return; act({ action: 'next', seed: seedFor(e.code, (m?.rounds.length ?? 0) + 1, styleBump) }); setStyleBump(0); }}>
               {busy === 'next' ? <Loader2 className="h-5 w-5 animate-spin" /> : <Play className="h-5 w-5" />}Next round
             </Btn>
             <div className="grid grid-cols-2 gap-2">
@@ -1016,7 +1021,6 @@ export function HostPanel({ e, busy, act, hostKey, onMove }: { e: PlayEvent; bus
             </div>
           )}
           {e.status === 'live' && social && <FormatSwitch e={e} busy={busy} act={act} />}
-          {social && STYLED_FORMATS.has(e.format) && <RoundStylePicker e={e} next={(m?.rounds.length ?? 0) + 1} pairing={pairing} busy={busy} act={act} />}
           {social && !STYLED_FORMATS.has(e.format) && <Toggle on={pairing === 'smart'} disabled={!!busy} onChange={(v) => act({ action: 'pairing', mode: v ? 'smart' : 'random' }, 'pairing')}
             title="Balance courts by level"
             sub={pairing === 'smart' ? 'Round 1 puts strong and newer players on every court (by the levels people picked). Then courts are grouped by how people are doing. Partners still rotate.' : 'Random shuffle each round (still no repeat partners and fair sit-outs).'} />}
@@ -1101,30 +1105,55 @@ function ClockControls({ e, busy, act }: { e: PlayEvent; busy: string; act: (b: 
 }
 
 /* People didn't show (or more did): switch the format mid-night; it applies from the next round. */
-/** Round styles (12/10/26): how the next rounds are made. Same engine and names as MixerMode. */
-function RoundStylePicker({ e, next, pairing, busy, act }: { e: PlayEvent; next: number; pairing: 'smart' | 'random'; busy: string; act: (b: Record<string, unknown>, l?: string) => Promise<Res | undefined> }) {
+/**
+ * Round styles (12/10/26, v2): how the NEXT round is made, with what each choice means, a rank
+ * example, and (once the game is live) the next round with real names. "Next round" sends the
+ * preview's seed, so the round made is exactly the one shown.
+ */
+function NextRoundPicker({ e, pairing, busy, act, bump, onBump }: { e: PlayEvent; pairing: 'smart' | 'random'; busy: string; act: (b: Record<string, unknown>, l?: string) => Promise<Res | undefined>; bump: number; onBump: () => void }) {
+  const [open, setOpen] = useState(false);
   const plan = (e.state.roundStyles?.length ? e.state.roundStyles : defaultPlan(pairing)) as RoundStyle[];
-  const save = (styles: RoundStyle[]) => act({ action: 'round-styles', styles }, 'round-styles');
-  const rows = [next, next + 1, next + 2];
+  const m = e.state.mixer;
+  const n = (m?.rounds.length ?? 0) + 1;
+  const style = styleFor(plan, n);
+  const count = m ? m.players.filter((p) => !p.out).length : checkedIn(e).length;
+  const preview = useMemo(() => {
+    if (!m) return null;
+    try { return generateRound({ ...m, roundStyles: plan }, { seed: seedFor(e.code, n, bump) }); } catch { return null; }
+  }, [m, plan, n, bump, e.code]);
+  const name = (id: string) => m?.players.find((p) => p.id === id)?.name ?? '?';
+  const pick = (st: RoundStyle) => { act({ action: 'round-styles', styles: planWith(plan, n, st) }, 'round-styles'); setOpen(false); };
   return (
-    <div className="rounded-2xl px-3 py-3 text-[14px]" style={{ background: '#eef1e8' }}>
-      <div className="font-semibold">How rounds are made</div>
-      <div className="mt-2 flex flex-wrap gap-1.5">
-        {RECIPES.map((r) => (
-          <button key={r.name} disabled={!!busy} onClick={() => save(planWithRecipe(plan, next, r.styles))} className="rounded-full bg-white px-3 py-1 text-[12px] font-semibold">{r.name}</button>
-        ))}
-      </div>
-      <div className="mt-2 grid gap-1.5">
-        {rows.map((n) => (
-          <label key={n} className="flex items-center justify-between gap-2">
-            <span className="text-[13px]">Round {n}{n === next ? ' (next)' : ''}</span>
-            <select aria-label={`Round ${n} style`} disabled={!!busy} value={styleFor(plan, n)} onChange={(ev) => save(planWith(plan, n, ev.target.value as RoundStyle))} className="rounded-lg bg-white px-2 py-1 text-[13px]">
-              {STYLE_ORDER.map((st) => <option key={st} value={st}>{STYLE_INFO[st].label}</option>)}
-            </select>
-          </label>
-        ))}
-      </div>
-      <p className="mt-2 text-[12px] opacity-75">{STYLE_INFO[styleFor(plan, next)].how} Ranking = the levels people picked (strongest first), then sign-up order. Partners don’t repeat when avoidable, sit-outs take turns{e.format === 'maximize-courts' ? ', and nobody plays singles twice before everyone has had a turn' : ''}.</p>
+    <div className="rounded-2xl p-3 text-[14px]" style={{ background: '#eef1e8' }}>
+      <button onClick={() => setOpen((v) => !v)} className="flex w-full items-center justify-between gap-2 text-left">
+        <span><span className="opacity-70">Round {n}:</span> <b>{STYLE_INFO[style].label}</b></span>
+        <span className="flex items-center gap-1 text-[13px] font-semibold">{open ? 'Done' : 'Change'}<ChevronDown className={`h-3.5 w-3.5 transition-transform ${open ? 'rotate-180' : ''}`} /></span>
+      </button>
+      {open ? (
+        <div className="mt-2 grid gap-1.5">
+          {STYLE_ORDER.map((st) => (
+            <button key={st} disabled={!!busy} onClick={() => pick(st)} className="rounded-xl bg-white p-2.5 text-left" style={st === style ? { outline: `2px solid ${C.ink}` } : undefined}>
+              <div className="flex items-center justify-between font-semibold">{STYLE_INFO[st].label}{st === style && <Check className="h-4 w-4" />}</div>
+              <div className="mt-0.5 text-[12px] leading-snug opacity-75">{STYLE_INFO[st].how}</div>
+              <div className="mt-1 rounded-md px-1.5 py-0.5 font-mono text-[11px]" style={{ background: '#eef1e8' }}>{rankExample(st, count)}</div>
+            </button>
+          ))}
+          <p className="text-[11px] opacity-70">#1 = the highest level people picked, then sign-up order.</p>
+        </div>
+      ) : preview ? (
+        <div className="mt-2 grid gap-1 rounded-xl bg-white p-2.5 text-[13px]">
+          {preview.matches.map((x) => (
+            <div key={x.court} className="flex gap-2">
+              <span className="w-14 shrink-0 font-semibold opacity-60">{x.teamA.length === 1 ? 'Singles' : `Court ${courtLabel(m!, x.court)}`}</span>
+              <span>{x.teamA.map(name).join(' & ')} <span className="opacity-50">vs</span> {x.teamB.map(name).join(' & ')}</span>
+            </div>
+          ))}
+          {preview.sittingOut.length > 0 && <div className="opacity-70">Sitting out: {preview.sittingOut.map(name).join(', ')}</div>}
+          <button onClick={onBump} className="mt-1 flex items-center gap-1 self-start text-[12px] font-semibold"><Shuffle className="h-3.5 w-3.5" />Try another</button>
+        </div>
+      ) : (
+        <p className="mt-1 text-[12px] opacity-75">{STYLE_INFO[style].how} {e.status === 'open' ? 'You’ll see the courts after Start (Reshuffle tries another).' : ''}</p>
+      )}
     </div>
   );
 }

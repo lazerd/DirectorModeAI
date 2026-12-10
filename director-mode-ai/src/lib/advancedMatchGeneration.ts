@@ -326,7 +326,7 @@ export class RoundGenerator {
       const s = this.scoreCourtConfig(cfg.p1.player_id, cfg.p2.player_id, cfg.p3.player_id, cfg.p4.player_id)
         + cfg.bonus
         - LEVEL_GAP_WEIGHT * levelGap(cfg)
-        + (Math.random() * 10 - 5);
+        + (this.rng() * 10 - 5);
       if (s > bestScore) {
         bestScore = s;
         best = cfg;
@@ -346,7 +346,7 @@ export class RoundGenerator {
   private selectByes(active: Player[], byesNeeded: number): { byes: Player[]; playable: Player[] } {
     if (byesNeeded <= 0) return { byes: [], playable: [...active] };
     const sorted = active
-      .map(p => ({ p, byes: this.getHistory(p.player_id)?.byeCount ?? 0, last: Number(this.lastByes.has(p.player_id)), r: Math.random() }))
+      .map(p => ({ p, byes: this.getHistory(p.player_id)?.byeCount ?? 0, last: Number(this.lastByes.has(p.player_id)), r: this.rng() }))
       .sort((a, b) => a.byes - b.byes || a.last - b.last || a.r - b.r)
       .map(x => x.p);
     return { byes: sorted.slice(0, byesNeeded), playable: sorted.slice(byesNeeded) };
@@ -686,7 +686,9 @@ export class RoundGenerator {
     const rankOf = new Map([...pool].sort(this.rankCompare(style)).map((p, i) => [p.player_id, i] as const));
     const gap = (a: Player, b: Player) => Math.abs(rankOf.get(a.player_id)! - rankOf.get(b.player_id)!)
       + (this.hasPlayedAgainst(a.player_id, b.player_id) ? 3 : 0);
-    const left = [...tied];
+    // Bottom of the order first: on a tie the singles pair comes from the bottom, so the
+    // groups above it stay #1-4, #5-8… as the style says (everyone still gets one singles turn).
+    const left = [...tied].sort((a, b) => rankOf.get(b.player_id)! - rankOf.get(a.player_id)!);
     // Forced players pair with each other in rank order; an odd one out gets the closest tied player.
     const unpaired = [...forced].sort((a, b) => rankOf.get(a.player_id)! - rankOf.get(b.player_id)!);
     if (unpaired.length % 2 === 1 && chosen.length < k && left.length) {

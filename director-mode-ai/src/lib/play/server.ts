@@ -177,6 +177,8 @@ async function addToMixer(row: Row, p: { id: string; name: string; gender: 'male
 type Body = Record<string, unknown>;
 const s = (v: unknown, n = 40) => (typeof v === 'string' ? v.trim().slice(0, n) : '');
 const gender = (v: unknown) => (v === 'male' || v === 'female' ? v : null);
+/** The host's preview seed (round styles, 12/10/26): makes exactly the round the host was shown. */
+const seedOf = (v: unknown): { seed?: number } => (Number.isSafeInteger(Number(v)) && v != null && v !== '' ? { seed: Number(v) } : {});
 const lvl = (v: unknown) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
 const nowIso = () => new Date().toISOString();
 /** Mark one player out of the live rotation (left, removed or checked out). */
@@ -456,7 +458,7 @@ async function actInner(c: string, key: string | null, body: Body): Promise<{ pl
           roundStyles: r.state?.roundStyles ?? defaultPlan(body.pairing === 'random' || r.state?.pairingPref === 'random' ? 'random' : 'smart') };
         const why = cannotGenerate(m);
         if (why) throw new PlayError(why);
-        m.rounds = [generateRound(m)];
+        m.rounds = [generateRound(m, seedOf(body.seed))];
         return { status: 'live', state: { ...r.state, mixer: m, roundStartedAt: nowIso(), pausedAt: null } };
       });
       return {};
@@ -470,7 +472,7 @@ async function actInner(c: string, key: string | null, body: Body): Promise<{ pl
         const replace = action === 'reshuffle' && m.rounds.length > 0;
         const why = cannotGenerate(replace ? { ...m, rounds: m.rounds.slice(0, -1) } : m);
         if (why) throw new PlayError(why);
-        const round = generateRound(m, { replaceLast: replace });
+        const round = generateRound(m, { replaceLast: replace, ...seedOf(action === 'next' ? body.seed : null) });
         const rounds = replace ? [...m.rounds.slice(0, -1), round] : [...m.rounds, round];
         return { state: { ...r.state, mixer: { ...m, rounds }, roundStartedAt: nowIso(), pausedAt: null } };
       });

@@ -15,6 +15,7 @@ import ManualMatchEditor from "@/components/mixer/event/ManualMatchEditor";
 import ManagePlayersDialog from "@/components/mixer/event/ManagePlayersDialog";
 import { RoundGenerator, type GenerationMode, type RoundStyle, isRoundStyle } from "@/lib/advancedMatchGeneration";
 import RoundStylePlanner, { STYLE_INFO, styleFor } from "@/components/mixer/event/RoundStylePlanner";
+import type { PlanPlayer, PlannedRound } from "@/lib/mixer/roundPlan";
 import { resolveCourtList } from "@/lib/quads";
 
 interface Event {
@@ -79,7 +80,12 @@ const RoundsTab = ({ event }: RoundsTabProps) => {
   const isTeamBattle = event.match_format === 'team-battle';
   // Round styles (12/10/26): doubles and Optimize Courts pick how each round is made.
   const usesStyles = event.match_format === 'maximize-courts' || event.match_format === 'doubles';
-  const [stylePlan, setStylePlanState] = useState<RoundStyle[]>(['grouped']);
+  const [stylePlan, setStylePlanState] = useState<RoundStyle[]>(['grouped', 'grouped', 'grouped']);
+  // What the planner needs to lay rounds out in the browser: who's playing (in order, with
+  // standings) and every match already made. Reloaded when rounds or scores change.
+  const [genData, setGenData] = useState<{ players: PlanPlayer[]; history: any[] }>({ players: [], history: [] });
+  const [genTick, setGenTick] = useState(0);
+  const [making, setMaking] = useState(false);
   useEffect(() => {
     if (!usesStyles) return;
     supabase.from("events").select("round_styles").eq("id", event.id).maybeSingle().then(({ data }) => {
@@ -87,6 +93,32 @@ const RoundsTab = ({ event }: RoundsTabProps) => {
       if (saved.length) setStylePlanState(saved);
     });
   }, [event.id, usesStyles]);
+  useEffect(() => {
+    if (!usesStyles) return;
+    (async () => {
+      const { data: eps } = await supabase
+        .from("event_players")
+        .select("player_id, wins, losses, games_won, games_lost, strength_order, players(name, gender)")
+        .eq("event_id", event.id)
+        .eq("active", true)
+        .order("strength_order");
+      const players: PlanPlayer[] = (eps || []).map((ep: any) => ({
+        player_id: ep.player_id, name: ep.players?.name ?? "?", gender: ep.players?.gender,
+        wins: ep.wins, losses: ep.losses, games_won: ep.games_won, games_lost: ep.games_lost, strength_order: ep.strength_order,
+      }));
+      const { data: rs } = await supabase.from("rounds").select("id, round_number").eq("event_id", event.id);
+      let history: any[] = [];
+      if (rs?.length) {
+        const { data: ms } = await supabase.from("matches").select("round_id, player1_id, player2_id, player3_id, player4_id").in("round_id", rs.map((r) => r.id));
+        const numberOf = new Map(rs.map((r) => [r.id, r.round_number] as const));
+        const ids = new Set(players.map((p) => p.player_id));
+        history = (ms || [])
+          .filter((m: any) => [m.player1_id, m.player2_id, m.player3_id, m.player4_id].filter(Boolean).every((id: string) => ids.has(id)))
+          .map((m: any) => ({ ...m, round_number: numberOf.get(m.round_id) }));
+      }
+      setGenData({ players, history });
+    })();
+  }, [event.id, usesStyles, rounds.length, genTick]);
   const saveStylePlan = async (plan: RoundStyle[]) => {
     setStylePlanState(plan);
     const { error } = await supabase.from("events").update({ round_styles: plan }).eq("id", event.id);
@@ -444,6 +476,39 @@ const RoundsTab = ({ event }: RoundsTabProps) => {
     await fetchRounds(newRoundId || undefined);
   };
 
+  /** Planner "Make": insert exactly the rounds it showed. */
+  const makePlannedRounds = async (planned: PlannedRound[]) => {
+    if (!planned.length || making) return;
+    setMaking(true);
+    try {
+      const { count } = await supabase.from("rounds").select("id", { count: "exact", head: true }).eq("event_id", event.id);
+      if ((count ?? 0) + 1 !== planned[0].round) {
+        toast({ variant: "destructive", title: "Rounds changed", description: "Someone else just made a round. Refreshing, then try again." });
+        await fetchRounds();
+        return;
+      }
+      let firstId: string | null = null;
+      for (const pr of planned) {
+        if (!pr.pairings) break;
+        const { data: round, error } = await supabase
+          .from("rounds")
+          .insert([{ event_id: event.id, round_number: pr.round, status: "upcoming", style: pr.style }])
+          .select()
+          .single();
+        if (error || !round) {
+          toast({ variant: "destructive", title: `Error creating round ${pr.round}`, description: error?.message });
+          break;
+        }
+        firstId = firstId ?? round.id;
+        await supabase.from("matches").insert(pr.pairings.map((pairing, idx) => ({ round_id: round.id, court_number: courtFor(idx), ...pairing })));
+      }
+      toast({ title: planned.length > 1 ? `Rounds ${planned[0].round}–${planned[planned.length - 1].round} made` : `Round ${planned[0].round} made` });
+      await fetchRounds(firstId || undefined);
+    } finally {
+      setMaking(false);
+    }
+  };
+
   const generateRound = async () => {
     await generateMultipleRoundsHandler(1, true);
   };
@@ -696,6 +761,7 @@ const RoundsTab = ({ event }: RoundsTabProps) => {
   };
 
   const handleScoreSaved = () => {
+    setGenTick((t) => t + 1);
     if (currentRound) {
       fetchMatches(currentRound.id);
     }
@@ -938,13 +1004,20 @@ const RoundsTab = ({ event }: RoundsTabProps) => {
         <CardContent className="space-y-4">
           {usesStyles && (
             <RoundStylePlanner
-              plan={stylePlan}
+              eventId={event.id}
+              players={genData.players}
+              history={genData.history}
+              numCourts={event.num_courts}
+              format={event.match_format as string}
+              courtLabel={(idx) => String(courtList[idx] ?? idx + 1)}
               made={rounds.map((r: any) => ({ round_number: r.round_number, style: r.style ?? null }))}
-              onChange={saveStylePlan}
-              hasSingles={event.match_format === 'maximize-courts'}
+              plan={stylePlan.length >= rounds.length ? stylePlan : [...stylePlan, ...Array(rounds.length - stylePlan.length).fill(styleFor(stylePlan, stylePlan.length))]}
+              onChangePlan={saveStylePlan}
+              onMake={makePlannedRounds}
+              busy={making || generating}
             />
           )}
-          {rounds.length === 0 ? (
+          {rounds.length === 0 ? (usesStyles ? null :
             <div className="text-center py-8 space-y-4">
               <p className="text-gray-500 mb-4">No rounds created yet</p>
               <div className="flex gap-3 justify-center">
@@ -1092,7 +1165,7 @@ const RoundsTab = ({ event }: RoundsTabProps) => {
                         </Button>
                       </>
                     )}
-                    {(currentRound?.status === "completed" || currentRound?.status === "in_progress") && currentRound.round_number === rounds.length && (
+                    {!usesStyles && (currentRound?.status === "completed" || currentRound?.status === "in_progress") && currentRound.round_number === rounds.length && (
                       <>
                         <Button onClick={generateRound} disabled={generating} size="lg">
                           <Plus className="h-5 w-5 mr-2" />
