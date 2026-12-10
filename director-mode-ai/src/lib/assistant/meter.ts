@@ -23,10 +23,16 @@ const MICRO = 1_000_000;
 
 /** USD per million tokens. Cache writes cost 1.25x input, cache reads 0.1x. */
 type Rates = { input: number; output: number };
+// Most specific first: current generations are priced differently from the families' older models.
 const RATES: { match: RegExp; rates: Rates }[] = [
+  { match: /haiku-5/i, rates: { input: 0.1, output: 0.5 } },
+  { match: /sonnet-5/i, rates: { input: 2, output: 10 } },
+  { match: /opus-5-5/i, rates: { input: 4, output: 20 } },
+  { match: /fable-5-2|mythos-5-2/i, rates: { input: 8, output: 40 } },
+  { match: /fable|mythos/i, rates: { input: 10, output: 50 } },
   { match: /haiku/i, rates: { input: 1, output: 5 } },
   { match: /opus/i, rates: { input: 5, output: 25 } },
-  { match: /sonnet|fable/i, rates: { input: 3, output: 15 } },
+  { match: /sonnet/i, rates: { input: 3, output: 15 } },
 ];
 /** An unknown model is priced as the most expensive family we use, never as free. */
 const FALLBACK: Rates = { input: 5, output: 25 };

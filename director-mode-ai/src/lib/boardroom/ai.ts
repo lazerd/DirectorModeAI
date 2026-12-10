@@ -14,10 +14,13 @@ export async function claude(opts: { system: string; user: string; cachedPrefix?
   const model = opts.model ?? BR_MODEL;
   const res = await client.messages.create({
     model,
-    max_tokens: opts.maxTokens ?? 1500,
+    // Current models think before answering, and thinking counts toward max_tokens: leave room.
+    max_tokens: Math.max(opts.maxTokens ?? 1500, 8000),
     system: opts.system,
     messages: [{ role: 'user', content: opts.cachedPrefix ? ([{ type: 'text', text: opts.cachedPrefix, cache_control: { type: 'ephemeral' } }, { type: 'text', text: opts.user }] as any) : opts.user }],
   });
+  if (res.stop_reason === 'max_tokens') throw new Error('The AI ran out of room before finishing its answer. Try a narrower question.');
+  if ((res.stop_reason as string) === 'refusal') throw new Error('The AI declined to answer that question.');
   const text = res.content.map((b: any) => (b.type === 'text' ? b.text : '')).join('');
   let cost = 0;
   try { const u: any = res.usage; cost = costMicro(model, { input_tokens: u.input_tokens, output_tokens: u.output_tokens, cache_write_tokens: u.cache_creation_input_tokens ?? 0, cache_read_tokens: u.cache_read_input_tokens ?? 0 } as any); } catch { cost = 0; }

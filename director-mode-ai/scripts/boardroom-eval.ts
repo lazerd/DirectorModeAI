@@ -72,6 +72,8 @@ const PERSONA: Record<string, string> = { treasurer: 'morgan.ellis@example.com',
       a = { answer: String(raw.answer ?? '').replace(/\[S\d+\]/g, ''), status, warnings, costMicro: 0, citations: ok.map((x: any) => ({ ...x, label: (byId.get(x.source_id) as any)?.label })) };
     } else {
       sessions[who] ??= await sessionForEmail(PERSONA[who], 'sleepy-hollow-demo');
+      // Hard spending stop for live runs (EVAL_MAX_USD, default $1).
+      if (cost / 1e6 > Number(process.env.EVAL_MAX_USD ?? 1)) { results.push({ id: c.id, cat: c.cat, as: who, q: c.q, pass: false, fails: ['skipped: spending cap reached'], status: 'skipped', answer: '', citations: [] }); return; }
       try { a = await askTheClub(sessions[who], c.q, 'portal'); } catch (e: any) { a = { answer: `ERROR ${e.message}`, status: 'error', citations: [], warnings: [], costMicro: 0 }; }
     }
     cost += a.costMicro ?? 0;
