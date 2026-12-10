@@ -2,15 +2,16 @@
 import { isRoundStyle, type RoundStyle } from '@/lib/advancedMatchGeneration';
 
 export const STYLE_INFO: Record<RoundStyle, { label: string; how: string }> = {
-  grouped: { label: "Grouped by level", how: "#1–4 share a court, #5–8 the next, and so on. Partners are shuffled inside each group." },
+  grouped: { label: "Same level", how: "You play with people near your level." },
   balanced: { label: "Balanced courts", how: "Each court gets two from the top and two from the bottom, so every court is about even." },
-  "even-teams": { label: "Strong + weak teams", how: "#1 partners the last player against #2 and the second-to-last. Even teams on every court." },
+  "even-teams": { label: "Mixed levels", how: "A stronger player teams up with a weaker one." },
   near: { label: "Near your level", how: "Everyone plays with people within about 3 spots of them, with no fixed groups, so you meet more people." },
-  random: { label: "Random", how: "Ignores the ranking. New partners every round." },
-  results: { label: "By results", how: "The top four in points share court 1, the next four court 2… Made once the last round's scores are in." },
+  random: { label: "Random", how: "Anyone can play with anyone." },
+  results: { label: "By results", how: "The players doing best so far play each other. Made once the last round's scores are in." },
 };
 
-export const STYLE_ORDER: RoundStyle[] = ["grouped", "balanced", "even-teams", "near", "random", "results"];
+/** The only three a director sees (Darrin 12/10/26: "simplify the fuck out of this"). The others still run if saved. */
+export const STYLE_ORDER: RoundStyle[] = ["grouped", "even-teams", "random", "results"];
 
 export const RECIPES: { name: string; styles: RoundStyle[]; blurb: string }[] = [
   { name: "Social", styles: ["grouped"], blurb: "Grouped by level every round" },

@@ -3,7 +3,7 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { RoundStyle } from '@/lib/advancedMatchGeneration';
 import { STYLE_INFO, STYLE_ORDER, STYLED_FORMATS, defaultPlan, planWith, styleFor } from '@/lib/mixer/roundStyleInfo';
-import { rankExample, seedFor } from '@/lib/mixer/roundPlan';
+import { seedFor } from '@/lib/mixer/roundPlan';
 import Link from 'next/link';
 import QRCode from 'qrcode';
 import {
@@ -1111,48 +1111,38 @@ function ClockControls({ e, busy, act }: { e: PlayEvent; busy: string; act: (b: 
  * preview's seed, so the round made is exactly the one shown.
  */
 function NextRoundPicker({ e, pairing, busy, act, bump, onBump }: { e: PlayEvent; pairing: 'smart' | 'random'; busy: string; act: (b: Record<string, unknown>, l?: string) => Promise<Res | undefined>; bump: number; onBump: () => void }) {
-  const [open, setOpen] = useState(false);
   const plan = (e.state.roundStyles?.length ? e.state.roundStyles : defaultPlan(pairing)) as RoundStyle[];
   const m = e.state.mixer;
   const n = (m?.rounds.length ?? 0) + 1;
   const style = styleFor(plan, n);
-  const count = m ? m.players.filter((p) => !p.out).length : checkedIn(e).length;
   const preview = useMemo(() => {
     if (!m) return null;
     try { return generateRound({ ...m, roundStyles: plan }, { seed: seedFor(e.code, n, bump) }); } catch { return null; }
   }, [m, plan, n, bump, e.code]);
   const name = (id: string) => m?.players.find((p) => p.id === id)?.name ?? '?';
-  const pick = (st: RoundStyle) => { act({ action: 'round-styles', styles: planWith(plan, n, st) }, 'round-styles'); setOpen(false); };
   return (
     <div className="rounded-2xl p-3 text-[14px]" style={{ background: '#eef1e8' }}>
-      <button onClick={() => setOpen((v) => !v)} className="flex w-full items-center justify-between gap-2 text-left">
-        <span><span className="opacity-70">Round {n}:</span> <b>{STYLE_INFO[style].label}</b></span>
-        <span className="flex items-center gap-1 text-[13px] font-semibold">{open ? 'Done' : 'Change'}<ChevronDown className={`h-3.5 w-3.5 transition-transform ${open ? 'rotate-180' : ''}`} /></span>
-      </button>
-      {open ? (
-        <div className="mt-2 grid gap-1.5">
-          {STYLE_ORDER.map((st) => (
-            <button key={st} disabled={!!busy} onClick={() => pick(st)} className="rounded-xl bg-white p-2.5 text-left" style={st === style ? { outline: `2px solid ${C.ink}` } : undefined}>
-              <div className="flex items-center justify-between font-semibold">{STYLE_INFO[st].label}{st === style && <Check className="h-4 w-4" />}</div>
-              <div className="mt-0.5 text-[12px] leading-snug opacity-75">{STYLE_INFO[st].how}</div>
-              <div className="mt-1 rounded-md px-1.5 py-0.5 font-mono text-[11px]" style={{ background: '#eef1e8' }}>{rankExample(st, count)}</div>
-            </button>
-          ))}
-          <p className="text-[11px] opacity-70">#1 = the highest level people picked, then sign-up order.</p>
-        </div>
-      ) : preview ? (
+      <div className="font-semibold">Round {n}</div>
+      <div className="mt-2 grid grid-cols-2 gap-1.5">
+        {STYLE_ORDER.map((st) => (
+          <button key={st} disabled={!!busy} onClick={() => act({ action: 'round-styles', styles: planWith(plan, n, st) }, 'round-styles')}
+            className="rounded-xl px-2 py-2 text-[13px] font-semibold" style={st === style ? { background: C.ink, color: '#fff' } : { background: '#fff' }}>
+            {STYLE_INFO[st].label}
+          </button>
+        ))}
+      </div>
+      <p className="mt-1.5 text-[12px] opacity-75">{STYLE_INFO[style].how}</p>
+      {preview && (
         <div className="mt-2 grid gap-1 rounded-xl bg-white p-2.5 text-[13px]">
           {preview.matches.map((x) => (
             <div key={x.court} className="flex gap-2">
-              <span className="w-14 shrink-0 font-semibold opacity-60">{x.teamA.length === 1 ? 'Singles' : `Court ${courtLabel(m!, x.court)}`}</span>
-              <span>{x.teamA.map(name).join(' & ')} <span className="opacity-50">vs</span> {x.teamB.map(name).join(' & ')}</span>
+              <span className="w-14 shrink-0 opacity-60">{`Court ${courtLabel(m!, x.court)}`}</span>
+              <span>{x.teamA.map(name).join(' & ')} <span className="opacity-50">vs</span> {x.teamB.map(name).join(' & ')}{x.teamA.length === 1 ? <span className="opacity-60"> (singles)</span> : null}</span>
             </div>
           ))}
           {preview.sittingOut.length > 0 && <div className="opacity-70">Sitting out: {preview.sittingOut.map(name).join(', ')}</div>}
-          <button onClick={onBump} className="mt-1 flex items-center gap-1 self-start text-[12px] font-semibold"><Shuffle className="h-3.5 w-3.5" />Try another</button>
+          <button onClick={onBump} className="mt-1 flex items-center gap-1 self-start text-[12px] font-semibold"><Shuffle className="h-3.5 w-3.5" />Shuffle</button>
         </div>
-      ) : (
-        <p className="mt-1 text-[12px] opacity-75">{STYLE_INFO[style].how} {e.status === 'open' ? 'You’ll see the courts after Start (Reshuffle tries another).' : ''}</p>
       )}
     </div>
   );
