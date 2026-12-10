@@ -11,7 +11,7 @@ import {
  *
  * The huddle is a short numbered list of what needs the director. They reply with a
  * number to see one item, then YES or SKIP. Only things that are really waiting on
- * them get a number; everything else is one line of "what the staff is on".
+ * them get a number; everything else is one line of "what the agents are on".
  */
 
 export type MenuItem =
@@ -22,7 +22,7 @@ export type MenuItem =
 export const MENU_MAX = 5;
 const LABEL_MAX = 90;
 
-const staffName = (id: string) => staffById(id)?.name ?? 'Your staff';
+const staffName = (id: string) => staffById(id)?.name ?? 'Your agents';
 
 /** YYYY-MM-DD in a zone, plus `days`. */
 export function dayIn(tz: string, days = 0): string {
@@ -44,7 +44,7 @@ export async function buildHuddle(ctx: ClubCtx, opts: { greeting?: boolean } = {
   const found: Found[] = [];
   const add = (item: Found) => { found.push(item); };
 
-  // 1. Proposals the staff prepped, waiting for a Yes.
+  // 1. Proposals the agents prepped, waiting for a Yes.
   const { data: tasks } = await ctx.db
     .from('proshop_tasks')
     .select('id, agent, text, status, money')
@@ -97,7 +97,7 @@ export async function buildHuddle(ctx: ClubCtx, opts: { greeting?: boolean } = {
   const more = ordered.length - menu.length;
 
   const morning = opts.greeting !== false;
-  const hello = morning ? `Morning from your ${ctx.clubName} staff.` : `${ctx.clubName} staff:`;
+  const hello = morning ? `Morning from your ${ctx.clubName} agents.` : `${ctx.clubName} agents:`;
   const body: string[] = [];
   const filler: string[] = [];
   if (menu.length) {
@@ -110,7 +110,7 @@ export async function buildHuddle(ctx: ClubCtx, opts: { greeting?: boolean } = {
   }
   // A full list leaves room for one note, so the whole text stays a glance long.
   for (const n of notes.slice(0, menu.length >= 4 ? 1 : 2)) body.push(clip(n, 120));
-  if (onIt) body.push(`Your staff is working on ${onIt} order${onIt === 1 ? '' : 's'}.`);
+  if (onIt) body.push(`Your agents are working on ${onIt} order${onIt === 1 ? '' : 's'}.`);
   if (menu.length) body.push(menu.length === 1 ? 'Reply 1 to see it, or text me anything.' : 'Reply a number to see it, or text me anything.');
   else filler.push('Text me anything you need.');
   // Same order as before: the "nothing needs you" line sits right under the greeting.
@@ -118,7 +118,7 @@ export async function buildHuddle(ctx: ClubCtx, opts: { greeting?: boolean } = {
   return { text: lines.join('\n'), menu, rest: body };
 }
 
-/** What the staff did since `sinceIso`. Null when nothing happened (no text is better than an empty one). */
+/** What the agents did since `sinceIso`. Null when nothing happened (no text is better than an empty one). */
 export async function buildRecap(ctx: ClubCtx, sinceIso: string): Promise<string | null> {
   const parts: string[] = [];
   const { data: done } = await ctx.db

@@ -16,7 +16,7 @@ import { STAFF_TEXT_CONSENT } from '@/lib/smsConsent';
 export const metadata: Metadata = {
   title: 'Text messages from ClubMode — sign up',
   description:
-    'Get match lineups, confirmations and match-day messages from your club or team by text, and club directors get their staff by text. How to opt in, what we send, and how to stop.',
+    'Get match lineups, confirmations and match-day messages from your club or team by text, and club directors get their agents by text. How to opt in, what we send, and how to stop.',
   alternates: { canonical: '/sms' },
 };
 
@@ -25,7 +25,7 @@ const CONTACT = 'hello@clubmode.ai';
 const NUMBER = '(816) 684-6936';
 
 const STAFF_SAMPLES = [
-  `ClubMode: Morning from your Sleepy Hollow staff.
+  `ClubMode: Morning from your Sleepy Hollow agents.
 2 things need you:
 1) Clinic Desk: Tue Ladies 9am has 2 open. Tell 11 regulars
 2) Front Desk: reply to the newest parent email
@@ -108,9 +108,9 @@ export default function SmsPage() {
           </div>
         </Section>
 
-        <Section title="For club directors: your staff by text">
+        <Section title="For club directors: your agents by text">
           <p>
-            A club director can connect their own phone to their ClubMode staff. Each morning
+            A club director can connect their own phone to their ClubMode agents. Each morning
             they get a short summary of what needs them, each evening a recap, and replies to
             anything they text in (&ldquo;remind everyone for Friday&rsquo;s clinic&rdquo;). These
             texts go only to the director who turned them on, never to members.

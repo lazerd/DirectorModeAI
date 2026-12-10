@@ -135,7 +135,7 @@ beforeEach(() => {
   h.runChat.mockReset().mockResolvedValue({ ok: true, text: 'Courts 1-4 are open Friday.', meter: null });
   h.buildHuddle.mockReset().mockImplementation(async (_c: any, o: any = {}) => {
     const menu = menuOf(2);
-    const head = o.greeting === false ? 'QA Test Club staff:' : 'Morning from your QA Test Club staff.';
+    const head = o.greeting === false ? 'QA Test Club agents:' : 'Morning from your QA Test Club agents.';
     const rest = ['2 things need you:', '1) Front Desk: job 1', '2) Front Desk: job 2', 'Reply a number to see it, or text me anything.'];
     return { text: [head, ...rest].join('\n'), menu, rest };
   });
@@ -165,7 +165,7 @@ describe('before a phone is connected', () => {
     expect(line().link_code).toBeNull();
     expect(line().menu).toHaveLength(2);
     expect(outs()).toHaveLength(1);
-    expect(last()).toMatch(/^You're connected to your QA Test Club staff\.\n2 things need you:/);
+    expect(last()).toMatch(/^You're connected to your QA Test Club agents\.\n2 things need you:/);
     expect(last()).toMatch(/STOP to stop\.$/);
   });
   it('connects when they type only the six digits', async () => {
@@ -269,7 +269,7 @@ describe('the list, a number, then YES', () => {
     await text('Yes!');
     expect(task('t2').status).toBe('approved');
     expect(task('t1').status).toBe('proposed');
-    expect(last()).toBe('Approved. Your staff is on it.\n2 more: reply 1 or 3.');
+    expect(last()).toBe('Approved. Your agents are on it.\n2 more: reply 1 or 3.');
     expect(line().menu.map((m: any) => m.n)).toEqual([1, 3]);
     expect(h.runChat).not.toHaveBeenCalled();
   });
@@ -307,14 +307,14 @@ describe('the list, a number, then YES', () => {
     addLine({ menu: menuOf(2) }); addTask('t1'); addTask('t2');
     later(20 * HOUR);
     await text('2');
-    expect(last()).toMatch(/^That list is from earlier\. Here's what needs you now:\nQA Test Club staff:/);
+    expect(last()).toMatch(/^That list is from earlier\. Here's what needs you now:\nQA Test Club agents:/);
     expect(line().awaiting).toBeNull();
     expect(task('t2').status).toBe('proposed');
   });
   it('a number with no list sends the list (no AI)', async () => {
     addLine();
     await text('2');
-    expect(last()).toMatch(/^QA Test Club staff:\n2 things need you:/);
+    expect(last()).toMatch(/^QA Test Club agents:\n2 things need you:/);
     expect(h.runChat).not.toHaveBeenCalled();
   });
   it('a number that is not on the list says which numbers are', async () => {
@@ -327,7 +327,7 @@ describe('the list, a number, then YES', () => {
     await text('1');
     later(30 * MIN);
     await tick(new Date(Date.now()));
-    expect(last()).toMatch(/^Morning from your QA Test Club staff\./);
+    expect(last()).toMatch(/^Morning from your QA Test Club agents\./);
     await text('ok'); // "ok" to the morning text
     expect(task('t1').status).toBe('proposed');
     expect(last()).toBe(SAY.nothingPending);
@@ -438,12 +438,12 @@ describe('the right club or nothing', () => {
   });
 });
 
-describe('free text to the staff', () => {
+describe('free text to the agents', () => {
   const ask = (ms: number, extra: Record<string, any> = {}) => [
     { role: 'user', content: 'email the camp it starts at 9', at: new Date(Date.now() - ms).toISOString() },
     { role: 'assistant', content: 'Goes to 14 families. Reply YES to send.', at: new Date(Date.now() - ms).toISOString(), ...extra },
   ];
-  it('passes plain words to the staff with only recent turns, and remembers the answer with a time', async () => {
+  it('passes plain words to the agents with only recent turns, and remembers the answer with a time', async () => {
     addLine({ history: [...ask(5 * HOUR), ...ask(10 * MIN)] });
     await text("What's on the courts Friday?");
     expect(h.runChat).toHaveBeenCalledTimes(1);
@@ -453,7 +453,7 @@ describe('free text to the staff', () => {
     expect(last()).toBe('Courts 1-4 are open Friday.');
     expect(line().history.at(-1)).toMatchObject({ role: 'assistant', content: 'Courts 1-4 are open Friday.', at: at() });
   });
-  it('a YES reaches the staff only right after they asked for one', async () => {
+  it('a YES reaches the agents only right after they asked for one', async () => {
     addLine({ history: ask(2 * MIN) });
     await text('yes');
     expect(h.runChat).toHaveBeenCalledTimes(1);
@@ -477,7 +477,7 @@ describe('free text to the staff', () => {
     expect(h.runChat).not.toHaveBeenCalled();
     expect(last()).toBe('Reply YES to go ahead, or SKIP.');
   });
-  it('a number answers the staff when they just asked a question', async () => {
+  it('a number answers the agents when they just asked a question', async () => {
     addLine({ menu: menuOf(3), history: [{ role: 'assistant', content: 'How many courts should I block?', at: at() }] });
     addTask('t1'); addTask('t2'); addTask('t3');
     await text('2');
@@ -570,7 +570,7 @@ describe('the scheduled texts', () => {
     expect((await tick(seven30)).morning).toBe(0);
     expect(outs()).toHaveLength(1);
     expect(outs()[0].kind).toBe('huddle');
-    expect(outs()[0].body).toBe('Morning from your QA Test Club staff.\n2 things need you:\n1) Front Desk: job 1\n2) Front Desk: job 2\nReply a number to see it, or text me anything.\nTry this: text MENU.');
+    expect(outs()[0].body).toBe('Morning from your QA Test Club agents.\n2 things need you:\n1) Front Desk: job 1\n2) Front Desk: job 2\nReply a number to see it, or text me anything.\nTry this: text MENU.');
     expect(line().menu).toHaveLength(2);
   });
   it('nothing before 7am or to a QUIET line', async () => {

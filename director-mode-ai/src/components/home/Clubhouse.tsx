@@ -3,12 +3,12 @@
 /**
  * Inside clubmode.ai (11/25/26): what a member code (or a member sign-in) opens.
  *
- * Agent-first and text-first. The room with the staff in it is the picture; the pitch
- * is "your staff texts you, you reply YES"; every tool built before still lives here,
+ * Agent-first and text-first. The room with the agents in it is the picture; the pitch
+ * is "your agents text you, you reply YES"; every tool built before still lives here,
  * one tap away, under "The rooms".
  *
  *   mode 'insider'  has a code, no account yet -> claim a membership
- *   mode 'member'   signed in                  -> open the Pro Shop, text your staff
+ *   mode 'member'   signed in                  -> open the Pro Shop, text your agents
  */
 import { useState } from 'react';
 import { PRODUCTS } from '@/config/nav';
@@ -52,16 +52,16 @@ export default function Clubhouse({ mode }: { mode: 'insider' | 'member' }) {
         <div className="ch-hero-veil" aria-hidden="true" />
         <div className="ch-hero-in">
           <p className="ch-kicker">{member ? 'Welcome back' : 'You’re in'}</p>
-          <h1 className="ch-h1">Your staff is already at work.</h1>
+          <h1 className="ch-h1">Your agents are already at work.</h1>
           <p className="ch-lead">
-            Ten staff run the back office of your club: charges, clinic reminders, payroll, the inbox, the courts.
+            Ten agents run the back office of your club: charges, clinic reminders, payroll, the inbox, the courts.
             They text you what needs you. You reply YES.
           </p>
           <div className="ch-ctas">
             {member ? (
               <>
                 <a className="ch-btn" href="/proshop">Open the Pro Shop</a>
-                <a className="ch-btn ch-ghost" href="/text">Text your staff</a>
+                <a className="ch-btn ch-ghost" href="/text">Text your agents</a>
               </>
             ) : (
               <>
@@ -85,7 +85,7 @@ export default function Clubhouse({ mode }: { mode: 'insider' | 'member' }) {
       </section>
 
       <section className="ch-sec">
-        <p className="ch-label">The staff</p>
+        <p className="ch-label">The agents</p>
         <h2 className="ch-h2">Ten of them. They never miss a Monday.</h2>
         <div className="ch-staff">
           {STAFF.map((s) => (

@@ -270,7 +270,7 @@ export async function handleInbound(msg: { channel: Channel; address: string; bo
   if (intent.kind === 'empty') { await say(line, SAY.didntCatch, 'system'); return; }
   if (!toEngine) return;
 
-  // ---- everything else: the staff
+  // ---- everything else: the agents
   try {
     await showTyping(line.channel, line.address!);
     const { data: who } = await db().auth.admin.getUserById(line.user_id);
@@ -372,7 +372,7 @@ async function openItem(line: Line, ctx: ClubCtx, item: MenuItem, lead = '') {
   if (item.kind === 'task') {
     const { data: t } = await ctx.db.from('proshop_tasks').select('*').eq('id', item.ref.id).eq('club_id', ctx.clubId).maybeSingle();
     if (!t || t.status !== 'proposed') { await updateLine(line.id, { awaiting: null }); await settle(line, item.n, SAY.decidedAlready(leftAfter(line, item.n).length > 0), 'system'); return; }
-    const who = staffById(t.agent)?.name ?? 'Your staff';
+    const who = staffById(t.agent)?.name ?? 'Your agents';
     const head = `${who}: ${clip(String(t.text ?? ''), 300)}${t.money ? ` (${t.money})` : ''}`;
     const detail = t.detail ? `\n${clip(String(t.detail), 400)}` : '';
     if (t.money) {
@@ -415,7 +415,7 @@ async function decideItem(line: Line, ctx: ClubCtx, item: Awaiting, yes: boolean
       .update({ status, decided_at: nowIso(), decided_by: ctx.userId, updated_at: nowIso() })
       .eq('id', item.ref.id).eq('club_id', ctx.clubId).eq('status', 'proposed').is('money', null)
       .select('id').maybeSingle();
-    await settle(line, item.n, data ? (yes ? 'Approved. Your staff is on it.' : 'Skipped.') : SAY.decidedAlready(leftAfter(line, item.n).length > 0));
+    await settle(line, item.n, data ? (yes ? 'Approved. Your agents are on it.' : 'Skipped.') : SAY.decidedAlready(leftAfter(line, item.n).length > 0));
     return;
   }
   const kind = item.kind === 'clinic_reminder' ? 'reminder' : 'spots_left';

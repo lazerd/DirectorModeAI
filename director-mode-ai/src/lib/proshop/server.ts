@@ -10,7 +10,7 @@ export async function proshopCaller(): Promise<
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return { ok: false, status: 401, error: 'Sign in to ClubMode to open your Pro Shop.' };
   const ctx = await resolveClubCtx(user.id);
-  if (!ctx) return { ok: false, status: 403, error: 'Set up your club first: your staff work for a club. It takes about a minute.' };
+  if (!ctx) return { ok: false, status: 403, error: 'Set up your club first: your agents work for a club. It takes about a minute.' };
   return { ok: true, ctx, email: user.email ?? null };
 }
 
@@ -33,7 +33,7 @@ export function taskOut(r: Record<string, any>): TaskOut {
   };
 }
 
-/** Add an order for one staff member. Text is trimmed and capped; agent must be real staff. */
+/** Add an order for one agent. Text is trimmed and capped; agent must be real staff. */
 export async function addOrder(
   ctx: ClubCtx,
   input: { agent: string; text: string; play?: string | null; run?: string | null },

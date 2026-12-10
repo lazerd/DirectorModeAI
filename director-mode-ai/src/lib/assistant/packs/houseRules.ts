@@ -4,7 +4,7 @@ import { STAFF } from '@/lib/proshop/staff';
 import { CLUB_WIDE, RULE_AGENTS, addHouseRule, loadHouseRules, normalizeRule, removeHouseRule } from '@/lib/proshop/houseRules';
 
 /*
- * Teach the staff (Darrin 11/26/26). "Remember: Red Ball is Alex's class" by text or chat
+ * Teach the agents (Darrin 11/26/26). "Remember: Red Ball is Alex's class" by text or chat
  * becomes a house rule every later answer follows. Saving is previewed first like any change.
  * The rules themselves ride in the system prompt (runChat), so this pack is only the editor.
  */
@@ -17,7 +17,7 @@ const tools: ToolDef<ClubCtx>[] = [
   {
     schema: {
       name: 'list_house_rules',
-      description: "List the house rules the staff have been taught for this club, numbered per staff member (or for one staff member).",
+      description: "List the house rules the agents have been taught for this club, numbered per agent (or for one agent).",
       input_schema: { type: 'object', properties: { agent: { type: 'string', enum: agentEnum } } },
     },
     run: async (input, ctx) => {
@@ -34,7 +34,7 @@ const tools: ToolDef<ClubCtx>[] = [
     schema: {
       name: 'remember_rule',
       description:
-        "Save a house rule the director wants the staff to follow from now on (\"remember...\", \"from now on...\", \"never...\", \"always...\"). Write it as one short, plain rule in the director's meaning. Pick the one staff member it belongs to, or 'club' if it applies to everyone.",
+        "Save a house rule the director wants the agents to follow from now on (\"remember...\", \"from now on...\", \"never...\", \"always...\"). Write it as one short, plain rule in the director's meaning. Pick the one agent it belongs to, or 'club' if it applies to everyone.",
       input_schema: {
         type: 'object',
         properties: {
@@ -47,14 +47,14 @@ const tools: ToolDef<ClubCtx>[] = [
     preview: async (input) => {
       const rule = normalizeRule(input?.rule);
       if (!rule) return { ok: false, error: 'What should they remember?' };
-      if (!RULE_AGENTS.has(String(input?.agent))) return { ok: false, error: 'Which staff member is it for?' };
+      if (!RULE_AGENTS.has(String(input?.agent))) return { ok: false, error: 'Which agent is it for?' };
       return { ok: true, willSave: { for: agentName(String(input.agent)), rule } };
     },
     run: async (input, ctx) => {
-      if (!MANAGER_ROLES.has(ctx.role)) return { ok: false, error: 'Only the club owner or a director can teach the staff.' };
+      if (!MANAGER_ROLES.has(ctx.role)) return { ok: false, error: 'Only the club owner or a director can teach the agents.' };
       const rule = normalizeRule(input?.rule);
       const agent = String(input?.agent);
-      if (!rule || !RULE_AGENTS.has(agent)) return { ok: false, error: 'That rule is missing a staff member or the rule itself.' };
+      if (!rule || !RULE_AGENTS.has(agent)) return { ok: false, error: 'That rule is missing an agent or the rule itself.' };
       const r = await addHouseRule(ctx.db, ctx.clubId, agent, rule);
       return { ok: true, saved: r.added, alreadyKnown: !r.added, for: agentName(agent), rule };
     },
@@ -85,7 +85,7 @@ const tools: ToolDef<ClubCtx>[] = [
 
 export const houseRulesPack: DomainPack<ClubCtx> = {
   domain: 'houserules',
-  actionsPrompt: `HOUSE RULES EDITOR. When the director teaches the staff something lasting ("remember...", "from now on...", "never do X again", or a correction like "no, Red Ball is Alex's class"), offer to save it with remember_rule (preview, then their yes). A one-off instruction for today is not a house rule. Write the rule short and plain, in their meaning, not their exact words.`,
+  actionsPrompt: `HOUSE RULES EDITOR. When the director teaches the agents something lasting ("remember...", "from now on...", "never do X again", or a correction like "no, Red Ball is Alex's class"), offer to save it with remember_rule (preview, then their yes). A one-off instruction for today is not a house rule. Write the rule short and plain, in their meaning, not their exact words.`,
   resolve: async (userId) => resolveClubCtx(userId),
   tools,
 };

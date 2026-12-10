@@ -1,9 +1,9 @@
 'use client';
 
 /**
- * clubmode.ai/text: connect your phone to your staff.
+ * clubmode.ai/text: connect your phone to your agents.
  * Two ways: real text messages (tick the consent box, then text the JOIN code from
- * your phone) or Telegram (one tap opens the bot already linked). After that the staff
+ * your phone) or Telegram (one tap opens the bot already linked). After that the agents
  * text a morning huddle and an evening recap, and answer anything you send.
  */
 import { useCallback, useEffect, useState } from 'react';
@@ -84,9 +84,9 @@ export default function TextPage() {
   const wrap = (kids: React.ReactNode) => (
     <div style={{ minHeight: '100vh', background: C.bg, color: C.ink, fontFamily: 'Nunito, system-ui, sans-serif' }}>
       <div style={{ maxWidth: 560, margin: '0 auto', padding: '32px 18px 60px' }}>
-        <h1 style={{ fontSize: 30, fontWeight: 900, margin: '0 0 6px' }}>Your staff, by text</h1>
+        <h1 style={{ fontSize: 30, fontWeight: 900, margin: '0 0 6px' }}>Your agents, by text</h1>
         <p style={{ color: C.mute, margin: '0 0 22px', fontSize: 16 }}>
-          Every morning your staff texts you what needs you. Reply with a number, then YES. Text them anything, any time.
+          Every morning your agents text you what needs you. Reply with a number, then YES. Text them anything, any time.
         </p>
         {kids}
       </div>
@@ -116,7 +116,7 @@ export default function TextPage() {
   if (needsClub) return wrap(
     <div style={card}>
       <div style={{ fontWeight: 900, fontSize: 18, marginBottom: 6 }}>First, set up your club</div>
-      <p style={{ margin: '0 0 14px', color: C.mute }}>Your staff work for a club. Name yours (about a minute), then come back here to connect your phone.</p>
+      <p style={{ margin: '0 0 14px', color: C.mute }}>Your agents work for a club. Name yours (about a minute), then come back here to connect your phone.</p>
       <a style={btn} href="/start?next=/text" onClick={() => store(RESUME_KEY, true)}>Set up my club</a>
     </div>,
   );
@@ -126,7 +126,7 @@ export default function TextPage() {
     <div style={card} key={ch}>
       <div style={{ fontWeight: 900, fontSize: 18 }}>{ch === 'sms' ? 'Text messages' : 'Telegram'}: connected</div>
       <p style={{ color: C.mute, margin: '4px 0 12px' }}>
-        {s.club} staff → {l.to}
+        {s.club} agents → {l.to}
         {l.otherClub ? ' (a different club than the one you have open now)' : ''}
       </p>
       <label style={{ display: 'flex', gap: 10, alignItems: 'center', marginBottom: 8 }}>
@@ -151,7 +151,7 @@ export default function TextPage() {
         <div style={card}>
           <div style={{ fontWeight: 900, fontSize: 18, marginBottom: 6 }}>One thing left: a card on file</div>
           <p style={{ margin: '0 0 12px', color: C.mute }}>
-            Your morning list, MENU, YES and SKIP already work. For your staff to answer what you type in your own words, your club needs a card on file. It costs a few cents per answer.
+            Your morning list, MENU, YES and SKIP already work. For your agents to answer what you type in your own words, your club needs a card on file. It costs a few cents per answer.
           </p>
           {s.card.url ? <a style={btn} href={s.card.url}>Add a card</a> : <p style={{ margin: 0, fontWeight: 700 }}>{s.card.owner ? 'Card checkout is not open yet.' : 'Your club owner can add it.'}</p>}
         </div>
@@ -171,7 +171,7 @@ export default function TextPage() {
                   <p style={{ color: C.mute, fontSize: 14, margin: '6px 0 0' }}>On a computer? Point your phone&rsquo;s camera here. The text is already written: just press send.</p>
                 </div>
               )}
-              <p style={{ color: C.mute, fontSize: 14, margin: '12px 0 0' }}>Your staff texts back within a minute, and this page updates by itself. The code works for 30 minutes. <button style={{ ...ghost, padding: '2px 10px', fontSize: 13 }} onClick={() => start('sms')}>New code</button></p>
+              <p style={{ color: C.mute, fontSize: 14, margin: '12px 0 0' }}>Your agents text back within a minute, and this page updates by itself. The code works for 30 minutes. <button style={{ ...ghost, padding: '2px 10px', fontSize: 13 }} onClick={() => start('sms')}>New code</button></p>
             </>
           ) : (
             <>
@@ -182,7 +182,7 @@ export default function TextPage() {
               <button style={{ ...btn, opacity: agreed ? 1 : 0.45 }} disabled={!agreed} onClick={() => start('sms')}>Connect my phone</button>
               {s.card?.sms && (
                 <p style={{ color: C.mute, fontSize: 14, margin: '12px 0 0' }}>
-                  Real texts cost 3¢ each, so your club needs a card on file first or your staff can&rsquo;t text you back.{' '}
+                  Real texts cost 3¢ each, so your club needs a card on file first or your agents can&rsquo;t text you back.{' '}
                   {s.card.url ? <a href={s.card.url} style={{ color: C.green, fontWeight: 800 }}>Add a card</a> : s.card.owner ? null : 'Your club owner can add one.'}
                   {s.telegram ? ' Or use Telegram below: it is free.' : ''}
                 </p>
@@ -195,7 +195,7 @@ export default function TextPage() {
       {s.telegram && (active('telegram') ? lineCard('telegram', line('telegram')!) : (
         <div style={card}>
           <div style={{ fontWeight: 900, fontSize: 18, marginBottom: 6 }}>Telegram</div>
-          <p style={{ color: C.mute, margin: '0 0 12px' }}>Same staff, in the free Telegram app. Works on any phone.</p>
+          <p style={{ color: C.mute, margin: '0 0 12px' }}>Same agents, in the free Telegram app. Works on any phone.</p>
           {join?.channel === 'telegram' ? (
             <>
               <a style={btn} href={join.href} target="_blank" rel="noreferrer">Open Telegram</a>

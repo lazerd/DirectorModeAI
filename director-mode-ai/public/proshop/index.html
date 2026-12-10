@@ -10,7 +10,7 @@
 <script src="/api/proshop/club.js"></script>
 <style>
 /* VOICE: a cozy management sim, but every number in it is real.
-   IDEA: the pro shop as a game map. Your staff works; you only say yes.
+   IDEA: the pro shop as a game map. Your agents work; you only say yes.
    LAYOUT: bar, one command line, the scene, "needs your OK" + huddle, plays, staff, season score.
    COLOUR and TYPE: forest green + cream + tennis-ball lime; Fredoka headings, Nunito body. */
 :root{color-scheme:light dark;--bg:light-dark(#F4EEE2,#10241B);--card:light-dark(#FFFDF8,#183326);--ink:light-dark(#17301F,#F1EADB);--mute:light-dark(#5A6657,#B9C2B2);--line:light-dark(#E2D8C4,#2A4A39);--green:#1F4D3A;--accent:light-dark(#1F4D3A,#D7F25A);--ball:#D7F25A;--money:light-dark(#1E7A3C,#9BE29B)}
@@ -260,26 +260,26 @@ select.field{appearance:auto}
 <main class="wrap">
   <section class="setup" id="setup" aria-labelledby="setH" hidden></section>
   <div class="setbar" id="setbar" hidden></div>
-  <section class="cmd" aria-label="Tell your staff">
-    <form class="bar" id="cmdForm"><label class="sr" for="cmdIn">Tell your staff what you need</label><input id="cmdIn" autocomplete="off" placeholder="Tell your staff what you need done…"><button class="mic" id="mic" type="button" aria-label="Speak your order" hidden><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M12 14a3 3 0 0 0 3-3V5a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2Z"/></svg></button><button class="go" id="cmdGo" type="submit">Go</button></form>
+  <section class="cmd" aria-label="Tell your agents">
+    <form class="bar" id="cmdForm"><label class="sr" for="cmdIn">Tell your agents what you need</label><input id="cmdIn" autocomplete="off" placeholder="Tell your agents what you need done…"><button class="mic" id="mic" type="button" aria-label="Speak your order" hidden><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M12 14a3 3 0 0 0 3-3V5a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2Z"/></svg></button><button class="go" id="cmdGo" type="submit">Go</button></form>
     <div class="hints" id="hints"></div>
     <div class="reply" id="reply" hidden><span class="who" id="replyWho"></span><p id="replyText"></p></div>
   </section>
 
   <div class="hq"><div class="maincol">
-  <div class="pan" id="pan"><div class="scene" id="scene"><img src="scene.jpg" alt="Isometric pro shop with ten robot staff, each at a station: register, stringing machine, front desk, court board, bulletin board, weather window, back office, DJ booth, junior wall and conference room." width="1536" height="1024"><div class="tint" id="tint" aria-hidden="true"></div></div></div><p class="panhint">Swipe to look around the shop</p>
-  <div class="ticker" aria-label="What your staff is up to"><span class="live">Live</span><div class="tk"><div class="tk-in" id="tk"></div></div></div>
+  <div class="pan" id="pan"><div class="scene" id="scene"><img src="scene.jpg" alt="Isometric pro shop with ten robot agents, each at a station: register, stringing machine, front desk, court board, bulletin board, weather window, back office, DJ booth, junior wall and conference room." width="1536" height="1024"><div class="tint" id="tint" aria-hidden="true"></div></div></div><p class="panhint">Swipe to look around the shop</p>
+  <div class="ticker" aria-label="What your agents are up to"><span class="live">Live</span><div class="tk"><div class="tk-in" id="tk"></div></div></div>
   </div>
 
   <div class="two">
     <section class="panel" aria-labelledby="okH">
       <h2 id="okH">Needs your OK <span class="count" id="okCount" hidden></span></h2>
-      <p class="sub">Your staff did the prep. Nothing sends or charges until you tap yes.</p>
+      <p class="sub">Your agents did the prep. Nothing sends or charges until you tap yes.</p>
       <div id="okList"></div>
     </section>
     <section class="panel" aria-labelledby="hudH">
       <h2 id="hudH">Morning huddle</h2>
-      <p class="sub" id="hudSub">What your staff wants you to know today.</p>
+      <p class="sub" id="hudSub">What your agents want you to know today.</p>
       <div id="hudList"></div>
       <div class="tot" id="hudTot" hidden><span>On the table</span><span class="money" id="hudMoney"></span></div>
     </section>
@@ -287,7 +287,7 @@ select.field{appearance:auto}
 
   <section class="sec playsec" aria-labelledby="playH">
     <h2 id="playH">Plays</h2>
-    <p class="sub">One tap and the whole staff moves. You see every step before it goes.</p>
+    <p class="sub">One tap and every agent moves. You see every step before it goes.</p>
     <div class="plays" id="plays"></div>
   </section></div>
 
@@ -299,22 +299,22 @@ select.field{appearance:auto}
 
   <section class="sec" aria-labelledby="letH">
     <h2 id="letH">This week's letter</h2>
-    <p class="sub">Every Friday, your staff writes you one page.</p>
+    <p class="sub">Every Friday, your agents write you one page.</p>
     <article class="letter" id="letter"></article>
   </section>
 
   <section class="sec" aria-labelledby="staffH">
-    <h2 id="staffH">Your staff</h2>
+    <h2 id="staffH">Your agents</h2>
     <p class="sub">Tap anyone to ask a question or give an order.</p>
     <div class="roster" id="roster"></div>
   </section>
 
   <section class="sec" aria-labelledby="scoreH">
-    <h2 id="scoreH">This season, your staff…</h2>
+    <h2 id="scoreH">This season, your agents…</h2>
     <p class="sub">Real work, real numbers.</p>
     <div class="score" id="score"></div>
   </section>
-  <aside class="cta" id="cta" hidden><img src="staff/ledger.jpg" alt="" width="256" height="375"><div><h2>Want this staff at your club?</h2><p>Built by a working Director of Tennis. Five founding clubs.</p></div><a class="go golink" href="https://claude.ai/artifact/CNE7M6DX9zWyDUCmhKrEXw">See the offer</a></aside>
+  <aside class="cta" id="cta" hidden><img src="staff/ledger.jpg" alt="" width="256" height="375"><div><h2>Want these agents at your club?</h2><p>Built by a working Director of Tennis. Five founding clubs.</p></div><a class="go golink" href="https://claude.ai/artifact/CNE7M6DX9zWyDUCmhKrEXw">See the offer</a></aside>
   <footer id="foot"></footer>
 </main>
 
@@ -324,7 +324,7 @@ select.field{appearance:auto}
   <div class="db" id="dBody"></div>
   <form class="ask" id="askForm"><label for="askIn" class="sr">Ask or give an order</label><input id="askIn" autocomplete="off" placeholder="Ask me, or tell me what to do"><button class="go" type="submit">Go</button></form>
 </aside>
-<div class="tour" id="tour" hidden role="region" aria-label="Three things to try"><p class="lbl">Three things to try</p><ol><li><button type="button" data-tour="1">Tap an agent to talk to them</button></li><li><button type="button" data-tour="2">Run the "Rain out" play</button></li><li><button type="button" data-tour="3">Tap Yes on something your staff prepped</button></li></ol><button type="button" class="tourx" id="tourx">Got it</button></div>
+<div class="tour" id="tour" hidden role="region" aria-label="Three things to try"><p class="lbl">Three things to try</p><ol><li><button type="button" data-tour="1">Tap an agent to talk to them</button></li><li><button type="button" data-tour="2">Run the "Rain out" play</button></li><li><button type="button" data-tour="3">Tap Yes on something your agents prepped</button></li></ol><button type="button" class="tourx" id="tourx">Got it</button></div>
 <div class="toast" id="toast" role="status" hidden></div>
 
 <script>
@@ -335,7 +335,7 @@ const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&
 const agent=id=>AG.find(a=>a.id===id);
 const colorOf=id=>(agent(id)||{}).color||"#D7F25A";
 const faceOf=(id,cls="face")=>agent(id)?`<img class="${cls}" src="staff/${esc(id)}.jpg" alt="" width="256" height="375" loading="lazy">`:"";
-const tagOf=id=>{const a=agent(id);return `<span class="mini" style="background:${esc(colorOf(id))}">${esc(a?a.name:"Staff")}</span>`};
+const tagOf=id=>{const a=agent(id);return `<span class="mini" style="background:${esc(colorOf(id))}">${esc(a?a.name:"Agent")}</span>`};
 const OPEN=["waiting","proposed","approved","doing"];
 let tasks=[],live={},huddle=null,stats=null,letter=null,db=null,sample=null,cur=null,curPlay=null,ready=false;
 const chats={};const bubbles={};
@@ -344,7 +344,7 @@ function paintHead(){
   document.title=C.name;
   $("#title").innerHTML=esc(C.name)+(C.demo?'<span class="demo">'+esc(C.badge||"DEMO")+'</span>':"");
   $("#today").textContent=new Date().toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric"})+(C.place?" · "+C.place:"");
-  $("#foot").textContent=`${C.club} · runs on ${C.software} and Claude · your staff never sends, books or charges without your OK`;
+  $("#foot").textContent=`${C.club} · runs on ${C.software} and Claude · your agents never send, book or charge without your OK`;
 }
 paintHead();
 
@@ -368,13 +368,13 @@ function paintScene(){
 function paintOK(){
   const list=proposals();
   $("#okCount").hidden=!list.length;$("#okCount").textContent=list.length;
-  if(!ready&&!C.demo){$("#okList").innerHTML='<p class="empty">Checking with your staff…</p>';return}
+  if(!ready&&!C.demo){$("#okList").innerHTML='<p class="empty">Checking with your agents…</p>';return}
   $("#okList").innerHTML=list.length?list.map(t=>`<div class="item">${faceOf(t.agent)}<div class="body">${tagOf(t.agent)}<div class="t">${esc(t.text)}</div>${t.detail?`<p class="d">${esc(t.detail)}</p>`:""}<div class="acts"><button class="yes" data-ok="${esc(t.id)}">Yes, do it</button><button class="no" data-skip="${esc(t.id)}">Skip</button></div></div>${t.money?`<span class="money">${esc(t.money)}</span>`:""}</div>`).join(""):'<p class="empty">All clear. Nothing is waiting on you.</p>';
 }
 function paintHuddle(){
   const h=(huddle&&Array.isArray(huddle.lines))?huddle.lines:C.huddle;
-  if(huddle&&huddle.date)$("#hudSub").textContent=`From your staff, ${huddle.date}.`;
-  if(!h.length){$("#hudList").innerHTML='<p class="empty">Your first huddle shows up here the morning after your staff starts.</p>';$("#hudTot").hidden=true;return}
+  if(huddle&&huddle.date)$("#hudSub").textContent=`From your agents, ${huddle.date}.`;
+  if(!h.length){$("#hudList").innerHTML='<p class="empty">Your first huddle shows up here the morning after your agents starts.</p>';$("#hudTot").hidden=true;return}
   $("#hudList").innerHTML=h.map(l=>`<div class="item">${faceOf(l.agent)}<div class="body">${tagOf(l.agent)}<div>${esc(l.text)}</div></div>${l.money?`<span class="money">${esc(l.money)}</span>`:""}</div>`).join("");
   const tot=huddle&&huddle.total?huddle.total:C.huddleTotal;
   $("#hudTot").hidden=!tot;$("#hudMoney").textContent=tot||"";
@@ -443,7 +443,7 @@ function renderPlay(){
   $("#dBody").innerHTML=`
     <div><p class="lbl">Who does what</p><ol class="steps">${p.steps.map(s=>`<li><div>${tagOf(s.agent)}${esc(s.text)}</div></li>`).join("")}</ol></div>
     ${p.ask?`<div><label class="lbl" for="playIn">${esc(p.ask.split("(")[0].trim())}</label><textarea class="field" id="playIn" placeholder="${esc(p.ask)}"></textarea></div>`:""}
-    <button class="go" id="playGo" style="align-self:flex-start">Send to the staff</button>
+    <button class="go" id="playGo" style="align-self:flex-start">Send to the agents</button>
     <p class="note">Each step lands on the board. Anything that sends, books or charges comes back to "Needs your OK" first.</p>`;
   if($("#playIn"))$("#playIn").value=keep;
   $("#askForm").hidden=true;
@@ -475,15 +475,15 @@ async function queue(agentId,text,extra){
 }
 async function setStatus(id,status){
   try{const j=await api("/api/proshop/tasks/"+encodeURIComponent(id),{method:"PATCH",body:JSON.stringify({status})});
-    tasks=tasks.map(t=>t.id===id?j.task:t);paintAll();toast(status==="approved"?"Approved. Your staff will do it next.":"Skipped.")}
+    tasks=tasks.map(t=>t.id===id?j.task:t);paintAll();toast(status==="approved"?"Approved. Your agents will do it next.":"Skipped.")}
   catch(e){toast(e.message||"Couldn't save that. Try again.");refresh()}
 }
 
 /* ---------- talking (ClubMode Ask Claude, metered) ---------- */
 const strip=t=>String(t||"").replace(/^\s*\[\w+\]\s*/,"");
 function chatFail(e){
-  if(e&&e.status===402)return (e.body&&e.body.message)||"Your staff is paused for this month. Raise your monthly limit to keep going.";
-  if(e&&e.status===429)return "Your staff is swamped. Try again in a minute.";
+  if(e&&e.status===402)return (e.body&&e.body.message)||"Your agents are paused for this month. Raise your monthly limit to keep going.";
+  if(e&&e.status===429)return "Your agents are swamped. Try again in a minute.";
   return "I couldn't answer just now. Try again.";
 }
 function sayAgent(role,content){(chats[cur]=chats[cur]||[]).push({role,content});renderAgent();const b=$("#dBody");b.scrollTop=b.scrollHeight}
@@ -499,7 +499,7 @@ $("#askForm").addEventListener("submit",async e=>{
 $("#cmdForm").addEventListener("submit",async e=>{
   e.preventDefault();const q=$("#cmdIn").value.trim();if(!q)return;
   const who=$("#replyWho"),txt=$("#replyText");$("#reply").hidden=false;
-  who.textContent="Staff";who.style.background="#D7F25A";txt.textContent="…";$("#cmdGo").disabled=true;
+  who.textContent="Agent";who.style.background="#D7F25A";txt.textContent="…";$("#cmdGo").disabled=true;
   try{const r=await api("/api/assistant/chat",{method:"POST",body:JSON.stringify({message:q,history:[],page:"/proshop"})});
     const m=String(r.text||"").match(/^\s*\[(\w+)\]/);const id=m&&agent(m[1])?m[1]:null;
     if(id){who.textContent=agent(id).name;who.style.background=colorOf(id)}
@@ -520,7 +520,7 @@ document.addEventListener("click",async e=>{
   const sk=e.target.closest("[data-skip]");if(sk){sk.disabled=true;await setStatus(sk.dataset.skip,"declined");return}
   if(e.target.id==="playGo"){
     const p=curPlay;const extra=($("#playIn")?$("#playIn").value.trim():"");
-    if(p.ask&&!extra){$("#playIn").focus();toast("Tell your staff the details first.");return}
+    if(p.ask&&!extra){$("#playIn").focus();toast("Tell your agents the details first.");return}
     e.target.disabled=true;
     try{const run=new Date().toISOString();for(const s of p.steps)await queue(s.agent,s.text+(extra?` — ${extra}`:""),{play:p.name,run});toast(`${p.name}: ${p.steps.length} orders on the board.`);close()}
     catch{toast("Couldn't reach the board. Try again.");e.target.disabled=false}
@@ -568,7 +568,7 @@ function paintTicker(){
   const done=tasks.filter(t=>t.status==="done"&&t.note).slice(0,6).map(t=>[t.agent,t.note]);
   const lines=AG.flatMap(a=>nowOf(a).slice(0,2).map(l=>[a.id,l]));
   const all=[...done,...lines];
-  const html=all.map(([id,l])=>`<span><b>${esc(agent(id)?agent(id).name:"Staff")}</b>${esc(l)}</span>`).join("");
+  const html=all.map(([id,l])=>`<span><b>${esc(agent(id)?agent(id).name:"Agent")}</b>${esc(l)}</span>`).join("");
   $("#tk").innerHTML=html+html.replace(/<span>/g,'<span aria-hidden="true">');
 }
 let chatter=0;
@@ -606,7 +606,7 @@ function renderMine(){
     <label class="lbl" for="mSoft">Your club software</label><select class="field" style="min-height:0" id="mSoft">${SOFT.map(x=>`<option${m.soft===x?" selected":""}>${esc(x)}</option>`).join("")}</select>
     <fieldset style="border:0;padding:0;margin:0"><legend class="lbl">What you run</legend><div class="chips">${PROGS.map(([id,l])=>`<label class="chip" style="display:flex;gap:8px;align-items:center"><input type="checkbox" value="${id}"${!m.progs||m.progs.includes(id)?" checked":""}>${esc(l)}</label>`).join("")}</div></fieldset>
     <button class="go" type="submit" style="align-self:flex-start">Open my pro shop</button>
-    <p class="note">Nothing leaves this page. It just shows you what your staff would look like.</p>${m.club?'<button class="no" type="button" id="mineReset" style="align-self:flex-start">Back to the demo club</button>':""}</form>`;
+    <p class="note">Nothing leaves this page. It just shows you what your agents would look like.</p>${m.club?'<button class="no" type="button" id="mineReset" style="align-self:flex-start">Back to the demo club</button>':""}</form>`;
   $("#askForm").hidden=true;
   $("#mineReset")&&$("#mineReset").addEventListener("click",()=>{try{localStorage.removeItem("proshop-mine")}catch{};location.reload()});
   $("#mineForm").addEventListener("submit",e=>{e.preventDefault();
@@ -664,18 +664,18 @@ function paintSetup(){
   const s1=hasLimit()||(usage&&usage.exempt),s2=!!SU.s2,s3=hasOrder(),sw=softName()||"your club software";
   const done=s1&&s2&&s3&&!SU.edit;
   $("#setup").hidden=done;$("#setbar").hidden=!done;
-  if(done){$("#setbar").innerHTML=`<b>Your staff is set up:</b><span class="ck">${usage&&usage.limitCents!=null?`$${Math.round(usage.limitCents/100)}/month limit`:"No limit"}</span><span class="ck">${esc(sw)}</span><span class="ck">First order</span>${softName()==="Clubessential"?`<a class="ck" href="/ledger">Ledger: lesson charges</a>`:""}<button type="button" data-su="edit">Change</button>`;return}
+  if(done){$("#setbar").innerHTML=`<b>Your agents are set up:</b><span class="ck">${usage&&usage.limitCents!=null?`$${Math.round(usage.limitCents/100)}/month limit`:"No limit"}</span><span class="ck">${esc(sw)}</span><span class="ck">First order</span>${softName()==="Clubessential"?`<a class="ck" href="/ledger">Ledger: lesson charges</a>`:""}<button type="button" data-su="edit">Change</button>`;return}
   const lim=usage&&usage.limitCents!=null?Math.round(usage.limitCents/100):"";
   const owner=!usage||usage.isOwner;
-  $("#setup").innerHTML=`<h2 id="setH">Put your staff to work</h2><p class="sub">Three steps. You pay only for what your staff does, a few cents a job, and never more than your limit.</p>
-  <div class="ss${s1&&!SU.edit?" ok":""}"><div class="num"><span>1</span></div><div><h3>Set your monthly limit</h3><p>Your staff stops for the month when it reaches this. No surprises on your bill.</p>
+  $("#setup").innerHTML=`<h2 id="setH">Put your agents to work</h2><p class="sub">Three steps. You pay only for what your agents do, a few cents a job, and never more than your limit.</p>
+  <div class="ss${s1&&!SU.edit?" ok":""}"><div class="num"><span>1</span></div><div><h3>Set your monthly limit</h3><p>Your agents stop for the month when it reaches this. No surprises on your bill.</p>
     ${owner?`<form class="row" id="suLimit"><span>$</span><input id="suLimitIn" type="number" min="0" step="1" inputmode="numeric" placeholder="25" value="${esc(lim)}" style="max-width:120px;flex:none"><span>a month</span><button class="go" type="submit">Save</button></form>`:`<p class="note">Your club owner sets this.</p>`}
     ${setMsg.s1?`<p class="msg">${esc(setMsg.s1)}</p>`:""}</div></div>
-  <div class="ss${s2?" ok":""}"><div class="num"><span>2</span></div><div><h3>Let your staff into ${esc(sw)}</h3><p>${softName()==="Clubessential"?`Clubessential Office is a desktop app, so your Ledger works by file: it reads your pros' lesson sheets and hands you one charge file to import there. <a href="/ledger">Set up the Ledger</a>: your member list, each pro's sheet, your item names.`:`Your staff works inside your club software, signed in as you. No API, and no passwords handed over. The ClubMode Staff extension for Chrome arrives in December; pick your software and we'll set it up with you.`}</p>
+  <div class="ss${s2?" ok":""}"><div class="num"><span>2</span></div><div><h3>Let your agents into ${esc(sw)}</h3><p>${softName()==="Clubessential"?`Clubessential Office is a desktop app, so your Ledger works by file: it reads your pros' lesson sheets and hands you one charge file to import there. <a href="/ledger">Set up the Ledger</a>: your member list, each pro's sheet, your item names.`:`Your agents work inside your club software, signed in as you. No API, and no passwords handed over. The ClubMode Agent extension for Chrome arrives in December; pick your software and we'll set it up with you.`}</p>
     <div class="row"><select id="suSoft" aria-label="Your club software"><option value=""${SU.soft?"":" selected"}>Pick your club software</option>${SOFT.map(x=>`<option${x===SU.soft?" selected":""}>${esc(x)}</option>`).join("")}</select><button class="no" type="button" data-su="s2"${SU.soft?"":" disabled"}>Save</button></div></div></div>
   ${softName()==="Clubessential"?`<div class="ss${s3?" ok":""}"><div class="num"><span>3</span></div><div><h3>Build last week's lesson charges</h3><p>Ledger reads your pros' sheets, matches every student to a member number (it never guesses), and hands you the file to import in Clubessential, with each pro's totals for payroll.</p>
-    <div class="row">${s3?`<span class="note">Done. Your staff is on the clock.</span>`:`<a class="go" href="/ledger" data-su="ledger">Open the Ledger</a>`}</div></div></div>`:`<div class="ss${s3?" ok":""}"><div class="num"><span>3</span></div><div><h3>Give your first order</h3><p>Try "Bill everything from yesterday." Your staff does the prep and brings it back for your yes.</p>
-    <div class="row">${s3?`<span class="note">Done. Your staff is on the clock.</span>`:`<button class="go" type="button" data-su="s3">Try it</button>`}</div></div></div>`}`;
+    <div class="row">${s3?`<span class="note">Done. Your agents are on the clock.</span>`:`<a class="go" href="/ledger" data-su="ledger">Open the Ledger</a>`}</div></div></div>`:`<div class="ss${s3?" ok":""}"><div class="num"><span>3</span></div><div><h3>Give your first order</h3><p>Try "Bill everything from yesterday." Your agents do the prep and bring it back for your yes.</p>
+    <div class="row">${s3?`<span class="note">Done. Your agents are on the clock.</span>`:`<button class="go" type="button" data-su="s3">Try it</button>`}</div></div></div>`}`;
 }
 document.addEventListener("change",e=>{if(e.target.id==="suSoft"){SU.soft=e.target.value;saveSU();paintSetup()}});
 document.addEventListener("submit",async e=>{if(e.target.id!=="suLimit")return;e.preventDefault();

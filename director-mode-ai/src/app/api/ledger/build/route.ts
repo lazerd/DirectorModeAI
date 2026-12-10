@@ -35,7 +35,7 @@ export async function POST(req: Request) {
 
   const billing = await sendBilling(c.ctx.userId);
   if (await overMonthlyLimit(billing.billingUserId, billing.exempt)) {
-    return NextResponse.json({ error: "You've reached your monthly limit, so your staff is paused. Raise it on the Pro Shop page." }, { status: 402 });
+    return NextResponse.json({ error: "You've reached your monthly limit, so your agents are paused. Raise it on the Pro Shop page." }, { status: 402 });
   }
 
   const { data } = await c.ctx.db.from('clubessential_ledger').select('roster, pros, setup').eq('club_id', c.ctx.clubId).maybeSingle();

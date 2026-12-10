@@ -16,7 +16,7 @@ export async function POST(req: Request) {
   if (demo) return demo;
   const body = await req.json().catch(() => null);
   if (!body || typeof body.text !== 'string' || !body.text.trim()) {
-    return NextResponse.json({ error: 'Tell your staff what you need.' }, { status: 400 });
+    return NextResponse.json({ error: 'Tell your agents what you need.' }, { status: 400 });
   }
   try {
     const task = await addOrder(c.ctx, { agent: String(body.agent ?? ''), text: body.text, play: body.play, run: body.run });

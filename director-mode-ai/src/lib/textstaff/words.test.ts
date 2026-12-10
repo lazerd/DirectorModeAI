@@ -176,7 +176,7 @@ describe('the words we send', () => {
   });
   it('welcomes in one text with the list, the schedule and the opt-out', () => {
     const w = SAY.welcome('Belvedere TC', ['1 thing needs you:', '1) Front Desk: reply to the newest parent email', 'Reply 1 to see it, or text me anything.'], true, false);
-    expect(w.split('\n')[0]).toBe("You're connected to your Belvedere TC staff.");
+    expect(w.split('\n')[0]).toBe("You're connected to your Belvedere TC agents.");
     expect(w).toMatch(/Reply 1 to see it/);
     expect(w).toMatch(/each morning at 7\./);
     expect(w).toMatch(/Msg & data rates may apply\. Reply HELP for help, STOP to stop\.$/);

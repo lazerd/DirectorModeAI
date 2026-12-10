@@ -1,5 +1,5 @@
 /*
- * What a director's text MEANS, and the exact words the staff text back.
+ * What a director's text MEANS, and the exact words the agents text back.
  *
  * Pure functions only (no database, no network) so every rule here is unit-tested.
  * The design test is "Hunter": a director who avoids web pages and sign-ups. Every
@@ -97,9 +97,9 @@ export const bareCode = (body: string): string | null => (body || '').trim().mat
 export const AWAITING_MS = 2 * 3600_000;
 /** A numbered list is good for the day it was sent. Older than this and "2" gets today's list instead. */
 export const MENU_MS = 18 * 3600_000;
-/** A bare YES reaches the staff engine only if it asked for one this recently. */
+/** A bare YES reaches the agents engine only if it asked for one this recently. */
 export const ASK_MS = 30 * 60_000;
-/** Turns older than this are not replayed to the staff engine, so an old preview can't be confirmed. */
+/** Turns older than this are not replayed to the agents engine, so an old preview can't be confirmed. */
 export const HISTORY_MS = 2 * 3600_000;
 
 export const fresh = (at: string | null | undefined, ms: number, now = Date.now()): boolean => {
@@ -110,12 +110,12 @@ export const fresh = (at: string | null | undefined, ms: number, now = Date.now(
 
 export interface Turn { role: 'user' | 'assistant'; content: string; at?: string; closed?: boolean }
 
-/** Only the recent turns go to the staff engine. */
+/** Only the recent turns go to the agents engine. */
 export const recentTurns = (history: Turn[] | null | undefined, now = Date.now()): Turn[] =>
   (history ?? []).filter((t) => fresh(t.at, HISTORY_MS, now));
 
 /**
- * Did the staff engine just ask something this reply could answer? True only when its
+ * Did the agents engine just ask something this reply could answer? True only when its
  * message was the last thing we said (nothing else has been texted since) and it is recent.
  * `want` narrows it: a YES needs a "reply YES" ask, a number needs a question.
  */
@@ -134,7 +134,7 @@ export function closeAsk<T extends Turn>(history: T[] | null | undefined): T[] {
 
 // ---------------------------------------------------------------- limits
 
-/** One line may send this many texts before the staff stop answering for a while. */
+/** One line may send this many texts before the agents stop answering for a while. */
 export const LIMIT_BURST = 12;          // in BURST_MS
 export const BURST_MS = 5 * 60_000;
 export const LIMIT_DAY = 150;           // in 24 hours
@@ -158,19 +158,19 @@ export const clip = (s: string, n: number) => (s.length <= n ? s : s.slice(0, n 
 
 export const SAY = {
   help: (club: string, sms: boolean) =>
-    `ClubMode staff line for ${club}. Text me what you need in plain words. MENU shows what needs you. QUIET pauses the morning text. ` +
+    `ClubMode agents line for ${club}. Text me what you need in plain words. MENU shows what needs you. QUIET pauses the morning text. ` +
     `${sms ? 'STOP ends all texts. Msg & data rates may apply. ' : 'STOP turns me off here. '}Help: ${SUPPORT_EMAIL}`,
   stranger: (appUrl: string) => `This line is for club directors on ClubMode. To connect this phone, open ${host(appUrl)}/text and tap Connect my phone.`,
   badCode: (appUrl: string) => `That code didn't work. Codes last 30 minutes. For a new one, open ${host(appUrl)}/text and tap Connect my phone.`,
   welcome: (club: string, huddleLines: string[], sms: boolean, evening: boolean) =>
     [
-      `You're connected to your ${club} staff.`,
+      `You're connected to your ${club} agents.`,
       ...huddleLines,
       `I'll text you like this each morning at 7${evening ? ', and a short recap on busy evenings' : ''}. ` +
         (sms ? 'Msg & data rates may apply. Reply HELP for help, STOP to stop.' : 'Send HELP for help, STOP to turn me off.'),
     ].join('\n'),
   stopped: (sms: boolean) => (sms
-    ? `You're unsubscribed from ClubMode staff texts. No more messages will be sent. Reply START to turn them back on.`
+    ? `You're unsubscribed from ClubMode agent texts. No more messages will be sent. Reply START to turn them back on.`
     : `Stopped. I won't message you here. Send START to turn me back on.`),
   stopUnclear: `Do you want me to stop texting you? Reply STOP to end all texts, or QUIET to pause just the morning text.`,
   offReminder: `Texts are off. Send START to turn me back on.`,
@@ -194,7 +194,7 @@ export const SAY = {
   left: (ns: number[]) => (ns.length ? `\n${ns.length} more: reply ${list(ns)}.` : ''),
   moneyLink: (appUrl: string) => `This one involves money, so I can't take a YES by text. Approve it here: ${appUrl}/proshop`,
   slowDown: `That's a lot of texts at once. Give me a few minutes, then try again.`,
-  dayLimit: `You've hit today's limit for texts to your staff. I'll be back tomorrow morning. Urgent? ${SUPPORT_EMAIL}`,
+  dayLimit: `You've hit today's limit for texts to your agents. I'll be back tomorrow morning. Urgent? ${SUPPORT_EMAIL}`,
   didntCatch: `I didn't catch that. Text me what you need in words, or reply MENU.`,
   notAPhoto: `I can only read photos and words right now (no videos, voice notes or files). Send a photo, or type it out.`,
   photoOpen: `I couldn't open that photo. Try sending it again.`,

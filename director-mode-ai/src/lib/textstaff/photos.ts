@@ -3,7 +3,7 @@ import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { MODEL } from '@/lib/assistant/runChat';
 
 /*
- * Photos texted to the staff (11/25/26). A receipt becomes a reimbursement (the club
+ * Photos texted to the agents (11/25/26). A receipt becomes a reimbursement (the club
  * computer fills the form and emails the accountant, after the director's YES); anything
  * else is read and described so the director can say what to do with it.
  */
@@ -70,7 +70,7 @@ export async function readPhoto(img: { mime: string; b64: string }, today: strin
       role: 'user',
       content: [
         { type: 'image', source: { type: 'base64', media_type: img.mime as 'image/jpeg', data: img.b64 } },
-        { type: 'text', text: `A tennis club director texted this photo to their staff. Today is ${today}. Read it. Never guess an amount: if the total is unreadable, return null.` },
+        { type: 'text', text: `A tennis club director texted this photo to their agents. Today is ${today}. Read it. Never guess an amount: if the total is unreadable, return null.` },
       ],
     }],
   });

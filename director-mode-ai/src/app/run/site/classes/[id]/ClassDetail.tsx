@@ -559,7 +559,7 @@ export default function ClassDetail({ id }: { id: string }) {
         <p className="mt-1 text-sm text-white/50">
           For clinics people join date by date. Members tap &ldquo;I&apos;m in&rdquo; for one date; the day before,
           everyone signed up gets a reminder, and if spots are open the clinic&apos;s regulars get one
-          &ldquo;spots left&rdquo; note each. Or just ask your staff: &ldquo;remind everyone for Friday&apos;s clinic.&rdquo;
+          &ldquo;spots left&rdquo; note each. Or just ask your agents: &ldquo;remind everyone for Friday&apos;s clinic.&rdquo;
         </p>
         <div className="mt-3 grid max-w-xl gap-3 sm:grid-cols-2">
           <div>
