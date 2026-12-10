@@ -287,6 +287,14 @@ export async function middleware(request: NextRequest) {
   const rirl = routeRacquetsIrlHost(request);
   if (rirl) return rirl;
 
+  // Boardroom can have its own domain later: set BOARDROOM_HOSTS=boardroom.example and its
+  // front door (/) shows the Boardroom landing page. Unset, it lives at clubmode.ai/boardroom.
+  const brHosts = (process.env.BOARDROOM_HOSTS ?? '').toLowerCase().split(',').map((h) => h.trim()).filter(Boolean);
+  if (brHosts.length && request.nextUrl.pathname === '/' && brHosts.includes(request.headers.get('host')?.toLowerCase().split(':')[0] ?? '')) {
+    const u = request.nextUrl.clone(); u.pathname = '/boardroom';
+    return NextResponse.rewrite(u);
+  }
+
   // Before any session work: a PTL page has no use for a ClubMode auth cookie,
   // and the rewrite has to happen before routing decides what this path is.
   const ptl = rewritePtlHost(request);

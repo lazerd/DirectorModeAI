@@ -6,6 +6,7 @@ import type { AuthorizeParams } from '@/lib/play/mcpAuth';
 
 /** Email → 6-digit code → back to Claude / ChatGPT. */
 export default function AuthorizeClient({ params, clientName, problem }: { params: AuthorizeParams; clientName: string; problem: string | null }) {
+  const boardroom = (params.resource ?? '').includes('/api/boardroom');
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
   const [sent, setSent] = useState(false);
@@ -41,9 +42,9 @@ export default function AuthorizeClient({ params, clientName, problem }: { param
           </>
         ) : (
           <>
-            <h1 className="mt-6 text-[30px] font-semibold leading-[1.1] tracking-tight">Connect Racquets IRL to {clientName}</h1>
+            <h1 className="mt-6 text-[30px] font-semibold leading-[1.1] tracking-tight">Connect {boardroom ? 'ClubMode Boardroom' : 'Racquets IRL'} to {clientName}</h1>
             <p className="mt-3 text-[16px] leading-relaxed" style={{ color: C.muted }}>
-              Sign in once with your email so {clientName} can create and run your games. Your players never need this: they just tap the game link.
+              {boardroom ? <>Sign in with the email your board secretary added, so {clientName} can read your club’s bylaws, approved minutes, decisions and (for finance roles) the approved Treasurer’s Brief. It can’t vote or change anything.</> : <>Sign in once with your email so {clientName} can create and run your games. Your players never need this: they just tap the game link.</>}
             </p>
             <section className="mt-6 rounded-3xl p-5" style={{ background: C.card, border: `1px solid ${C.line}` }}>
               {!sent ? (
@@ -67,7 +68,7 @@ export default function AuthorizeClient({ params, clientName, problem }: { param
               {err && <p className="mt-3 text-[14px] font-medium" style={{ color: '#b42318' }}>{err}</p>}
             </section>
             <p className="mt-4 text-[12px] leading-relaxed" style={{ color: C.muted }}>
-              {clientName} will be able to create, change and run games you organize. No password, and we never email your players from this. <a className="underline" href="/privacy">Privacy</a>
+              {boardroom ? <>Read-only. Executive-session material, draft minutes and how anyone voted are never shared. No password. </> : <>{clientName} will be able to create, change and run games you organize. No password, and we never email your players from this. </>}<a className="underline" href="/privacy">Privacy</a>
             </p>
           </>
         )}

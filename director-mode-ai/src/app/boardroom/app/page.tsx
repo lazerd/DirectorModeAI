@@ -1,0 +1,128 @@
+import Link from 'next/link';
+import { getSession, todayISO, votingDirectors } from '@/lib/boardroom/access';
+import { getSupabaseAdmin } from '@/lib/supabase/admin';
+import { tallyFor } from '@/lib/boardroom/motions';
+import { Badge, Card, Empty, fmtDate, fmtDateTime, STATUS_TONE, label } from '@/components/boardroom/kit';
+import { AskBox, PollCard } from '@/components/boardroom/HomeWidgets';
+
+export const dynamic = 'force-dynamic';
+
+export default async function Home() {
+  const s = await getSession();
+  if (!s) return null;
+  const db = getSupabaseAdmin();
+  const O = s.org.id;
+  const [{ data: meetings }, { data: motions }, { data: actions }, { data: brief }, { data: polls }, { data: decisions }] = await Promise.all([
+    db.from('br_meetings').select('id, title, starts_at, location, br_agenda_items(id, restricted)').eq('org_id', O).gte('starts_at', new Date(Date.now() - 3 * 3600_000).toISOString()).order('starts_at').limit(1),
+    db.from('br_motions').select('id, title, method, version, closes_at, restricted, category, amount_cents').eq('org_id', O).eq('status', 'open').order('closes_at'),
+    db.from('br_action_items').select('id, title, due_date, status, owner_id, br_people(name)').eq('org_id', O).neq('status', 'completed').order('due_date'),
+    s.can.finance ? db.from('br_briefs').select('id, insights, approved_at, br_fin_periods(label)').eq('org_id', O).eq('status', 'approved').order('created_at', { ascending: false }).limit(1).maybeSingle() : Promise.resolve({ data: null }),
+    db.from('br_polls').select('*').eq('org_id', O).order('created_at', { ascending: false }).limit(3),
+    db.from('br_decisions').select('id, title, decided_on, status').eq('org_id', O).eq('review_status', 'approved').eq('restricted', false).order('decided_on', { ascending: false }).limit(5),
+  ]);
+  const voters = await votingDirectors(O);
+  const iVote = voters.some((v) => v.id === s.person.id);
+  const open = await Promise.all((motions ?? []).filter((m) => !m.restricted || s.can.restricted).map(async (m) => {
+    const t = await tallyFor(m.id, m.version, m.method);
+    return { ...m, votedCount: t.voted.size, iVoted: t.voted.has(s.person.id) };
+  }));
+  const today = todayISO();
+  const mine = (actions ?? []).filter((a) => a.owner_id === s.person.id);
+  const overdue = (actions ?? []).filter((a) => a.due_date && a.due_date < today);
+  const pollData = await Promise.all((polls ?? []).map(async (p) => {
+    const [{ data: turnout }, { data: answers }] = await Promise.all([db.from('br_poll_turnout').select('person_id').eq('poll_id', p.id), db.from('br_poll_answers').select('option').eq('poll_id', p.id)]);
+    const counts: Record<string, number> = {};
+    for (const a of answers ?? []) counts[a.option] = (counts[a.option] ?? 0) + 1;
+    const answered = (turnout ?? []).some((t) => t.person_id === s.person.id);
+    return { ...p, answered, responses: turnout?.length ?? 0, counts: answered || p.status !== 'open' || s.can.manage ? counts : null };
+  }));
+  const next = meetings?.[0];
+  const needMe = open.filter((m) => iVote && !m.iVoted);
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#B08D57]">{s.org.name}</p>
+        <h1 className="font-br-serif text-3xl font-semibold">Good {greeting()}{s.person.id ? `, ${s.person.name.split(' ')[0]}` : ''}.</h1>
+        <p className="mt-1 text-[#5C5A55]">
+          {needMe.length ? <><b>{needMe.length}</b> vote{needMe.length === 1 ? '' : 's'} waiting on you. </> : 'You’re caught up on votes. '}
+          {next ? <>Next meeting {fmtDateTime(next.starts_at)}.</> : 'No meeting scheduled.'}
+        </p>
+      </div>
+
+      <AskBox />
+
+      <div className="grid gap-6 lg:grid-cols-3">
+        <Card title="Votes open" className="lg:col-span-2" action={<Link href="/boardroom/app/motions" className="text-sm font-semibold text-[#7A5C2E]">All motions →</Link>}>
+          {open.length === 0 ? <Empty>No votes open.</Empty> : (
+            <ul className="divide-y divide-[#EFE9DE]">
+              {open.map((m) => (
+                <li key={m.id} className="flex items-center justify-between gap-3 py-3">
+                  <div className="min-w-0">
+                    <Link href={`/boardroom/app/motions/${m.id}`} className="font-semibold hover:underline">{m.title}</Link>
+                    <p className="text-xs text-[#7A766C]">{label(m.method)} · {m.votedCount} of {voters.length} responded · closes {fmtDateTime(m.closes_at)}</p>
+                  </div>
+                  {iVote && (m.iVoted ? <Badge tone="green">Voted</Badge> : <Link href={`/boardroom/app/motions/${m.id}`} className="rounded-lg bg-[#0B1B2B] px-3 py-1.5 text-xs font-semibold text-white">Vote</Link>)}
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+
+        <Card title="Next meeting">
+          {next ? (
+            <div>
+              <p className="font-br-serif text-xl font-semibold">{next.title}</p>
+              <p className="text-sm text-[#5C5A55]">{fmtDateTime(next.starts_at)} · {next.location}</p>
+              <p className="mt-2 text-sm">{(next.br_agenda_items as any[]).filter((a) => !a.restricted || s.can.restricted).length} agenda items</p>
+              <Link href={`/boardroom/app/meetings#m-${next.id}`} className="mt-3 inline-block text-sm font-semibold text-[#7A5C2E]">Open the board packet →</Link>
+            </div>
+          ) : <Empty>No meeting scheduled.</Empty>}
+        </Card>
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-3">
+        {brief && (
+          <Card title={<>Treasurer’s Brief <span className="text-sm font-normal text-[#7A766C]">· {(brief as any).br_fin_periods?.label}</span></>} className="lg:col-span-2" action={<Link href="/boardroom/app/financials" className="text-sm font-semibold text-[#7A5C2E]">Full brief →</Link>}>
+            <ul className="space-y-3">
+              {((brief.insights as any[]) ?? []).slice(0, 3).map((i) => (
+                <li key={i.id} className="flex gap-3">
+                  <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${i.severity === 'act' ? 'bg-[#A24936]' : i.severity === 'watch' ? 'bg-[#C9962E]' : 'bg-[#5B7B6A]'}`} />
+                  <div><p className="text-sm font-semibold">{i.finding}</p><p className="text-sm text-[#5C5A55]">{i.action}</p></div>
+                </li>
+              ))}
+            </ul>
+          </Card>
+        )}
+        <Card title="Assignments" action={<Link href="/boardroom/app/actions" className="text-sm font-semibold text-[#7A5C2E]">All →</Link>}>
+          {overdue.length > 0 && <p className="mb-3 rounded-lg bg-[#FBF1EE] px-3 py-2 text-sm text-[#8E3A28]"><b>{overdue.length}</b> overdue across the board.</p>}
+          {mine.length === 0 ? <p className="text-sm text-[#7A766C]">Nothing assigned to you.</p> : (
+            <ul className="space-y-2">{mine.map((a) => <li key={a.id} className="text-sm"><span className="font-semibold">{a.title}</span><span className="block text-xs text-[#7A766C]">due {fmtDate(a.due_date)}</span></li>)}</ul>
+          )}
+        </Card>
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-2">
+        <Card title="Temperature checks" action={<span className="text-xs text-[#7A766C]">Non-binding · anonymous</span>}>
+          {pollData.length === 0 ? <Empty>No temperature checks.</Empty> : <div className="space-y-4">{pollData.map((p) => <PollCard key={p.id} poll={p} canAnswer={iVote} canManage={s.can.manage} voters={voters.length} />)}</div>}
+          <p className="mt-4 text-xs text-[#8A857B]">Temperature checks show where the board leans before a formal motion. They aren’t decisions, and who chose what is never stored.</p>
+        </Card>
+        <Card title="Recent decisions" action={<Link href="/boardroom/app/decisions" className="text-sm font-semibold text-[#7A5C2E]">Decision log →</Link>}>
+          <ul className="divide-y divide-[#EFE9DE]">
+            {(decisions ?? []).map((d) => (
+              <li key={d.id} className="flex items-center justify-between gap-3 py-2.5">
+                <div><p className="text-sm font-semibold">{d.title}</p><p className="text-xs text-[#7A766C]">{fmtDate(d.decided_on)}</p></div>
+                <Badge tone={STATUS_TONE[d.status]}>{label(d.status)}</Badge>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+function greeting() {
+  const h = Number(new Date().toLocaleString('en-US', { hour: 'numeric', hour12: false, timeZone: 'America/Los_Angeles' }));
+  return h < 12 ? 'morning' : h < 17 ? 'afternoon' : 'evening';
+}

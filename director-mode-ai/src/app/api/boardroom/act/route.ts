@@ -1,0 +1,415 @@
+import { NextResponse } from 'next/server';
+import { cookies } from 'next/headers';
+import { getSupabaseAdmin } from '@/lib/supabase/admin';
+import { AS_COOKIE, ORG_COOKIE, audit, getSession, votingDirectors, type Session } from '@/lib/boardroom/access';
+import { askTheClub } from '@/lib/boardroom/ask';
+import { castVote, closeMotion, nudgeNonVoters, preflightFor } from '@/lib/boardroom/motions';
+import { committeeRecommendation, draftMinutes, extractDecisions, extractRules, memberCommunication, onboardingBrief, suggestCategory } from '@/lib/boardroom/generate';
+import { parseSections } from '@/lib/boardroom/sections';
+import { importFinancials } from '@/lib/boardroom/finImport';
+import { buildBrief, capitalSnapshot } from '@/lib/boardroom/brief';
+import { fundingScenario, requiredContribution } from '@/lib/boardroom/reserve';
+import { ROLE_LABEL } from '@/lib/boardroom/access';
+import { isPlatformOwnerEmail } from '@/lib/platformOwner';
+
+/** On the demo board, prospects (acting as a persona) can vote, propose and ask, but not reshape the board or its books. */
+const DEMO_LOCKED = new Set(['person_save', 'role_end', 'doc_upload', 'rules_extract', 'rule_verify', 'reserve_settings', 'fin_import', 'fin_map', 'brief_stage', 'component_save', 'decision_status']);
+
+/**
+ * Every Boardroom write goes through here: one authenticated POST with an `op`.
+ * Each op checks the session's capabilities itself. Votes are cast only here, by a signed-in
+ * director pressing a button: never by a GET, an email link, or the AI connector.
+ */
+export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
+
+class Denied extends Error {}
+const need = (ok: boolean, msg = 'You don’t have permission to do that.') => { if (!ok) throw new Denied(msg); };
+const cents = (v: unknown) => (v === '' || v == null ? null : Math.round(Number(String(v).replace(/[$,]/g, '')) * 100));
+
+type Handler = (s: Session, b: any) => Promise<unknown>;
+
+const OPS: Record<string, Handler> = {
+  async switch_org(s, b) {
+    need(s.orgs.some((o) => o.id === b.org_id));
+    (await cookies()).set(ORG_COOKIE, b.org_id, { path: '/', httpOnly: true, sameSite: 'lax', maxAge: 60 * 60 * 24 * 365 });
+    (await cookies()).delete(AS_COOKIE);
+    return { ok: true };
+  },
+  async act_as(s, b) {
+    need(s.org.is_demo, 'Acting as someone else is only available on demo boards.');
+    if (!b.person_id) { (await cookies()).delete(AS_COOKIE); return { ok: true }; }
+    (await cookies()).set(AS_COOKIE, b.person_id, { path: '/', httpOnly: true, sameSite: 'lax', maxAge: 60 * 60 * 8 });
+    return { ok: true };
+  },
+
+  async ask(s, b) {
+    const q = String(b.question ?? '').trim().slice(0, 1000);
+    if (!q) throw new Error('Ask a question.');
+    return askTheClub(s, q);
+  },
+
+  /* ---------- motions ---------- */
+  async motion_suggest(s, b) { return suggestCategory(String(b.title ?? ''), String(b.body ?? '')); },
+  async motion_preflight(s, b) {
+    return preflightFor(s.org.id, { category: b.category, amount_cents: cents(b.amount), params: { dues_pct: b.dues_pct === '' || b.dues_pct == null ? null : Number(b.dues_pct) }, method: b.method });
+  },
+  async motion_create(s, b) {
+    need(s.can.vote || s.can.manage || s.can.gm, 'Only directors, the secretary or the GM can propose motions.');
+    const db = getSupabaseAdmin();
+    if (b.method !== 'written_consent' && !b.meeting_id) throw new Error('Pick the meeting this will be voted at. Outside a meeting, California law (Corp. Code §7211(b)) only allows board action by unanimous written consent.');
+    const params = { dues_pct: b.dues_pct === '' || b.dues_pct == null ? null : Number(b.dues_pct), rationale: b.rationale || null };
+    const pf = await preflightFor(s.org.id, { category: b.category, amount_cents: cents(b.amount), params, method: b.method });
+    const { data, error } = await db.from('br_motions').insert({
+      org_id: s.org.id, meeting_id: b.meeting_id || null, title: String(b.title).slice(0, 200), body: String(b.body).slice(0, 5000),
+      category: b.category, amount_cents: cents(b.amount), method: b.method, status: 'draft', preflight: pf, params,
+      restricted: !!b.restricted && s.can.restricted, created_by: s.person.id || null, moved_by: s.person.id || null,
+    }).select('id').single();
+    if (error) throw error;
+    await db.from('br_motion_versions').insert({ motion_id: data.id, version: 1, title: b.title, body: b.body, amount_cents: cents(b.amount), created_by: s.person.id || null });
+    await audit(s, 'motion_created', data.id, { title: b.title });
+    return { id: data.id };
+  },
+  async motion_amend(s, b) {
+    const db = getSupabaseAdmin();
+    const { data: m } = await db.from('br_motions').select('*').eq('id', b.id).eq('org_id', s.org.id).single();
+    if (m && m.method !== 'written_consent' && !m.meeting_id) throw new Error('Pick the meeting this will be voted at. Outside a meeting, California law (Corp. Code §7211(b)) only allows board action by unanimous written consent.');
+    need(!!m && (s.can.manage || m.created_by === s.person.id));
+    if (!['draft', 'open'].includes(m.status)) throw new Error('Only draft or open motions can be amended.');
+    const version = m.version + 1;
+    await db.from('br_motion_versions').insert({ motion_id: m.id, version, title: b.title, body: b.body, amount_cents: cents(b.amount), created_by: s.person.id || null });
+    const pf = await preflightFor(s.org.id, { category: m.category, amount_cents: cents(b.amount), params: m.params, method: m.method });
+    await db.from('br_motions').update({ title: b.title, body: b.body, amount_cents: cents(b.amount), version, preflight: pf }).eq('id', m.id);
+    await audit(s, 'motion_amended', m.id, { version, note: 'Earlier votes stay as history; directors vote again on the new text.' });
+    return { version };
+  },
+  async motion_open(s, b) {
+    need(s.can.manage, 'The president or secretary opens voting.');
+    const db = getSupabaseAdmin();
+    const { data: m } = await db.from('br_motions').select('*').eq('id', b.id).eq('org_id', s.org.id).single();
+    if (m.status !== 'draft') throw new Error('Already opened.');
+    const pf = await preflightFor(s.org.id, m);
+    if (pf.route === 'delegated') throw new Error('This is within management’s delegated authority; no board vote is needed.');
+    if (!pf.methodOk) throw new Error(pf.unresolved.join(' '));
+    const closes = b.closes_at ? new Date(b.closes_at).toISOString() : new Date(Date.now() + 5 * 86400000).toISOString();
+    await db.from('br_motions').update({ status: 'open', preflight: pf, opens_at: new Date().toISOString(), closes_at: closes }).eq('id', m.id);
+    await audit(s, 'motion_opened', m.id);
+    return { ok: true };
+  },
+  async vote(s, b) {
+    const ev = await castVote(s, b.id, b.choice, Number(b.version));
+    await audit(s, 'vote_cast', b.id, { version: b.version, method: 'portal' }); // the choice itself is not logged here
+    return { outcome: ev.result.outcome };
+  },
+  async motion_close(s, b) { need(s.can.manage); const r = await closeMotion(s, b.id, true); await audit(s, 'motion_closed', b.id, r ?? {}); return r; },
+  async motion_withdraw(s, b) {
+    const db = getSupabaseAdmin();
+    const { data: m } = await db.from('br_motions').select('created_by, status').eq('id', b.id).eq('org_id', s.org.id).single();
+    need(!!m && (s.can.manage || m.created_by === s.person.id));
+    await db.from('br_motions').update({ status: 'withdrawn', decided_at: new Date().toISOString() }).eq('id', b.id);
+    await audit(s, 'motion_withdrawn', b.id);
+    return { ok: true };
+  },
+  async nudge(s, b) { need(s.can.manage); const r = await nudgeNonVoters(s, b.id); await audit(s, 'nudged', b.id, r); return r; },
+  async recuse(s, b) {
+    const db = getSupabaseAdmin();
+    await db.from('br_recusals').upsert({ motion_id: b.id, person_id: s.person.id, reason: String(b.reason ?? '').slice(0, 300) || null });
+    await audit(s, 'recused', b.id);
+    return { ok: true };
+  },
+
+  /* ---------- polls ---------- */
+  async poll_create(s, b) {
+    need(s.can.vote || s.can.manage);
+    const options = String(b.options ?? '').split('\n').map((x) => x.trim()).filter(Boolean).slice(0, 6);
+    const { data } = await getSupabaseAdmin().from('br_polls').insert({ org_id: s.org.id, question: String(b.question).slice(0, 300), options: options.length >= 2 ? options : ['Support', 'Neutral', 'Oppose'], anonymous: b.anonymous !== false, created_by: s.person.id || null, closes_at: b.closes_at || null }).select('id').single();
+    return data;
+  },
+  async poll_answer(s, b) {
+    need(s.can.vote, 'Only voting directors answer temperature checks.');
+    const db = getSupabaseAdmin();
+    const { data: p } = await db.from('br_polls').select('*').eq('id', b.id).eq('org_id', s.org.id).single();
+    if (p.status !== 'open') throw new Error('This check is closed.');
+    if (!(p.options as string[]).includes(b.option)) throw new Error('Pick one of the options.');
+    const { error } = await db.from('br_poll_turnout').insert({ poll_id: p.id, person_id: s.person.id });
+    if (error) throw new Error('You already answered.');
+    await db.from('br_poll_answers').insert({ poll_id: p.id, option: b.option, person_id: p.anonymous ? null : s.person.id });
+    return { ok: true };
+  },
+  async poll_close(s, b) { need(s.can.manage); await getSupabaseAdmin().from('br_polls').update({ status: 'closed' }).eq('id', b.id).eq('org_id', s.org.id); return { ok: true }; },
+
+  /* ---------- meetings & minutes ---------- */
+  async meeting_create(s, b) {
+    need(s.can.manage);
+    const { data } = await getSupabaseAdmin().from('br_meetings').insert({ org_id: s.org.id, kind: b.kind || 'regular', title: b.title || 'Board Meeting', starts_at: new Date(b.starts_at).toISOString(), location: b.location || null }).select('id').single();
+    await audit(s, 'meeting_created', data!.id);
+    return data;
+  },
+  async agenda_add(s, b) {
+    need(s.can.manage);
+    const db = getSupabaseAdmin();
+    const { count } = await db.from('br_agenda_items').select('id', { count: 'exact', head: true }).eq('meeting_id', b.meeting_id);
+    await db.from('br_agenda_items').insert({ org_id: s.org.id, meeting_id: b.meeting_id, ord: (count ?? 0) + 1, title: b.title, kind: b.kind || 'discussion', presenter: b.presenter || null, body: b.body || null, restricted: !!b.restricted });
+    return { ok: true };
+  },
+  async attendance(s, b) {
+    need(s.can.manage);
+    const db = getSupabaseAdmin();
+    await db.from('br_attendance').upsert({ meeting_id: b.meeting_id, person_id: b.person_id, present: !!b.present });
+    return { ok: true };
+  },
+  async minutes_draft(s, b) {
+    need(s.can.secretary);
+    const db = getSupabaseAdmin();
+    const { data: mt } = await db.from('br_meetings').select('*').eq('id', b.meeting_id).eq('org_id', s.org.id).single();
+    const voters = await votingDirectors(s.org.id);
+    const { data: att } = await db.from('br_attendance').select('person_id, present').eq('meeting_id', mt.id);
+    const present = new Set((att ?? []).filter((a) => a.present).map((a) => a.person_id));
+    const { data: motions } = await db.from('br_motions').select('title, body, status, result, method, restricted').eq('meeting_id', mt.id);
+    const r = await draftMinutes({
+      org: s.org.name, title: mt.title, date: new Date(mt.starts_at).toLocaleDateString('en-US', { dateStyle: 'long' }),
+      attendees: voters.filter((v) => present.has(v.id)).map((v) => v.name), absent: voters.filter((v) => !present.has(v.id)).map((v) => v.name),
+      notes: String(b.notes ?? ''), motions: (motions ?? []).filter((m) => !m.restricted).map((m) => ({ title: m.title, body: m.body, status: m.status, tally: (m.result as any)?.tally, method: m.method })),
+    });
+    const { data } = await db.from('br_minutes').insert({ org_id: s.org.id, meeting_id: mt.id, meeting_date: mt.starts_at.slice(0, 10), title: `${mt.title}, ${new Date(mt.starts_at).toLocaleDateString('en-US', { dateStyle: 'long' })}`, body: r.text, status: 'draft' }).select('id').single();
+    await audit(s, 'minutes_drafted', data!.id);
+    return { id: data!.id };
+  },
+  async minutes_save(s, b) {
+    need(s.can.secretary);
+    const db = getSupabaseAdmin();
+    const { data: m } = await db.from('br_minutes').select('*').eq('id', b.id).eq('org_id', s.org.id).single();
+    if (m.status === 'approved') {
+      // Approved minutes are corrected by a new version, never edited in place.
+      const { data } = await db.from('br_minutes').insert({ org_id: s.org.id, meeting_id: m.meeting_id, meeting_date: m.meeting_date, title: m.title, body: String(b.body), status: 'draft', version: m.version + 1 }).select('id').single();
+      return { id: data!.id, newVersion: true };
+    }
+    await db.from('br_minutes').update({ body: String(b.body), title: b.title ?? m.title }).eq('id', m.id);
+    return { id: m.id };
+  },
+  async minutes_add(s, b) {
+    need(s.can.secretary);
+    const { data } = await getSupabaseAdmin().from('br_minutes').insert({ org_id: s.org.id, meeting_date: b.meeting_date, title: b.title, body: b.body, status: b.approved ? 'approved' : 'draft', approved_at: b.approved ? new Date().toISOString() : null }).select('id').single();
+    await audit(s, 'minutes_added', data!.id);
+    return data;
+  },
+  async minutes_approve(s, b) {
+    need(s.can.secretary);
+    const db = getSupabaseAdmin();
+    const { data: m } = await db.from('br_minutes').select('*').eq('id', b.id).eq('org_id', s.org.id).single();
+    await db.from('br_minutes').update({ status: 'approved', approved_at: new Date().toISOString() }).eq('id', m.id);
+    await audit(s, 'minutes_approved', m.id);
+    return { ok: true };
+  },
+  async minutes_extract(s, b) {
+    need(s.can.secretary);
+    const db = getSupabaseAdmin();
+    const { data: m } = await db.from('br_minutes').select('*').eq('id', b.id).eq('org_id', s.org.id).single();
+    const r = await extractDecisions(m.body, m.meeting_date);
+    for (const d of r.decisions) {
+      await db.from('br_decisions').insert({ org_id: s.org.id, title: d.title, resolution: d.resolution, rationale: d.rationale, decided_on: m.meeting_date, status: ['adopted', 'defeated', 'withdrawn'].includes(d.status) ? d.status : 'adopted', review_status: 'pending', minutes_id: m.id, source_excerpt: d.source_excerpt, tally: d.tally, amount_cents: d.amount_dollars ? Math.round(d.amount_dollars * 100) : null, tags: d.tags ?? [] });
+    }
+    return { found: r.decisions.length, dropped: r.dropped };
+  },
+
+  /* ---------- decisions & actions ---------- */
+  async decision_review(s, b) {
+    need(s.can.secretary);
+    const db = getSupabaseAdmin();
+    if (b.reject) await db.from('br_decisions').delete().eq('id', b.id).eq('org_id', s.org.id).eq('review_status', 'pending');
+    else await db.from('br_decisions').update({ review_status: 'approved' }).eq('id', b.id).eq('org_id', s.org.id);
+    await audit(s, b.reject ? 'decision_rejected' : 'decision_approved', b.id);
+    return { ok: true };
+  },
+  async decision_status(s, b) {
+    need(s.can.secretary);
+    const db = getSupabaseAdmin();
+    await db.from('br_decisions').update({ status: b.status, superseded_by: b.superseded_by || null }).eq('id', b.id).eq('org_id', s.org.id);
+    await audit(s, 'decision_status', b.id, { status: b.status });
+    return { ok: true };
+  },
+  async decision_add(s, b) {
+    need(s.can.secretary);
+    const { data } = await getSupabaseAdmin().from('br_decisions').insert({ org_id: s.org.id, title: b.title, resolution: b.resolution, rationale: b.rationale || null, decided_on: b.decided_on, status: b.status || 'adopted', tags: String(b.tags ?? '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean), amount_cents: cents(b.amount) }).select('id').single();
+    return data;
+  },
+  async action_save(s, b) {
+    const db = getSupabaseAdmin();
+    const row = { title: b.title, owner_id: b.owner_id || null, due_date: b.due_date || null, status: b.status || 'open', notes: b.notes || null, budget_cents: cents(b.budget), spent_cents: cents(b.spent), completed_at: b.status === 'completed' ? new Date().toISOString() : null };
+    if (b.id) {
+      const { data: a } = await db.from('br_action_items').select('owner_id').eq('id', b.id).eq('org_id', s.org.id).single();
+      need(!!a && (s.can.manage || a.owner_id === s.person.id));
+      await db.from('br_action_items').update(row).eq('id', b.id);
+    } else {
+      need(s.can.manage || s.can.vote || s.can.gm);
+      await db.from('br_action_items').insert({ org_id: s.org.id, ...row });
+    }
+    return { ok: true };
+  },
+  async conflict_disclose(s, b) {
+    need(!!s.person.id, 'Disclosures are made by board members.');
+    await getSupabaseAdmin().from('br_conflicts').upsert({ org_id: s.org.id, person_id: s.person.id, year: new Date().getFullYear(), disclosure: String(b.disclosure).slice(0, 2000) }, { onConflict: 'org_id,person_id,year' });
+    await audit(s, 'conflict_disclosed');
+    return { ok: true };
+  },
+
+  /* ---------- governing documents ---------- */
+  async doc_upload(s, b) {
+    need(s.can.secretary);
+    const db = getSupabaseAdmin();
+    const text = String(b.text ?? '');
+    if (text.length < 200) throw new Error('Paste the full document text.');
+    const secs = parseSections(text);
+    if (secs.length < 3) throw new Error('Couldn’t find section headings in that text. Check that headings are on their own lines.');
+    let docId = b.document_id;
+    if (!docId) {
+      const { data } = await db.from('br_documents').insert({ org_id: s.org.id, kind: b.kind || 'bylaws', title: b.title || 'Bylaws', precedence: b.kind === 'policy' ? 40 : b.kind === 'rules' ? 50 : 20 }).select('id').single();
+      docId = data!.id;
+    }
+    const eff = b.effective_from || new Date().toISOString().slice(0, 10);
+    // The previous version stops the day before the new one takes effect; history stays queryable.
+    const prevEnd = new Date(new Date(eff).getTime() - 86400000).toISOString().slice(0, 10);
+    await db.from('br_doc_versions').update({ effective_to: prevEnd }).eq('document_id', docId).is('effective_to', null);
+    const { data: ver } = await db.from('br_doc_versions').insert({ org_id: s.org.id, document_id: docId, version_label: b.version_label || `Version of ${eff}`, adopted_date: b.adopted_date || null, effective_from: eff, status: 'verified', source_text: text, uploaded_by: s.person.id || null }).select('id').single();
+    for (let i = 0; i < secs.length; i += 50) await db.from('br_sections').insert(secs.slice(i, i + 50).map((x) => ({ org_id: s.org.id, document_id: docId, version_id: ver!.id, ref: x.ref, heading: x.heading, body: x.body, ord: x.ord })));
+    await audit(s, 'document_uploaded', ver!.id, { sections: secs.length });
+    return { sections: secs.length, version_id: ver!.id };
+  },
+  async rules_extract(s, b) {
+    need(s.can.secretary);
+    const db = getSupabaseAdmin();
+    const { data: secs } = await db.from('br_sections').select('ref, body').eq('version_id', b.version_id).eq('org_id', s.org.id).order('ord');
+    const r = await extractRules(secs ?? []);
+    for (const x of r.rules) await db.from('br_rules').upsert({ org_id: s.org.id, key: x.key, label: x.label, route: x.route, params: x.params ?? {}, section_ref: x.section_ref, quote: x.quote, status: 'extracted' }, { onConflict: 'org_id,key' });
+    return { found: r.rules.length, dropped: r.dropped };
+  },
+  async rule_verify(s, b) {
+    need(s.can.secretary);
+    await getSupabaseAdmin().from('br_rules').update({ status: 'verified', verified_by: s.person.id || null }).eq('id', b.id).eq('org_id', s.org.id);
+    await audit(s, 'rule_verified', b.id);
+    return { ok: true };
+  },
+
+  /* ---------- finance & capital ---------- */
+  async fin_import(s, b) {
+    need(s.can.treasurer || s.can.manage);
+    const db = getSupabaseAdmin();
+    const parsed = importFinancials(String(b.csv ?? ''), b.statement || 'auto');
+    if (!parsed.lines.length) throw new Error('No account lines found. The CSV needs an account column and an amount column.');
+    const { data: per } = await db.from('br_fin_periods').insert({ org_id: s.org.id, label: b.label, period_start: b.period_start, period_end: b.period_end, source_note: b.source_note || 'CSV upload' }).select('id').single();
+    await db.from('br_fin_lines').insert(parsed.lines.map((l) => ({ org_id: s.org.id, period_id: per!.id, ...l, mapping_approved: false })));
+    await audit(s, 'financials_imported', per!.id, { lines: parsed.lines.length });
+    return { period_id: per!.id, lines: parsed.lines.length, skipped: parsed.skipped };
+  },
+  async fin_map(s, b) {
+    need(s.can.treasurer || s.can.manage);
+    const db = getSupabaseAdmin();
+    for (const m of (b.mappings ?? []) as { id: string; category: string | null }[]) await db.from('br_fin_lines').update({ category: m.category || null, mapping_approved: true }).eq('id', m.id).eq('org_id', s.org.id);
+    return { ok: true };
+  },
+  async brief_build(s, b) { need(s.can.treasurer || s.can.manage); return { id: await buildBrief(s.org.id, b.period_id) }; },
+  async brief_stage(s, b) {
+    const db = getSupabaseAdmin();
+    const { data: br } = await db.from('br_briefs').select('*').eq('id', b.id).eq('org_id', s.org.id).single();
+    if (b.stage === 'management_review') { need(s.can.treasurer || s.can.manage); await db.from('br_briefs').update({ status: 'management_review' }).eq('id', br.id); }
+    if (b.stage === 'gm_note') { need(s.can.gm); await db.from('br_briefs').update({ gm_note: String(b.note ?? '').slice(0, 3000) }).eq('id', br.id); }
+    if (b.stage === 'approved') {
+      need(s.can.treasurer || s.can.owner, 'The treasurer approves the brief.');
+      await db.from('br_briefs').update({ status: 'approved', approved_by: s.person.id || null, approved_at: new Date().toISOString() }).eq('id', br.id);
+      await db.from('br_fin_periods').update({ status: 'approved' }).eq('id', br.period_id);
+    }
+    await audit(s, `brief_${b.stage}`, br.id);
+    return { ok: true };
+  },
+  async component_save(s, b) {
+    need(s.can.treasurer || s.can.gm || s.can.manage);
+    const db = getSupabaseAdmin();
+    const row = { name: b.name, category: b.category || 'facility', install_year: Number(b.install_year), useful_life: Number(b.useful_life), remaining_life_override: b.remaining_life_override === '' || b.remaining_life_override == null ? null : Number(b.remaining_life_override), cost_cents: cents(b.cost) ?? 0, condition: b.condition || 'fair', notes: b.notes || null, cost_source: b.cost_source || null, cost_year: new Date().getFullYear() };
+    if (b.delete && b.id) await db.from('br_components').delete().eq('id', b.id).eq('org_id', s.org.id);
+    else if (b.id) await db.from('br_components').update(row).eq('id', b.id).eq('org_id', s.org.id);
+    else await db.from('br_components').insert({ org_id: s.org.id, ...row });
+    return { ok: true };
+  },
+  async reserve_settings(s, b) {
+    need(s.can.treasurer || s.can.manage);
+    await getSupabaseAdmin().from('br_reserve_settings').upsert({ org_id: s.org.id, reserve_cents: cents(b.reserve) ?? 0, committed_cents: cents(b.committed) ?? 0, annual_contribution_cents: cents(b.contribution) ?? 0, floor_cents: cents(b.floor) ?? 0, inflation_pct: Number(b.inflation_pct ?? 3), interest_pct: Number(b.interest_pct ?? 1), member_units: Number(b.member_units ?? 0), as_of: new Date().toISOString().slice(0, 10) });
+    return { ok: true };
+  },
+  async scenario(s, b) {
+    need(s.can.finance);
+    const cap = await capitalSnapshot(s.org.id);
+    const st = cap.settings;
+    const f = fundingScenario({ reserve_cents: st?.reserve_cents ?? 0, committed_cents: st?.committed_cents ?? 0, quote_cents: cents(b.quote) ?? 0, floor_cents: st?.floor_cents ?? 0, units: st?.member_units ?? 0, months: Number(b.months || 12) });
+    const needed = st ? requiredContribution(cap.components as any, st, cap.year) : null;
+    return { ...f, requiredAnnualContribution: needed };
+  },
+
+  /* ---------- AI drafting ---------- */
+  async gen_member_comm(s, b) {
+    need(s.can.gm || s.can.manage);
+    const { data: d } = await getSupabaseAdmin().from('br_decisions').select('*').eq('id', b.decision_id).eq('org_id', s.org.id).single();
+    if (d.restricted) throw new Error('Executive-session decisions are not written up for members.');
+    return memberCommunication({ org: s.org.name, decision: d.title, resolution: d.resolution, rationale: d.rationale, amount: d.amount_cents ? `$${(d.amount_cents / 100).toLocaleString('en-US')}` : null, facts: String(b.facts ?? ''), audience: b.audience || 'All members' });
+  },
+  async gen_onboarding(s, b) {
+    const db = getSupabaseAdmin();
+    const target = b.person_id || s.person.id;
+    need(target === s.person.id || s.can.manage);
+    const [{ data: p }, { data: roles }, { data: rules }, { data: decs }, { data: acts }, { data: brief }, { data: mtgs }] = await Promise.all([
+      db.from('br_people').select('name').eq('id', target).single(),
+      db.from('br_roles').select('role, committee').eq('person_id', target),
+      db.from('br_rules').select('label, section_ref, quote').eq('org_id', s.org.id).eq('status', 'verified'),
+      db.from('br_decisions').select('title, decided_on, status, resolution').eq('org_id', s.org.id).eq('review_status', 'approved').eq('restricted', false).in('status', ['adopted', 'amended']).order('decided_on', { ascending: false }).limit(25),
+      db.from('br_action_items').select('title, due_date, status').eq('org_id', s.org.id).neq('status', 'completed'),
+      db.from('br_briefs').select('insights').eq('org_id', s.org.id).eq('status', 'approved').order('created_at', { ascending: false }).limit(1).maybeSingle(),
+      db.from('br_meetings').select('title, starts_at').eq('org_id', s.org.id).gte('starts_at', new Date().toISOString()).order('starts_at').limit(4),
+    ]);
+    return onboardingBrief({
+      org: s.org.name, name: p!.name, role: (roles ?? []).map((r) => (ROLE_LABEL[r.role] ?? r.role) + (r.committee ? ` (${r.committee})` : '')).join(', '),
+      governance: (rules ?? []).map((r) => `${r.label}: "${r.quote}" (${r.section_ref})`).join('\n'),
+      decisions: (decs ?? []).map((d) => `${d.decided_on} ${d.title}: ${d.resolution}`).join('\n'),
+      actions: (acts ?? []).map((a) => `${a.title} (due ${a.due_date ?? 'n/a'}, ${a.status})`).join('\n'),
+      finance: s.can.finance ? ((brief?.insights as any[]) ?? []).map((i) => i.finding).join('\n') : '(not shared with this role)',
+      calendar: (mtgs ?? []).map((m) => `${m.title} ${new Date(m.starts_at).toDateString()}`).join('\n'),
+    });
+  },
+  async gen_committee(s, b) { return committeeRecommendation({ org: s.org.name, committee: String(b.committee ?? 'Committee'), notes: String(b.notes ?? '') }); },
+
+  /* ---------- people ---------- */
+  async person_save(s, b) {
+    need(s.can.manage);
+    const db = getSupabaseAdmin();
+    const email = String(b.email ?? '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Enter a valid email.');
+    const { data: p } = await db.from('br_people').upsert({ org_id: s.org.id, email, name: String(b.name).trim() }, { onConflict: 'org_id,email' }).select('id').single();
+    if (b.role) await db.from('br_roles').insert({ org_id: s.org.id, person_id: p!.id, role: b.role, voting: ['president', 'vice_president', 'secretary', 'treasurer', 'director'].includes(b.role), committee: b.committee || null, term_start: b.term_start || new Date().toISOString().slice(0, 10), term_end: b.term_end || null });
+    await audit(s, 'person_saved', p!.id, { role: b.role });
+    return { id: p!.id };
+  },
+  async role_end(s, b) {
+    need(s.can.manage);
+    const end = b.term_end || new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+    await getSupabaseAdmin().from('br_roles').update({ term_end: end }).eq('id', b.id).eq('org_id', s.org.id);
+    await audit(s, 'role_ended', b.id, { term_end: end });
+    return { ok: true };
+  },
+};
+
+export async function POST(req: Request) {
+  let b: any;
+  try { b = await req.json(); } catch { return NextResponse.json({ error: 'Bad request' }, { status: 400 }); }
+  const s = await getSession();
+  if (!s) return NextResponse.json({ error: 'Sign in with the email your board secretary added.' }, { status: 401 });
+  const fn = OPS[b?.op];
+  if (!fn) return NextResponse.json({ error: 'Unknown action.' }, { status: 400 });
+  if (s.org.is_demo && DEMO_LOCKED.has(b.op) && !isPlatformOwnerEmail(s.email)) {
+    return NextResponse.json({ error: 'That’s switched off on the demo board so it stays the same for everyone. On your own club’s Boardroom it works.' }, { status: 403 });
+  }
+  try {
+    return NextResponse.json((await fn(s, b)) ?? { ok: true });
+  } catch (e: any) {
+    const status = e instanceof Denied ? 403 : 400;
+    if (!(e instanceof Denied)) console.error('[boardroom]', b.op, e?.message ?? e);
+    return NextResponse.json({ error: e?.message ?? 'Something went wrong.' }, { status });
+  }
+}

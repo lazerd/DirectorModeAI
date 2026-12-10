@@ -60,6 +60,7 @@ const HIDDEN = [
   // Premier Tennis League draft board belongs to a different product.
   '/ptl',
   '/racquetsirl',
+  '/boardroom',
   '/invite',
   '/join',
   '/event',

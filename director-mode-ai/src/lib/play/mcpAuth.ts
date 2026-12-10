@@ -99,7 +99,12 @@ export async function getClient(clientId: string): Promise<{ client_id: string; 
 export type AuthorizeParams = {
   response_type: string; client_id: string; redirect_uri: string; code_challenge: string;
   code_challenge_method: string; state?: string | null; scope?: string | null;
+  /** RFC 8707 resource indicator: which MCP server the client is connecting (Racquets IRL or Boardroom). */
+  resource?: string | null;
 };
+
+/** The product a sign-in is for, from the resource the client asked for. */
+export const productFor = (p: { resource?: string | null }) => ((p.resource ?? '').includes('/api/boardroom') ? 'ClubMode Boardroom' : 'Racquets IRL');
 
 /** Checks every authorize parameter. Returns the client's display name. */
 export async function checkAuthorize(p: AuthorizeParams): Promise<{ clientName: string }> {
@@ -120,7 +125,7 @@ export function friendlyClient(name: string | null, redirect: string): string {
 
 /* ---------------- the emailed code ---------------- */
 
-export async function sendLoginCode(emailRaw: string, ip: string | null, clientName: string): Promise<void> {
+export async function sendLoginCode(emailRaw: string, ip: string | null, clientName: string, product = 'Racquets IRL'): Promise<void> {
   const email = normEmail(emailRaw);
   if (!validEmail(email)) throw new OAuthError('invalid_email', 'That email doesn’t look right.');
   const db = getSupabaseAdmin();
@@ -136,13 +141,13 @@ export async function sendLoginCode(emailRaw: string, ip: string | null, clientN
   const { error } = await db.from('mcp_login_codes').insert({ email, code_hash: sha(`${email}:${code}`), ip, expires_at: minutes(CODE_TTL_MIN) });
   if (error) throw error;
   const r = await sendBilledEmail(null, {
-    to: email, platformPaid: true, operational: true, fromName: 'Racquets IRL',
-    subject: `${code} is your Racquets IRL code`,
+    to: email, platformPaid: true, operational: true, fromName: product,
+    subject: `${code} is your ${product} code`,
     html: `<div style="font-family:system-ui,sans-serif;font-size:16px;color:#111">
-      <p>Your code to connect Racquets IRL to ${clientName}:</p>
+      <p>Your code to connect ${product} to ${clientName}:</p>
       <p style="font-size:32px;font-weight:700;letter-spacing:6px;margin:16px 0">${code}</p>
       <p style="color:#555">It expires in ${CODE_TTL_MIN} minutes. If you didn’t ask for it, ignore this email.</p></div>`,
-    text: `Your code to connect Racquets IRL to ${clientName}: ${code}\nIt expires in ${CODE_TTL_MIN} minutes. If you didn't ask for it, ignore this email.`,
+    text: `Your code to connect ${product} to ${clientName}: ${code}\nIt expires in ${CODE_TTL_MIN} minutes. If you didn't ask for it, ignore this email.`,
   });
   if (!r.sent) throw new OAuthError('send_failed', 'We couldn’t send the email. Check the address and try again.', 502);
 }

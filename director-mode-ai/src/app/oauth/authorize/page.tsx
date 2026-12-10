@@ -14,7 +14,7 @@ export default async function AuthorizePage({ searchParams }: { searchParams: Re
   const params: AuthorizeParams = {
     response_type: one('response_type'), client_id: one('client_id'), redirect_uri: one('redirect_uri'),
     code_challenge: one('code_challenge'), code_challenge_method: one('code_challenge_method') || 'S256',
-    state: one('state') || null, scope: one('scope') || null,
+    state: one('state') || null, scope: one('scope') || null, resource: one('resource') || null,
   };
   let clientName = '';
   let problem: string | null = null;

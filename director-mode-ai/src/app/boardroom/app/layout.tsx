@@ -1,0 +1,69 @@
+import Link from 'next/link';
+import { redirect } from 'next/navigation';
+import { currentUser, getSession, ROLE_LABEL } from '@/lib/boardroom/access';
+import { getSupabaseAdmin } from '@/lib/supabase/admin';
+import { BoardNav, OrgSwitcher, ActAsBar } from '@/components/boardroom/Shell';
+
+export const dynamic = 'force-dynamic';
+export const metadata = { robots: { index: false } };
+
+export default async function AppLayout({ children }: { children: React.ReactNode }) {
+  const user = await currentUser();
+  if (!user) redirect('/login?next=/boardroom/app');
+  const s = await getSession();
+  if (!s) {
+    return (
+      <main className="mx-auto max-w-xl px-6 py-24 text-center">
+        <p className="font-br-serif text-3xl font-semibold">You’re not on a board yet.</p>
+        <p className="mt-3 text-[#5C5A55]">You’re signed in as <b>{user.email}</b>. Ask your board secretary to add this email to your club’s Boardroom, or start one for your club.</p>
+        <div className="mt-6 flex justify-center gap-3">
+          <Link href="/boardroom#start" className="rounded-lg bg-[#0B1B2B] px-4 py-2 text-sm font-semibold text-white">Start your club’s Boardroom</Link>
+          <Link href="/boardroom" className="rounded-lg px-4 py-2 text-sm font-semibold ring-1 ring-[#D9D1C2]">About Boardroom</Link>
+        </div>
+      </main>
+    );
+  }
+  let personas: { id: string; name: string; role: string }[] = [];
+  if (s.org.is_demo && (s.can.owner || s.actingAs || s.roles.some((r) => r.role === 'guest' || r.role === 'admin'))) {
+    const { data } = await getSupabaseAdmin().from('br_people').select('id, name, br_roles(role)').eq('org_id', s.org.id).eq('is_demo_persona', true).order('name');
+    personas = (data ?? []).map((p: any) => ({ id: p.id, name: p.name, role: ROLE_LABEL[p.br_roles?.find((r: any) => r.role !== 'committee_member')?.role] ?? '' }));
+  }
+  const roleText = s.roles.filter((r) => r.role !== 'committee_member').map((r) => ROLE_LABEL[r.role] ?? r.role).join(', ') || 'Member';
+
+  return (
+    <div className="flex min-h-screen">
+      <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col overflow-y-auto border-r border-[#E4DDD0] bg-[#0B1B2B] text-white lg:flex">
+        <Link href="/boardroom/app" className="flex items-center gap-2.5 px-5 pb-4 pt-6">
+          <Mark />
+          <span className="leading-tight"><span className="block font-br-serif text-lg font-semibold">Boardroom</span><span className="block text-[10px] uppercase tracking-[0.2em] text-[#C9B48C]">by ClubMode</span></span>
+        </Link>
+        <div className="px-3"><OrgSwitcher orgs={s.orgs} current={s.org.id} /></div>
+        <BoardNav finance={s.can.finance} />
+        <div className="mt-auto border-t border-white/10 px-5 py-4 text-xs">
+          <p className="font-semibold">{s.person.name}</p>
+          <p className="text-white/60">{roleText}</p>
+          <Link href="/boardroom/app/connect" className="mt-2 inline-block text-[#C9B48C] hover:underline">Connect Claude or ChatGPT →</Link>
+        </div>
+      </aside>
+      <div className="min-w-0 flex-1 lg:pl-64">
+        <div className="lg:hidden"><BoardNav finance={s.can.finance} mobile /></div>
+        {s.org.is_demo && (
+          <div className="border-b border-[#E3D2B0] bg-[#F3EAD9] px-6 py-2 text-xs text-[#6B4F22]">
+            <b>Demo board.</b> {s.org.settings?.demo_note ?? 'Fictional board members and records.'}
+            {personas.length > 0 && <ActAsBar personas={personas} acting={s.actingAs ? s.person.id : null} />}
+          </div>
+        )}
+        <main className="mx-auto max-w-6xl px-5 py-8 lg:px-10">{children}</main>
+      </div>
+    </div>
+  );
+}
+
+function Mark() {
+  return (
+    <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden>
+      <rect x="1" y="1" width="30" height="30" rx="7" fill="#B08D57" />
+      <path d="M8 22h16M10 22V13m4 9V13m4 9V13m4 9V13M7 12l9-5 9 5" stroke="#0B1B2B" strokeWidth="2" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}

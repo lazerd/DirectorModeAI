@@ -120,6 +120,8 @@ const PUBLIC_PREFIXES = [
   '/oauth',
   // The RacquetsIRL demo stands alone: none of the ClubMode suite on it.
   '/racquetsirl',
+  // Boardroom (board governance) is its own product with its own navigation.
+  '/boardroom',
   // --- marketing and auth: a stranger from a cold email should never see the
   // director rail, and on a phone its floating opener sat on top of the logo.
   '/pricing',

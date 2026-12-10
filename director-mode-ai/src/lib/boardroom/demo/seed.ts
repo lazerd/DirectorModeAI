@@ -1,0 +1,186 @@
+import { getSupabaseAdmin } from '@/lib/supabase/admin';
+import { parseSections } from '../sections';
+import { guessCategory } from '../usfrc';
+import { SH_RULES } from './sleepyHollowRules';
+
+/**
+ * The Sleepy Hollow demo board. The bylaws and the governing rules are REAL (Sleepy Hollow
+ * Recreational Association bylaws approved 11/17/2020). The board members, decisions, minutes,
+ * votes and financial package are FICTIONAL demo material, marked as such, scaled to the club's
+ * public 2024 Form 990. Re-running replaces the demo board entirely.
+ */
+
+export const DEMO_SLUG = 'sleepy-hollow-demo';
+
+const PEOPLE: { key: string; name: string; role: string; voting: boolean; committee?: string }[] = [
+  { key: 'pres', name: 'Pat Rivera', role: 'president', voting: true },
+  { key: 'vp', name: 'Jordan Lee', role: 'vice_president', voting: true },
+  { key: 'sec', name: 'Casey Brooks', role: 'secretary', voting: true },
+  { key: 'tres', name: 'Morgan Ellis', role: 'treasurer', voting: true },
+  { key: 'd1', name: 'Taylor Kim', role: 'director', voting: true, committee: 'Facilities' },
+  { key: 'd2', name: 'Riley Chen', role: 'director', voting: true, committee: 'Membership' },
+  { key: 'd3', name: 'Sam Ortiz', role: 'director', voting: true, committee: 'Tennis' },
+  { key: 'd4', name: 'Drew Patel', role: 'director', voting: true, committee: 'Aquatics' },
+  { key: 'd5', name: 'Avery Stone', role: 'director', voting: true, committee: 'Finance' },
+  { key: 'gm', name: 'Chris Walker', role: 'gm', voting: false },
+];
+
+const d = (s: string) => s;
+const $ = (n: number) => Math.round(n * 100);
+
+export async function seedSleepyHollowDemo(bylawsText: string) {
+  const db = getSupabaseAdmin();
+  const { data: old } = await db.from('br_orgs').select('id').eq('slug', DEMO_SLUG).maybeSingle();
+  if (old) await db.from('br_orgs').delete().eq('id', old.id);
+
+  const { data: org, error: oe } = await db.from('br_orgs').insert({
+    name: 'Sleepy Hollow (Demo)', slug: DEMO_SLUG, legal_name: 'Sleepy Hollow Recreational Association, Inc.',
+    entity_form: 'ca_mutual_benefit', state: 'CA', tax_status: '501c7', ein: '941348860', is_demo: true,
+    settings: { club_type: 'swim_tennis', demo_note: 'Real bylaws (approved 11/17/2020). Board, decisions, minutes, votes and financials are fictional demo material.' },
+  }).select('*').single();
+  if (oe) throw oe;
+  const O = org.id;
+
+  const pid: Record<string, string> = {};
+  for (const p of PEOPLE) {
+    const email = `${p.name.toLowerCase().replace(/[^a-z]+/g, '.')}@example.com`;
+    const { data } = await db.from('br_people').insert({ org_id: O, name: p.name, email, is_demo_persona: true }).select('id').single();
+    pid[p.key] = data!.id;
+    await db.from('br_roles').insert({ org_id: O, person_id: data!.id, role: p.role, voting: p.voting, committee: p.committee ?? null, term_start: '2024-10-15', term_end: '2027-10-14' });
+    if (p.committee) await db.from('br_roles').insert({ org_id: O, person_id: data!.id, role: 'committee_member', voting: false, committee: p.committee, term_start: '2024-10-15', term_end: '2027-10-14' });
+  }
+
+  // Governing documents
+  const { data: doc } = await db.from('br_documents').insert({ org_id: O, kind: 'bylaws', title: 'Bylaws', precedence: 20 }).select('id').single();
+  const { data: ver } = await db.from('br_doc_versions').insert({ org_id: O, document_id: doc!.id, version_label: 'Amended November 17, 2020', adopted_date: '2020-11-17', effective_from: '2020-11-17', status: 'verified', source_text: bylawsText }).select('id').single();
+  const secs = parseSections(bylawsText);
+  for (let i = 0; i < secs.length; i += 50) {
+    await db.from('br_sections').insert(secs.slice(i, i + 50).map((s) => ({ org_id: O, document_id: doc!.id, version_id: ver!.id, ref: s.ref, heading: s.heading, body: s.body, ord: s.ord })));
+  }
+  const rules = [...SH_RULES, {
+    key: 'delegated_spend', label: 'GM spending authority (board resolution)', route: 'delegated', status: 'verified',
+    params: { limit_cents: $(7500) }, section_ref: 'Board resolution, Aug 12, 2025 (demo)',
+    quote: 'The General Manager may approve unbudgeted purchases and contracts up to $7,500 each, reported to the board at its next meeting.',
+  }];
+  await db.from('br_rules').insert(rules.map((r: any) => ({ org_id: O, key: r.key, label: r.label, route: r.route, params: r.params, section_ref: r.section_ref, quote: r.quote, status: r.status, verified_by: pid.sec })));
+
+  // Minutes (approved) and the decisions they record
+  const minutes = [
+    { date: '2022-06-14', title: 'Regular Board Meeting, June 14, 2022', body: `Present: Pat Rivera, Jordan Lee, Casey Brooks, Morgan Ellis, Taylor Kim, Riley Chen, Sam Ortiz, Drew Patel, Avery Stone. Also present: Chris Walker (GM). A quorum was present.
+Court 8 pickleball conversion. Sam Ortiz moved to convert Court 8 to permanent pickleball use with four pickleball courts. Taylor Kim seconded. Discussion covered tennis court capacity on weekend mornings and noise for neighbors on Sunnyside Lane. The motion failed, 3 in favor, 5 opposed, 1 abstaining.
+Pool heater. The GM reported the pool heater was repaired under warranty. No action taken.
+The meeting adjourned at 8:52 pm.` },
+    { date: '2023-09-19', title: 'Regular Board Meeting, September 19, 2023', body: `Present: Pat Rivera, Jordan Lee, Casey Brooks, Morgan Ellis, Taylor Kim, Riley Chen, Sam Ortiz, Avery Stone. Absent: Drew Patel. Also present: Chris Walker (GM). A quorum was present.
+Junior program enrollment. Riley Chen moved that nonmembers may enroll in junior tennis and swim programs, limited to 30% of each program's roster, with members given a two-week priority registration window. Jordan Lee seconded. The motion carried, 7 in favor, 1 opposed.
+Reserve floor. Morgan Ellis moved that the club maintain a minimum capital reserve balance of $150,000 at all times, and that no capital project be approved that would take reserves below that floor without a funding plan. Avery Stone seconded. The motion carried unanimously, 8 in favor.
+The meeting adjourned at 9:05 pm.` },
+    { date: '2025-02-11', title: 'Regular Board Meeting, February 11, 2025', body: `Present: all nine directors. Also present: Chris Walker (GM). A quorum was present.
+Junior program enrollment. Following member feedback about waitlists, Riley Chen moved to reduce the nonmember cap in junior programs from 30% to 25% of each roster, effective with summer 2025 registration. Sam Ortiz seconded. The motion carried, 8 in favor, 1 opposed.
+Guest fees. The board reviewed the guest fee adopted October 8, 2024 and made no change.
+The meeting adjourned at 8:40 pm.` },
+    { date: '2025-08-12', title: 'Regular Board Meeting, August 12, 2025', body: `Present: Pat Rivera, Jordan Lee, Casey Brooks, Morgan Ellis, Taylor Kim, Riley Chen, Avery Stone. Absent: Sam Ortiz, Drew Patel. A quorum was present.
+GM spending authority. Morgan Ellis moved that the General Manager may approve unbudgeted purchases and contracts up to $7,500 each, reported to the board at its next meeting. Pat Rivera seconded. The motion carried, 7 in favor.
+Court 11 pickleball lines. Taylor Kim moved to add pickleball lines to Court 11 for shared use, with tennis priority before noon on weekends. Jordan Lee seconded. The motion carried, 6 in favor, 1 opposed.
+The meeting adjourned at 8:31 pm.` },
+  ];
+  const minId: Record<string, string> = {};
+  for (const m of minutes) {
+    const { data } = await db.from('br_minutes').insert({ org_id: O, meeting_date: m.date, title: m.title, body: m.body, status: 'approved', approved_at: m.date }).select('id').single();
+    minId[m.date] = data!.id;
+  }
+
+  const dec = async (x: any) => (await db.from('br_decisions').insert({ org_id: O, review_status: 'approved', ...x }).select('id').single()).data!.id;
+  const pickle = await dec({ title: 'Convert Court 8 to permanent pickleball', resolution: 'Convert Court 8 to permanent pickleball use with four pickleball courts.', rationale: 'Concerns about weekend tennis capacity and neighbor noise on Sunnyside Lane.', decided_on: d('2022-06-14'), status: 'defeated', minutes_id: minId['2022-06-14'], tally: { yes: 3, no: 5, abstain: 1 }, tags: ['pickleball', 'courts', 'facilities'], source_excerpt: 'The motion failed, 3 in favor, 5 opposed, 1 abstaining.' });
+  const jr30 = await dec({ title: 'Nonmember cap in junior programs (30%)', resolution: "Nonmembers may enroll in junior tennis and swim programs, limited to 30% of each program's roster, with members given a two-week priority registration window.", decided_on: d('2023-09-19'), status: 'superseded', minutes_id: minId['2023-09-19'], tally: { yes: 7, no: 1 }, tags: ['juniors', 'nonmembers', 'programs'] });
+  await dec({ title: 'Capital reserve floor of $150,000', resolution: 'The club maintains a minimum capital reserve balance of $150,000 at all times; no capital project is approved that would take reserves below that floor without a funding plan.', rationale: 'Protect against a special assessment when major components fail.', decided_on: d('2023-09-19'), status: 'adopted', minutes_id: minId['2023-09-19'], tally: { yes: 8, no: 0 }, amount_cents: $(150000), tags: ['reserves', 'capital', 'finance', 'policy'] });
+  const jr25 = await dec({ title: 'Nonmember cap in junior programs reduced to 25%', resolution: 'Reduce the nonmember cap in junior programs from 30% to 25% of each roster, effective with summer 2025 registration.', rationale: 'Member feedback about waitlists.', decided_on: d('2025-02-11'), status: 'adopted', minutes_id: minId['2025-02-11'], tally: { yes: 8, no: 1 }, tags: ['juniors', 'nonmembers', 'programs'] });
+  await db.from('br_decisions').update({ superseded_by: jr25 }).eq('id', jr30);
+  await dec({ title: 'Guest fee: $15 per visit, 6 visits per guest per season', resolution: 'Set the guest fee at $15 per visit, with a limit of 6 visits per guest per season.', decided_on: d('2024-10-08'), status: 'adopted', tally: { yes: 9, no: 0 }, tags: ['guests', 'fees', 'policy'] });
+  await dec({ title: '2025 dues increase of 4%', resolution: 'Increase annual dues by 4% effective January 1, 2025.', rationale: 'Payroll and insurance increases; within the 5% the board may approve without a member vote.', decided_on: d('2024-11-12'), status: 'adopted', tally: { yes: 7, no: 2 }, tags: ['dues', 'budget'] });
+  const gm = await dec({ title: 'GM spending authority up to $7,500', resolution: 'The General Manager may approve unbudgeted purchases and contracts up to $7,500 each, reported to the board at its next meeting.', decided_on: d('2025-08-12'), status: 'adopted', minutes_id: minId['2025-08-12'], tally: { yes: 7, no: 0 }, amount_cents: $(7500), tags: ['authority', 'gm', 'spending', 'policy'] });
+  await dec({ title: 'Pickleball lines on Court 11 (shared use)', resolution: 'Add pickleball lines to Court 11 for shared use, with tennis priority before noon on weekends.', decided_on: d('2025-08-12'), status: 'adopted', minutes_id: minId['2025-08-12'], tally: { yes: 6, no: 1 }, tags: ['pickleball', 'courts', 'facilities'] });
+  await dec({ title: '2026 operating budget', resolution: 'Adopt the 2026 operating budget as presented by the treasurer, with operating revenue of $2,180,000 and operating expenses of $1,960,000.', decided_on: d('2025-11-18'), status: 'adopted', tally: { yes: 9, no: 0 }, amount_cents: $(1960000), tags: ['budget', 'finance'] });
+  await dec({ title: 'Member conduct matter (executive session)', resolution: 'Executive session: suspension of a member for 30 days under the Rules and Regulations, after notice and a written response.', decided_on: d('2026-03-10'), status: 'adopted', restricted: true, tally: { yes: 8, no: 0 }, tags: ['discipline'] });
+
+  // Upcoming meeting + agenda
+  const { data: mtg } = await db.from('br_meetings').insert({ org_id: O, kind: 'regular', title: 'Regular Board Meeting', starts_at: '2026-12-16T03:00:00Z', location: 'Clubhouse and video', status: 'scheduled' }).select('id').single();
+  const items = [
+    ['Approve minutes of November 18, 2026', 'consent', 'Casey Brooks', false],
+    ["GM report and Treasurer's Brief (January–November)", 'information', 'Chris Walker, Morgan Ellis', false],
+    ['Court resurfacing, Courts 1–8', 'decision', 'Taylor Kim', false],
+    ['2027 dues proposal', 'discussion', 'Morgan Ellis', false],
+    ['Member conduct matter', 'decision', 'Pat Rivera', true],
+  ] as const;
+  for (let i = 0; i < items.length; i++) {
+    await db.from('br_agenda_items').insert({ org_id: O, meeting_id: mtg!.id, ord: i + 1, title: items[i][0], kind: items[i][1], presenter: items[i][2], restricted: items[i][3], body: items[i][3] ? 'Executive session. Directors only.' : null });
+  }
+  for (const k of ['pres', 'vp', 'sec', 'tres', 'd1', 'd2', 'd5']) await db.from('br_attendance').insert({ meeting_id: mtg!.id, person_id: pid[k], present: true });
+
+  // Motions
+  const motion = async (x: any) => {
+    const { data } = await db.from('br_motions').insert({ org_id: O, created_by: pid.sec, ...x }).select('*').single();
+    await db.from('br_motion_versions').insert({ motion_id: data!.id, version: 1, title: data!.title, body: data!.body, amount_cents: data!.amount_cents, created_by: pid.sec });
+    return data!;
+  };
+  const courts = await motion({ meeting_id: mtg!.id, title: 'Resurface Courts 1–8', body: 'Authorize the General Manager to contract for acrylic resurfacing of Courts 1–8 at a cost not to exceed $121,200, funded from the capital reserve, with work scheduled for March 2027.', category: 'spend', amount_cents: $(121200), method: 'roll_call', status: 'open', moved_by: pid.d1, seconded_by: pid.tres, opens_at: new Date().toISOString(), closes_at: '2026-12-17T07:00:00Z', params: { rationale: 'Courts are two years past their resurfacing cycle; cracking on Courts 3 and 6.' } });
+  for (const [k, c] of [['pres', 'yes'], ['d1', 'yes'], ['tres', 'yes'], ['d5', 'no']] as const) await db.from('br_votes').insert({ motion_id: courts.id, motion_version: 1, person_id: pid[k], choice: c });
+
+  const holiday = await motion({ title: 'Approve 2027 holiday closure schedule', body: 'Approve the 2027 holiday closure schedule as circulated by the General Manager: closed New Year’s Day, Thanksgiving Day and Christmas Day.', category: 'general', method: 'written_consent', status: 'open', opens_at: new Date().toISOString(), closes_at: '2026-12-20T07:00:00Z' });
+  for (const k of ['pres', 'vp', 'sec', 'tres', 'd1', 'd2']) await db.from('br_votes').insert({ motion_id: holiday.id, motion_version: 1, person_id: pid[k], choice: 'yes' });
+
+  await motion({ title: 'Increase 2027 dues by 6%', body: 'Increase annual dues by 6% effective January 1, 2027, to fund payroll increases and the capital reserve.', category: 'dues_change', method: 'roll_call', status: 'draft', params: { dues_pct: 6 } });
+
+  // Temperature check (anonymous)
+  const { data: poll } = await db.from('br_polls').insert({ org_id: O, question: 'Should we explore adding two dedicated pickleball courts in the 2027 capital plan?', options: ['Yes, explore it', 'Not now', 'Need more data'], anonymous: true, created_by: pid.pres, closes_at: '2026-12-31T07:00:00Z' }).select('id').single();
+  const ans = [['pres', 'Need more data'], ['vp', 'Yes, explore it'], ['d3', 'Yes, explore it'], ['d1', 'Not now'], ['d4', 'Yes, explore it']];
+  for (const [k, a] of ans) { await db.from('br_poll_turnout').insert({ poll_id: poll!.id, person_id: pid[k] }); await db.from('br_poll_answers').insert({ poll_id: poll!.id, option: a }); }
+
+  // Action items
+  await db.from('br_action_items').insert([
+    { org_id: O, decision_id: gm, title: 'Report GM-approved purchases over $1,000 each month', owner_id: pid.gm, due_date: '2026-12-16', status: 'open' },
+    { org_id: O, title: 'Get three bids for pool plaster replacement', owner_id: pid.gm, due_date: '2026-11-15', status: 'open', budget_cents: $(175000) },
+    { org_id: O, title: 'Draft 2027 budget with 4% and 6% dues scenarios', owner_id: pid.tres, due_date: '2026-12-10', status: 'open' },
+    { org_id: O, title: 'Update junior program registration to enforce the 25% nonmember cap', owner_id: pid.gm, due_date: '2025-04-01', status: 'completed', completed_at: '2025-03-20', decision_id: jr25 },
+    { org_id: O, title: 'Neighbor outreach before any pickleball expansion', owner_id: pid.d1, due_date: '2027-01-31', status: 'blocked', notes: 'Waiting on the temperature check.' },
+  ]);
+  await db.from('br_conflicts').insert([
+    { org_id: O, person_id: pid.d3, year: 2026, disclosure: 'Spouse coaches in the junior tennis program as a paid contractor.' },
+    { org_id: O, person_id: pid.d1, year: 2026, disclosure: 'No conflicts.' },
+  ]);
+
+  // Financial package: Jan–Nov 2026 (illustrative)
+  const { data: per } = await db.from('br_fin_periods').insert({ org_id: O, label: 'January–November 2026', period_start: '2026-01-01', period_end: '2026-11-30', status: 'approved', source_note: 'Illustrative demo figures, scaled to the club’s public 2024 Form 990.' }).select('id').single();
+  const L: [string, 'pl' | 'bs', number, number | null, number | null][] = [
+    ['Membership Dues', 'pl', 1480000, 1470000, 1410000], ['Tennis Lessons & Programs', 'pl', 210000, 195000, 188000], ['Swim Team & Lessons', 'pl', 145000, 140000, 138000],
+    ['Guest Fees', 'pl', 38000, 40000, 36000], ['Snack Bar Sales', 'pl', 62000, 65000, 60000], ['Camps & Events', 'pl', 84000, 80000, 79000], ['Nonmember Program Fees', 'pl', 96000, 85000, 70000],
+    ['Initiation Fees', 'pl', 120000, 150000, 165000], ['Capital Dues', 'pl', 172800, 172800, 172800], ['Interest Income', 'pl', 3500, 3000, 2800],
+    ['Wages & Salaries', 'pl', 960000, 925000, 890000], ['Payroll Taxes & Benefits', 'pl', 132000, 125000, 118000], ['Tennis Supplies & Balls', 'pl', 46000, 42000, 41000],
+    ['Pool Chemicals & Supplies', 'pl', 78000, 70000, 69000], ['Snack Bar Cost of Goods', 'pl', 44000, 45000, 42000], ['Repairs & Maintenance', 'pl', 210000, 180000, 170000],
+    ['Utilities', 'pl', 165000, 150000, 148000], ['Accounting & Administrative', 'pl', 120000, 118000, 112000], ['Insurance', 'pl', 112000, 100000, 92000],
+    ['Property Taxes', 'pl', 28000, 28000, 27000], ['Marketing & Member Relations', 'pl', 12000, 15000, 11000], ['Interest Expense', 'pl', 71000, 72000, 75000],
+    ['Depreciation', 'pl', 165000, 165000, 160000], ['Capital Expenditures', 'pl', 95000, 140000, 120000],
+    ['Operating Checking', 'bs', 182000, null, null], ['Reserve Savings', 'bs', 310000, null, null], ['Land', 'bs', 400000, null, null],
+    ['Buildings, Courts & Equipment', 'bs', 4650000, null, null], ['Accumulated Depreciation', 'bs', 2050000, null, null], ['Accounts Receivable', 'bs', 28000, null, null],
+    ['Mortgage Loan', 'bs', 1540000, null, null], ['Accounts Payable & Accrued', 'bs', 64000, null, null], ['Deferred Dues', 'bs', 41000, null, null], ['Net Assets', 'bs', 1875000, null, null],
+  ];
+  await db.from('br_fin_lines').insert(L.map(([account, st, a, b, p]) => ({ org_id: O, period_id: per!.id, account, statement: st, category: guessCategory(account, st), mapping_approved: true, actual_cents: $(a), budget_cents: b == null ? null : $(b), prior_cents: p == null ? null : $(p) })));
+
+  // Reserve study (illustrative)
+  await db.from('br_reserve_settings').insert({ org_id: O, reserve_cents: $(310000), committed_cents: $(40000), annual_contribution_cents: $(172800), floor_cents: $(150000), inflation_pct: 3.5, interest_pct: 2, member_units: 360 });
+  const C: [string, string, number, number, number, string, string | null][] = [
+    ['Courts 1–8 acrylic resurfacing', 'tennis', 2018, 7, 121200, 'poor', 'Cracking on Courts 3 and 6.'],
+    ['Court fencing & windscreens', 'tennis', 2010, 20, 95000, 'fair', null],
+    ['Court lighting (Courts 9–10)', 'tennis', 2004, 25, 80000, 'poor', 'Light the Hollow pledge drive under way.'],
+    ['Pool plaster', 'aquatics', 2012, 15, 175000, 'fair', 'Bids requested.'],
+    ['Pool heater', 'aquatics', 2019, 12, 62000, 'good', null],
+    ['Pool pumps & filtration', 'aquatics', 2016, 15, 48000, 'fair', null],
+    ['Pool deck', 'aquatics', 2008, 25, 140000, 'fair', null],
+    ['Clubhouse roof', 'clubhouse', 2006, 25, 110000, 'fair', null],
+    ['Clubhouse HVAC', 'clubhouse', 2014, 15, 38000, 'fair', null],
+    ['Locker room renovation', 'clubhouse', 2001, 25, 260000, 'poor', null],
+    ['Parking lot reseal & stripe', 'grounds', 2021, 6, 28000, 'good', null],
+  ];
+  await db.from('br_components').insert(C.map(([name, category, install_year, useful_life, cost, condition, notes]) => ({ org_id: O, name, category, install_year, useful_life, cost_cents: $(cost), condition, notes, cost_source: 'Illustrative demo estimate', cost_year: 2026 })));
+  await db.from('br_audit').insert({ org_id: O, action: 'demo_seeded', detail: { sections: secs.length } });
+  return { orgId: O, sections: secs.length, periodId: per!.id };
+}

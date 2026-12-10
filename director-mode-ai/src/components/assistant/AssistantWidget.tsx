@@ -76,6 +76,8 @@ const PUBLIC = [
   '/oauth',
   // The RacquetsIRL demo stands alone: none of the ClubMode suite on it.
   '/racquetsirl',
+  // Boardroom has its own assistant (Ask the Club) scoped to the board's records.
+  '/boardroom',
 ];
 const HIDDEN_PATHS = (path: string) =>
   path === '/' || isClubPublicPath(path) || PUBLIC.some((p) => path === p || path.startsWith(p + '/'));

@@ -40,7 +40,7 @@ type Status = {
   sponsorCapCents?: number;
 };
 
-const PUBLIC_PREFIXES = ['/login', '/register', '/pricing', '/join', '/c/', '/q/', '/checkin/', '/demo/', '/try', '/mixermode', '/pulse'];
+const PUBLIC_PREFIXES = ['/login', '/register', '/pricing', '/join', '/c/', '/q/', '/checkin/', '/demo/', '/try', '/mixermode', '/pulse', '/boardroom'];
 
 /** `preview` renders the paywall with a fixed status and no fetching: the owner-only preview page. */
 export default function SendPaywall({ preview }: { preview?: Status } = {}) {

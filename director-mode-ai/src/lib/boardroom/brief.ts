@@ -1,0 +1,49 @@
+import { getSupabaseAdmin } from '@/lib/supabase/admin';
+import { computeMetrics, briefInsights, type Line } from './finance';
+import { projectReserves, firstYearBelow, deferredCents, fullyFundedBalance, type Component, type ReserveSettings } from './reserve';
+
+/** Build (or rebuild) the draft Treasurer's Brief for a period from its mapped lines and the capital plan. */
+export async function buildBrief(orgId: string, periodId: string) {
+  const db = getSupabaseAdmin();
+  const { data: period } = await db.from('br_fin_periods').select('*').eq('id', periodId).eq('org_id', orgId).single();
+  const { data: lines } = await db.from('br_fin_lines').select('account, statement, category, actual_cents, budget_cents, prior_cents').eq('period_id', periodId);
+  const cap = await capitalSnapshot(orgId);
+  const days = Math.max(1, Math.round((new Date(period.period_end).getTime() - new Date(period.period_start).getTime()) / 86_400_000) + 1);
+  const r = computeMetrics((lines ?? []) as Line[], { periodDays: days, memberUnits: cap.settings?.member_units ?? null });
+  const insights = briefInsights(r.metrics, {
+    balanced: r.balanced, unmapped: r.unmapped.length,
+    reserveFirstShortYear: cap.firstShort, deferredCents: cap.deferred, percentFunded: cap.percentFunded,
+  });
+  const metrics = Object.fromEntries(r.metrics.map((m) => [m.id, m]));
+  if (cap.percentFunded != null) metrics.percent_funded = { id: 'percent_funded', label: 'Reserve percent funded', value: cap.percentFunded, unit: 'ratio', state: 'verified', formula: 'Reserve cash ÷ fully funded balance', healthy: '70%+ is generally considered strong' } as any;
+  if (cap.deferred) metrics.deferred_maintenance = { id: 'deferred_maintenance', label: 'Deferred maintenance (components past useful life)', value: cap.deferred, unit: 'USD', state: 'verified', formula: 'Replacement cost of components past their useful life' } as any;
+
+  const { data: existing } = await db.from('br_briefs').select('id, status').eq('period_id', periodId).maybeSingle();
+  if (existing && existing.status === 'approved') return existing.id;
+  if (existing) {
+    await db.from('br_briefs').update({ insights, metrics, status: 'draft' }).eq('id', existing.id);
+    return existing.id;
+  }
+  const { data } = await db.from('br_briefs').insert({ org_id: orgId, period_id: periodId, insights, metrics }).select('id').single();
+  return data!.id;
+}
+
+export async function capitalSnapshot(orgId: string) {
+  const db = getSupabaseAdmin();
+  const [{ data: comps }, { data: settings }] = await Promise.all([
+    db.from('br_components').select('*').eq('org_id', orgId).order('install_year'),
+    db.from('br_reserve_settings').select('*').eq('org_id', orgId).maybeSingle(),
+  ]);
+  const year = new Date().getFullYear();
+  const cs = (comps ?? []) as (Component & Record<string, any>)[];
+  if (!settings) return { components: cs, settings: null, rows: [], firstShort: null, deferred: deferredCents(cs, year), ffb: fullyFundedBalance(cs, year), percentFunded: null as number | null, year };
+  const s = settings as ReserveSettings;
+  const rows = projectReserves(cs, s, year, 30);
+  const ffb = fullyFundedBalance(cs, year);
+  return {
+    components: cs, settings: s, rows, year,
+    firstShort: firstYearBelow(rows, s.floor_cents),
+    deferred: deferredCents(cs, year), ffb,
+    percentFunded: ffb > 0 ? (s.reserve_cents - s.committed_cents) / ffb : null,
+  };
+}
