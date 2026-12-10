@@ -2,7 +2,7 @@
 
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { RoundStyle } from '@/lib/advancedMatchGeneration';
-import { STYLE_INFO, STYLE_ORDER, STYLED_FORMATS, defaultPlan, planWith, styleFor } from '@/lib/mixer/roundStyleInfo';
+import { STYLE_INFO, STYLE_ORDER, STYLED_FORMATS, defaultPlan, planWith, styleFor, RECOMMENDED_INFO, followsRecommended, planRecommendedFrom } from '@/lib/mixer/roundStyleInfo';
 import { seedFor } from '@/lib/mixer/roundPlan';
 import Link from 'next/link';
 import QRCode from 'qrcode';
@@ -1115,6 +1115,7 @@ function NextRoundPicker({ e, pairing, busy, act, bump, onBump }: { e: PlayEvent
   const m = e.state.mixer;
   const n = (m?.rounds.length ?? 0) + 1;
   const style = styleFor(plan, n);
+  const rec = followsRecommended(plan, n);
   const preview = useMemo(() => {
     if (!m) return null;
     try { return generateRound({ ...m, roundStyles: plan }, { seed: seedFor(e.code, n, bump) }); } catch { return null; }
@@ -1124,14 +1125,18 @@ function NextRoundPicker({ e, pairing, busy, act, bump, onBump }: { e: PlayEvent
     <div className="rounded-2xl p-3 text-[14px]" style={{ background: '#eef1e8' }}>
       <div className="font-semibold">Round {n}</div>
       <div className="mt-2 grid grid-cols-2 gap-1.5">
+        <button disabled={!!busy} onClick={() => act({ action: 'round-styles', styles: planRecommendedFrom(plan, n) }, 'round-styles')}
+          className="col-span-2 rounded-xl px-2 py-2 text-[13px] font-semibold" style={rec ? { background: '#ea580c', color: '#fff' } : { background: '#fff7ed', color: '#9a3412', border: '1px solid #fdba74' }}>
+          ★ {RECOMMENDED_INFO.label}
+        </button>
         {STYLE_ORDER.map((st) => (
           <button key={st} disabled={!!busy} onClick={() => act({ action: 'round-styles', styles: planWith(plan, n, st) }, 'round-styles')}
-            className="rounded-xl px-2 py-2 text-[13px] font-semibold" style={st === style ? { background: C.ink, color: '#fff' } : { background: '#fff' }}>
+            className="rounded-xl px-2 py-2 text-[13px] font-semibold" style={!rec && st === style ? { background: C.ink, color: '#fff' } : { background: '#fff' }}>
             {STYLE_INFO[st].label}
           </button>
         ))}
       </div>
-      <p className="mt-1.5 text-[12px] opacity-75">{STYLE_INFO[style].how}</p>
+      <p className="mt-1.5 text-[12px] opacity-75">{rec ? `${RECOMMENDED_INFO.how} This round: ${STYLE_INFO[style].label}.` : STYLE_INFO[style].how}</p>
       {preview && (
         <div className="mt-2 grid gap-1 rounded-xl bg-white p-2.5 text-[13px]">
           {preview.matches.map((x) => (

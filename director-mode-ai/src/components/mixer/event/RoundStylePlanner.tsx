@@ -7,9 +7,9 @@
  */
 import { useMemo, useState } from "react";
 import type { HistoricalMatch, RoundStyle } from "@/lib/advancedMatchGeneration";
-import { STYLE_INFO, RECIPES, STYLE_ORDER, styleFor, RECOMMENDED_PLAN } from "@/lib/mixer/roundStyleInfo";
+import { STYLE_INFO, RECIPES, STYLE_ORDER, styleFor, RECOMMENDED_INFO, followsRecommended, planRecommendedFrom } from "@/lib/mixer/roundStyleInfo";
 import { planRounds, seedFor, type PlanPlayer, type PlannedRound } from "@/lib/mixer/roundPlan";
-import { Check, Layers, Minus, Plus, Scale, Shuffle, Trophy, Dices, Loader2 } from "lucide-react";
+import { Check, Layers, Minus, Plus, Scale, Shuffle, Trophy, Dices, Loader2, Star } from "lucide-react";
 
 export { STYLE_INFO, RECIPES, styleFor };
 
@@ -82,10 +82,9 @@ export default function RoundStylePlanner({ eventId, players, history, numCourts
     onChangePlan(Array.from({ length: total }, (_, i) => (i + 1 === round ? style : styleFor(plan, i + 1))));
 
   // The recommended format (Darrin 12/10/26): Round 1 Same level, then By results.
-  const recFor = (n: number) => styleFor(RECOMMENDED_PLAN, n);
-  const offRecommended = Array.from({ length: total - next + 1 }, (_, i) => next + i).some((n) => styleFor(plan, n) !== recFor(n));
-  const useRecommended = () =>
-    onChangePlan(Array.from({ length: Math.max(total, 2) }, (_, i) => (i + 1 < next ? styleFor(plan, i + 1) : recFor(i + 1))));
+  // One choice that covers the rest of the event: Round 1 Same level, then By results.
+  const recommendedOn = followsRecommended(plan, next, total);
+  const useRecommended = () => onChangePlan(planRecommendedFrom(plan, next, total));
 
   const ready = upcoming.filter((r, i) => r.pairings && upcoming.slice(0, i).every((x) => x.pairings));
   const preview = upcoming.find((r) => r.round === current);
@@ -163,18 +162,21 @@ export default function RoundStylePlanner({ eventId, players, history, numCourts
         </div>
       ) : (
         <>
-        <div className={`mx-6 mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3 text-sm ${offRecommended ? "bg-orange-50 text-orange-900" : "bg-emerald-50 text-emerald-900"}`}>
-          <span><b>{offRecommended ? "Recommended:" : "Using the recommended format:"}</b> Round 1 Same level, then By results, so the top finishers end up playing each other.</span>
-          {offRecommended && (
-            <button type="button" onClick={useRecommended} className="rounded-full bg-orange-500 px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-orange-600">
-              Use recommended
-            </button>
-          )}
-        </div>
-        <div className="mt-3 grid grid-cols-2 gap-2.5 px-6 lg:grid-cols-4">
+        <div className="mt-5 grid grid-cols-2 gap-2.5 px-6 lg:grid-cols-5">
+          <button
+            type="button"
+            onClick={useRecommended}
+            className={`group col-span-2 flex flex-col items-start justify-start rounded-xl border p-3.5 text-left transition lg:col-span-1 ${recommendedOn ? "border-orange-500 bg-orange-500 text-white shadow-md" : "border-orange-300 bg-orange-50 text-zinc-900 hover:border-orange-400 hover:shadow-sm"}`}
+          >
+            <span className={`grid h-9 w-9 place-items-center rounded-lg ${recommendedOn ? "bg-white text-orange-600" : "bg-orange-100 text-orange-700"}`}>
+              <Star className="h-[18px] w-[18px]" />
+            </span>
+            <p className="mt-3 text-[15px] font-semibold tracking-tight">{RECOMMENDED_INFO.label}</p>
+            <p className={`mt-0.5 text-[12.5px] leading-snug ${recommendedOn ? "text-white/85" : "text-zinc-600"}`}>{RECOMMENDED_INFO.how}</p>
+          </button>
           {STYLE_ORDER.map((st) => {
             const Icon = ICON[st] ?? Layers;
-            const on = st === style;
+            const on = !recommendedOn && st === style;
             return (
               <button
                 key={st}
@@ -185,7 +187,7 @@ export default function RoundStylePlanner({ eventId, players, history, numCourts
                 <span className={`grid h-9 w-9 place-items-center rounded-lg ${on ? "bg-lime-300 text-zinc-900" : "bg-zinc-100 text-zinc-700 group-hover:bg-zinc-200"}`}>
                   <Icon className="h-[18px] w-[18px]" />
                 </span>
-                <p className="mt-3 flex items-center gap-2 text-[15px] font-semibold tracking-tight">{STYLE_INFO[st].label}{st === recFor(current) && <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${on ? "bg-orange-400 text-white" : "bg-orange-100 text-orange-700"}`}>Recommended</span>}</p>
+                <p className="mt-3 text-[15px] font-semibold tracking-tight">{STYLE_INFO[st].label}</p>
                 <p className={`mt-0.5 text-[12.5px] leading-snug ${on ? "text-white/70" : "text-zinc-500"}`}>{STYLE_INFO[st].how}</p>
               </button>
             );

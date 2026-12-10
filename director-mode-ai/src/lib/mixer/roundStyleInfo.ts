@@ -20,6 +20,20 @@ export const STYLE_ORDER: RoundStyle[] = ["grouped", "even-teams", "random", "re
  */
 export const RECOMMENDED_PLAN: RoundStyle[] = ["grouped", "results"];
 export const RECOMMENDED_ROUND_MINUTES = 25;
+export const RECOMMENDED_INFO = { label: "Recommended", how: "Round 1 at the same level, then by results, so the top finishers end up playing each other." };
+
+/** True when every round from `from` (through `to`, and beyond, since the last entry repeats) follows the recommended plan. */
+export function followsRecommended(plan: RoundStyle[], from: number, to = from + 1): boolean {
+  for (let r = from; r <= Math.max(to, from + 1); r++) if (styleFor(plan, r) !== styleFor(RECOMMENDED_PLAN, r)) return false;
+  return true;
+}
+
+/** Keep rounds before `from` as they are; from there on, follow the recommended plan. */
+export function planRecommendedFrom(plan: RoundStyle[], from: number, total = from): RoundStyle[] {
+  const out: RoundStyle[] = [];
+  for (let r = 1; r <= Math.max(total, from + 1); r++) out.push(r < from ? styleFor(plan, r) : styleFor(RECOMMENDED_PLAN, r));
+  return out;
+}
 
 export const RECIPES: { name: string; styles: RoundStyle[]; blurb: string }[] = [
   { name: "Recommended", styles: RECOMMENDED_PLAN, blurb: "Same level first, then by results" },
