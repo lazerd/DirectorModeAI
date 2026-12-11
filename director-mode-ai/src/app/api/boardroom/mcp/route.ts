@@ -1,6 +1,7 @@
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { buildBoardroomServer } from '@/lib/boardroom/mcp';
 import { organizerFor, originOf, SCOPE } from '@/lib/play/mcpAuth';
+import { markConnected } from '@/lib/boardroom/onboarding';
 
 /**
  * ClubMode Boardroom MCP server (Streamable HTTP) for Claude and ChatGPT: https://clubmode.ai/api/boardroom/mcp
@@ -26,6 +27,8 @@ async function handle(req: Request): Promise<Response> {
       headers: { 'content-type': 'application/json', 'WWW-Authenticate': `Bearer resource_metadata="${meta}", scope="${SCOPE}"`, ...CORS },
     });
   }
+  // "Is my AI connected?": the director's Connect page and the secretary's People page read this.
+  await markConnected(who.email, req.headers.get('user-agent')).catch(() => {});
   const server = buildBoardroomServer(who.email);
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   await server.connect(transport);

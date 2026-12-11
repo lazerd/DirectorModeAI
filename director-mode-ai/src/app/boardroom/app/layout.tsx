@@ -3,6 +3,7 @@ import { redirect } from 'next/navigation';
 import { currentUser, getSession, ROLE_LABEL } from '@/lib/boardroom/access';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { BoardNav, OrgSwitcher, ActAsBar } from '@/components/boardroom/Shell';
+import { markJoined } from '@/lib/boardroom/onboarding';
 
 export const dynamic = 'force-dynamic';
 export const metadata = { robots: { index: false } };
@@ -17,12 +18,13 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         <p className="font-br-serif text-3xl font-semibold">You’re not on a board yet.</p>
         <p className="mt-3 text-[#5C5A55]">You’re signed in as <b>{user.email}</b>. Ask your board secretary to add this email to your club’s Boardroom, or start one for your club.</p>
         <div className="mt-6 flex justify-center gap-3">
-          <Link href="/boardroom#start" className="rounded-lg bg-[#0B1B2B] px-4 py-2 text-sm font-semibold text-white">Start your club’s Boardroom</Link>
+          <Link href="/boardroom/start" className="rounded-lg bg-[#0B1B2B] px-4 py-2 text-sm font-semibold text-white">Start your club’s Boardroom</Link>
           <Link href="/boardroom" className="rounded-lg px-4 py-2 text-sm font-semibold ring-1 ring-[#D9D1C2]">About Boardroom</Link>
         </div>
       </main>
     );
   }
+  if (s.realPerson && !s.org.is_demo) await markJoined(s.realPerson.id).catch(() => {});
   let personas: { id: string; name: string; role: string }[] = [];
   if (s.org.is_demo && (s.can.owner || s.actingAs || s.roles.some((r) => r.role === 'guest' || r.role === 'admin'))) {
     const { data } = await getSupabaseAdmin().from('br_people').select('id, name, br_roles(role)').eq('org_id', s.org.id).eq('is_demo_persona', true).order('name');

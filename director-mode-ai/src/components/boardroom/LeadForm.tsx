@@ -22,7 +22,7 @@ export default function LeadForm() {
       <div className="sm:col-span-2"><Field label="Anything we should know (optional)"><textarea rows={3} className={inputCls} value={f.message} onChange={(e) => setF({ ...f, message: e.target.value })} placeholder="Board size, club type, the thing that keeps going wrong…" /></Field></div>
       <input tabIndex={-1} autoComplete="off" className="hidden" value={f.website} onChange={(e) => setF({ ...f, website: e.target.value })} aria-hidden />
       <div className="sm:col-span-2">
-        <button disabled={state === 'busy'} className="w-full rounded-lg bg-[#0B1B2B] py-3 font-semibold text-white disabled:opacity-50">{state === 'busy' ? 'Sending…' : 'Start my club’s Boardroom'}</button>
+        <button disabled={state === 'busy'} className="w-full rounded-lg bg-[#0B1B2B] py-3 font-semibold text-white disabled:opacity-50">{state === 'busy' ? 'Sending…' : 'Send'}</button>
         {state === 'error' && <p className="mt-2 text-sm text-[#8E3A28]">{err}</p>}
       </div>
     </form>

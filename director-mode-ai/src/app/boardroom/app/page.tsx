@@ -4,6 +4,7 @@ import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { tallyFor } from '@/lib/boardroom/motions';
 import { Badge, Card, Empty, fmtDate, fmtDateTime, STATUS_TONE, label } from '@/components/boardroom/kit';
 import { AskBox, PollCard } from '@/components/boardroom/HomeWidgets';
+import { setupSteps } from '@/lib/boardroom/onboarding';
 
 export const dynamic = 'force-dynamic';
 
@@ -38,9 +39,17 @@ export default async function Home() {
   }));
   const next = meetings?.[0];
   const needMe = open.filter((m) => iVote && !m.iVoted);
+  const setup = !s.org.is_demo ? (await setupSteps(s)).filter((x) => x.who === 'everyone' || s.can.manage) : [];
+  const setupLeft = setup.filter((x) => !x.done);
 
   return (
     <div className="space-y-6">
+      {setupLeft.length > 0 && (
+        <Link href="/boardroom/app/setup" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E3D2B0] bg-[#F3EAD9] px-5 py-4 hover:border-[#B08D57]">
+          <span><b>Finish setting up:</b> {setup.length - setupLeft.length} of {setup.length} done. Next: {setupLeft[0].title.toLowerCase()}.</span>
+          <span className="rounded-lg bg-[#0B1B2B] px-3 py-1.5 text-sm font-semibold text-white">Continue</span>
+        </Link>
+      )}
       <div>
         <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#B08D57]">{s.org.name}</p>
         <h1 className="font-br-serif text-3xl font-semibold">Good {greeting()}{s.person.id ? `, ${s.person.name.split(' ')[0]}` : ''}.</h1>

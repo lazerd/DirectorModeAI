@@ -11,9 +11,10 @@ import { buildBrief, capitalSnapshot } from '@/lib/boardroom/brief';
 import { fundingScenario, requiredContribution } from '@/lib/boardroom/reserve';
 import { ROLE_LABEL } from '@/lib/boardroom/access';
 import { isPlatformOwnerEmail } from '@/lib/platformOwner';
+import { sendInvite } from '@/lib/boardroom/onboarding';
 
 /** On the demo board, prospects (acting as a persona) can vote, propose and ask, but not reshape the board or its books. */
-const DEMO_LOCKED = new Set(['person_save', 'role_end', 'doc_upload', 'rules_extract', 'rule_verify', 'reserve_settings', 'fin_import', 'fin_map', 'brief_stage', 'component_save', 'decision_status']);
+const DEMO_LOCKED = new Set(['person_save', 'person_invite','role_end', 'doc_upload', 'rules_extract', 'rule_verify', 'reserve_settings', 'fin_import', 'fin_map', 'brief_stage', 'component_save', 'decision_status']);
 
 /**
  * Every Boardroom write goes through here: one authenticated POST with an `op`.
@@ -384,7 +385,20 @@ const OPS: Record<string, Handler> = {
     const { data: p } = await db.from('br_people').upsert({ org_id: s.org.id, email, name: String(b.name).trim() }, { onConflict: 'org_id,email' }).select('id').single();
     if (b.role) await db.from('br_roles').insert({ org_id: s.org.id, person_id: p!.id, role: b.role, voting: ['president', 'vice_president', 'secretary', 'treasurer', 'director'].includes(b.role), committee: b.committee || null, term_start: b.term_start || new Date().toISOString().slice(0, 10), term_end: b.term_end || null });
     await audit(s, 'person_saved', p!.id, { role: b.role });
-    return { id: p!.id };
+    // Everyone added gets one invitation email (sign in + connect your AI), unless the manager unticked it.
+    const invite = b.invite !== false && !s.org.is_demo && email !== s.email ? await sendInvite(s, p!.id) : null;
+    return { id: p!.id, invited: invite?.sent ?? false, invite_error: invite && !invite.sent ? invite.error : undefined };
+  },
+  async my_connection(s) {
+    if (!s.realPerson) return { connected_at: null, client: null };
+    const { data } = await getSupabaseAdmin().from('br_people').select('mcp_connected_at, mcp_client').eq('id', s.realPerson.id).maybeSingle();
+    return { connected_at: data?.mcp_connected_at ?? null, client: data?.mcp_client ?? null };
+  },
+  async person_invite(s, b) {
+    need(s.can.manage);
+    const r = await sendInvite(s, String(b.id ?? ''));
+    if (!r.sent) throw new Error(r.error ?? 'The invitation didn’t go out.');
+    return { ok: true };
   },
   async role_end(s, b) {
     need(s.can.manage);

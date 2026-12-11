@@ -6,8 +6,9 @@ import { Button, ErrorLine, Field, inputCls, useAct } from './ui';
 export function PersonAdd() {
   const { run, busy, error } = useAct();
   const [open, setOpen] = useState(false);
-  const [f, setF] = useState({ name: '', email: '', role: 'director', committee: '', term_start: '', term_end: '' });
-  if (!open) return <Button onClick={() => setOpen(true)}>+ Add a person</Button>;
+  const [f, setF] = useState({ name: '', email: '', role: 'director', committee: '', term_start: '', term_end: '', invite: true });
+  const [note, setNote] = useState('');
+  if (!open) return <div className="flex items-center gap-3">{note && <span className="text-xs text-[#2F5D45]">{note}</span>}<Button onClick={() => { setOpen(true); setNote(''); }}>+ Add a person</Button></div>;
   return (
     <div className="w-full rounded-xl border border-[#E4DDD0] bg-white p-4">
       <div className="grid gap-3 sm:grid-cols-3">
@@ -18,9 +19,30 @@ export function PersonAdd() {
         <Field label="Term starts"><input type="date" className={inputCls} value={f.term_start} onChange={(e) => setF({ ...f, term_start: e.target.value })} /></Field>
         <Field label="Term ends"><input type="date" className={inputCls} value={f.term_end} onChange={(e) => setF({ ...f, term_end: e.target.value })} /></Field>
       </div>
-      <div className="mt-3 flex gap-2"><Button busy={!!busy} disabled={!f.name || !f.email} onClick={async () => { if (await run('person_save', f)) setOpen(false); }}>Add</Button><Button kind="ghost" onClick={() => setOpen(false)}>Cancel</Button></div>
+      <label className="mt-3 flex items-center gap-2 text-sm"><input type="checkbox" checked={f.invite} onChange={(e) => setF({ ...f, invite: e.target.checked })} className="h-4 w-4" /> Email them an invitation (sign in, and connect Claude or ChatGPT)</label>
+      <div className="mt-3 flex gap-2"><Button busy={!!busy} disabled={!f.name || !f.email} onClick={async () => {
+        const r = await run<any>('person_save', f);
+        if (!r) return;
+        setNote(r.invited ? `Added ${f.name} and emailed the invitation.` : r.invite_error ? `Added ${f.name}. The invitation didn’t send: ${r.invite_error}` : `Added ${f.name}.`);
+        setF({ ...f, name: '', email: '', committee: '', invite: true }); setOpen(false);
+      }}>Add</Button><Button kind="ghost" onClick={() => setOpen(false)}>Cancel</Button></div>
       <ErrorLine error={error} />
     </div>
+  );
+}
+
+/** Invitation + connection status for one person, with a (re)send button for managers. */
+export function PersonStatus({ id, invitedAt, joinedAt, connectedAt, client, canInvite }: { id: string; invitedAt: string | null; joinedAt: string | null; connectedAt: string | null; client: string | null; canInvite: boolean }) {
+  const { run, busy, error } = useAct();
+  const [sent, setSent] = useState(false);
+  const day = (d: string) => new Date(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  return (
+    <span className="flex flex-wrap items-center gap-2 text-[11px] text-[#7A766C]">
+      {joinedAt ? <span className="text-[#2F5D45]">✓ Signed in</span> : invitedAt ? <span>Invited {day(invitedAt)}</span> : <span className="text-[#8A5A00]">Not invited</span>}
+      {connectedAt ? <span className="text-[#2F5D45]">✓ {client ?? 'AI'} connected</span> : <span>No AI connected</span>}
+      {canInvite && !joinedAt && (sent ? <span className="text-[#2F5D45]">Sent</span> : <button disabled={!!busy} onClick={async () => { if (await run('person_invite', { id })) setSent(true); }} className="font-semibold text-[#7A5C2E] hover:underline">{invitedAt ? 'Resend invite' : 'Send invite'}</button>)}
+      {error && <span className="text-[#8E3A28]">{error}</span>}
+    </span>
   );
 }
 

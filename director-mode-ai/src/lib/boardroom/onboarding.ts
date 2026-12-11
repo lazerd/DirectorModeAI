@@ -1,0 +1,157 @@
+import 'server-only';
+import { getSupabaseAdmin } from '@/lib/supabase/admin';
+import { sendBilledEmail } from '@/lib/email';
+import { platformOwnerEmails } from '@/lib/platformOwner';
+import { ROLE_LABEL, type Session } from './access';
+
+/**
+ * Boardroom onboarding (12/10/26, Darrin: "the onboarding flow" + "how are board members going to
+ * connect their ChatGPT and Claude"):
+ *   1. startClub: a signed-in visitor creates their club's board and becomes its first admin.
+ *   2. sendInvite: every person a manager adds gets one email (sign in + connect your AI).
+ *   3. markConnected: the MCP route stamps br_people.mcp_connected_at on each authenticated call,
+ *      so a director sees "Connected" and the secretary sees who still isn't.
+ *   4. setupSteps: the checklist the home page and /boardroom/app/setup show until it's done.
+ */
+
+export const SITE = process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, '') || 'https://clubmode.ai';
+const MANAGER_ROLES = ['president', 'secretary'];
+export const START_ROLES: [string, string][] = [
+  ['president', 'President'], ['secretary', 'Secretary'], ['treasurer', 'Treasurer'], ['vice_president', 'Vice President'],
+  ['director', 'Director'], ['gm', 'General Manager'],
+];
+const VOTING = ['president', 'vice_president', 'secretary', 'treasurer', 'director'];
+
+const esc = (s: string) => s.replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c]!));
+const slugify = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'club';
+
+export type StartInput = { club: string; name: string; role: string; entity_form?: string; state?: string; tax_status?: string };
+
+/** Create a club's Boardroom with the signed-in person as its first admin. Returns the new org id. */
+export async function startClub(user: { id: string; email: string }, b: StartInput): Promise<string> {
+  const club = String(b.club ?? '').trim().slice(0, 120);
+  const name = String(b.name ?? '').trim().slice(0, 120);
+  const role = START_ROLES.some(([k]) => k === b.role) ? b.role : 'director';
+  if (club.length < 2) throw new Error('Enter your club’s name.');
+  if (name.length < 2) throw new Error('Enter your name.');
+  const db = getSupabaseAdmin();
+
+  // A person can start a few boards (some sit on two clubs), not dozens.
+  const { count } = await db.from('br_orgs').select('id', { count: 'exact', head: true }).eq('settings->>created_by', user.email);
+  if ((count ?? 0) >= 3) throw new Error('You’ve already started three Boardrooms. Email us if you need another.');
+
+  let slug = slugify(club);
+  for (let i = 2; ; i++) {
+    const { data } = await db.from('br_orgs').select('id').eq('slug', slug).maybeSingle();
+    if (!data) break;
+    slug = `${slugify(club).slice(0, 44)}-${i}`;
+  }
+  const entity = ['ca_mutual_benefit', 'ca_public_benefit', 'hoa_davis_stirling', 'other'].includes(String(b.entity_form)) ? String(b.entity_form) : 'ca_mutual_benefit';
+  const tax = ['501c7', '501c4', '501c3', '501c6', 'taxable', 'other'].includes(String(b.tax_status)) ? String(b.tax_status) : '501c7';
+  const state = /^[A-Z]{2}$/.test(String(b.state ?? '').toUpperCase()) ? String(b.state).toUpperCase() : 'CA';
+  const { data: org, error } = await db.from('br_orgs').insert({
+    name: club, slug, is_demo: false, entity_form: entity, state, tax_status: tax,
+    settings: { created_by: user.email, started_at: new Date().toISOString(), trial: true },
+  }).select('id').single();
+  if (error || !org) throw new Error('Could not create the board. Please try again.');
+
+  const today = new Date().toISOString().slice(0, 10);
+  const { data: p } = await db.from('br_people').insert({ org_id: org.id, email: user.email, name, joined_at: new Date().toISOString() }).select('id').single();
+  const roles = [{ org_id: org.id, person_id: p!.id, role, voting: VOTING.includes(role), term_start: today }];
+  // Whoever starts it can set it up, even a treasurer or director: they also get the (non-voting) admin seat.
+  if (!MANAGER_ROLES.includes(role)) roles.push({ org_id: org.id, person_id: p!.id, role: 'admin', voting: false, term_start: today });
+  await db.from('br_roles').insert(roles);
+  await db.from('br_audit').insert({ org_id: org.id, person_id: p!.id, action: 'board_started', target: org.id, detail: { by: user.email, role } });
+
+  await sendBilledEmail(null, {
+    to: platformOwnerEmails()[0], platformPaid: true, operational: true, fromName: 'ClubMode Boardroom',
+    subject: `New Boardroom started: ${club}`,
+    html: `<p><b>${esc(name)}</b> (${esc(ROLE_LABEL[role] ?? role)}) · ${esc(user.email)}<br/>started <b>${esc(club)}</b> (${esc(state)}, ${esc(tax)}).</p>`,
+    text: `${name} (${ROLE_LABEL[role] ?? role}) ${user.email} started ${club} (${state}, ${tax}).`,
+  }).catch(() => {});
+  return org.id;
+}
+
+/** Email one person their invitation. Real boards only; demo personas and the sender are skipped. */
+export async function sendInvite(s: Session, personId: string): Promise<{ sent: boolean; error?: string }> {
+  if (s.org.is_demo) return { sent: false, error: 'Invitations are off on the demo board.' };
+  const db = getSupabaseAdmin();
+  const { data: p } = await db.from('br_people').select('id, name, email, invite_count, is_demo_persona, br_roles(role, committee, term_start, term_end)').eq('id', personId).eq('org_id', s.org.id).maybeSingle();
+  if (!p || p.is_demo_persona) return { sent: false, error: 'Person not found.' };
+  if ((p.invite_count ?? 0) >= 5) return { sent: false, error: 'Already invited five times. Ask them to check spam, or confirm the email address.' };
+  // A board adds a few dozen people at most; cap a day's invites so this can't be used to mail strangers.
+  const since = new Date(Date.now() - 86400_000).toISOString();
+  const { count } = await db.from('br_audit').select('id', { count: 'exact', head: true }).eq('org_id', s.org.id).eq('action', 'invite_sent').gte('created_at', since);
+  if ((count ?? 0) >= 60) return { sent: false, error: 'That’s a lot of invitations for one day. Try again tomorrow, or email us.' };
+
+  const roles = ((p as any).br_roles ?? []).filter((r: any) => !r.term_end || r.term_end >= new Date().toISOString().slice(0, 10));
+  const roleText = roles.map((r: any) => (ROLE_LABEL[r.role] ?? r.role) + (r.committee ? `, ${r.committee}` : '')).join(' and ') || 'board member';
+  const first = p.name.split(' ')[0];
+  const from = s.realPerson?.name ?? s.person.name;
+  const club = s.org.name;
+  const signIn = `${SITE}/login?next=${encodeURIComponent('/boardroom/app/welcome')}`;
+  const subject = `${from} added you to ${club}’s Boardroom`;
+  const html = `
+<div style="font-family:Georgia,serif;max-width:560px;color:#1d1b18">
+  <p style="font-size:16px">Hi ${esc(first)},</p>
+  <p style="font-size:16px">${esc(from)} added you to <b>${esc(club)}</b>’s board on ClubMode Boardroom, as <b>${esc(roleText)}</b>.</p>
+  <p style="font-size:16px">It’s where the board keeps the bylaws, minutes, decisions, financials and votes in one place.</p>
+  <p style="margin:28px 0"><a href="${signIn}" style="background:#0B1B2B;color:#fff;padding:14px 24px;border-radius:8px;text-decoration:none;font-family:Arial,sans-serif;font-weight:bold">Open ${esc(club)}’s Boardroom</a></p>
+  <p style="font-size:15px">Sign in with this email address, <b>${esc(p.email)}</b>. We send you a 6-digit code. There’s no password to remember.</p>
+  <p style="font-size:15px"><b>Use Claude or ChatGPT?</b> After you sign in, the welcome page connects it in about two minutes, so you can ask it about the bylaws, the next agenda or the latest financials. It can read, never vote.</p>
+  <p style="font-size:13px;color:#7A766C">If you weren’t expecting this, you can ignore it. Nothing happens unless you sign in.</p>
+</div>`;
+  const text = `Hi ${first},\n\n${from} added you to ${club}'s board on ClubMode Boardroom, as ${roleText}.\n\nOpen it: ${signIn}\n\nSign in with ${p.email}. We send you a 6-digit code; there's no password.\n\nUse Claude or ChatGPT? After you sign in, the welcome page connects it in about two minutes. It can read, never vote.\n\nIf you weren't expecting this, ignore it.`;
+  const r = await sendBilledEmail(null, { to: p.email, platformPaid: true, operational: true, fromName: `${club} Boardroom`, replyTo: s.realPerson?.email ?? s.email, subject, html, text });
+  if (!r.sent) return { sent: false, error: r.error ?? 'The email didn’t go out.' };
+  await db.from('br_people').update({ invited_at: new Date().toISOString(), invite_count: (p.invite_count ?? 0) + 1 }).eq('id', p.id);
+  await db.from('br_audit').insert({ org_id: s.org.id, person_id: s.person.id || null, action: 'invite_sent', target: p.id, detail: { by: s.email, to: p.email } });
+  return { sent: true };
+}
+
+/** Which assistant is calling, from the connector's user agent. */
+export function clientFromUA(ua: string | null): string {
+  const u = (ua ?? '').toLowerCase();
+  if (u.includes('openai') || u.includes('chatgpt')) return 'ChatGPT';
+  if (u.includes('claude') || u.includes('anthropic')) return 'Claude';
+  return 'AI assistant';
+}
+
+/** Stamp every board seat this email holds as connected. At most once a minute per person. */
+export async function markConnected(email: string, ua: string | null) {
+  const db = getSupabaseAdmin();
+  const cutoff = new Date(Date.now() - 60_000).toISOString();
+  await db.from('br_people').update({ mcp_connected_at: new Date().toISOString(), mcp_client: clientFromUA(ua) })
+    .ilike('email', email.trim().toLowerCase()).eq('is_demo_persona', false)
+    .or(`mcp_connected_at.is.null,mcp_connected_at.lt.${cutoff}`);
+}
+
+/** First visit to the website: remembered so the People page can show who has signed in. */
+export async function markJoined(personId: string) {
+  await getSupabaseAdmin().from('br_people').update({ joined_at: new Date().toISOString() }).eq('id', personId).is('joined_at', null);
+}
+
+export type Step = { key: string; title: string; detail: string; done: boolean; href: string; cta: string; who: 'manager' | 'everyone' };
+
+/** The setup checklist for a real (non-demo) board. */
+export async function setupSteps(s: Session): Promise<Step[]> {
+  const db = getSupabaseAdmin();
+  const O = s.org.id;
+  const [{ count: docs }, { data: people }, { count: periods }, { count: meetings }, { data: me }] = await Promise.all([
+    db.from('br_documents').select('id, br_doc_versions!inner(id)', { count: 'exact', head: true }).eq('org_id', O).eq('kind', 'bylaws'),
+    db.from('br_people').select('id, email, invited_at, joined_at, br_roles(role, term_end)').eq('org_id', O).eq('is_demo_persona', false),
+    db.from('br_fin_periods').select('id', { count: 'exact', head: true }).eq('org_id', O),
+    db.from('br_meetings').select('id', { count: 'exact', head: true }).eq('org_id', O),
+    s.realPerson ? db.from('br_people').select('mcp_connected_at').eq('id', s.realPerson.id).maybeSingle() : Promise.resolve({ data: null }),
+  ]);
+  const others = (people ?? []).filter((p: any) => p.email.toLowerCase() !== s.email && (p.br_roles ?? []).some((r: any) => r.role !== 'guest'));
+  const uninvited = others.filter((p: any) => !p.invited_at && !p.joined_at);
+  return [
+    { key: 'bylaws', who: 'manager', title: 'Upload your bylaws', detail: 'Paste or upload the current bylaws. Boardroom splits them into sections and drafts the voting rules for the secretary to check.', done: (docs ?? 0) > 0, href: '/boardroom/app/governance', cta: 'Add bylaws' },
+    { key: 'board', who: 'manager', title: 'Add your board', detail: 'Each director, officer and the GM, with the email they’ll sign in with. They get an invitation by email.', done: others.length > 0, href: '/boardroom/app/people', cta: 'Add people' },
+    { key: 'invites', who: 'manager', title: 'Everyone invited', detail: others.length ? `${others.length - uninvited.length} of ${others.length} invited or signed in.` : 'Add people first.', done: others.length > 0 && uninvited.length === 0, href: '/boardroom/app/people', cta: 'Send invitations' },
+    { key: 'connect', who: 'everyone', title: 'Connect your Claude or ChatGPT', detail: 'Optional, and about two minutes. Ask your own assistant about the bylaws, the agenda or the financials.', done: !!(me as any)?.mcp_connected_at, href: '/boardroom/app/connect', cta: 'Connect' },
+    { key: 'financials', who: 'manager', title: 'Import a financial package', detail: 'A CSV export of the month’s statement from your accounting system. The treasurer’s brief is built from it.', done: (periods ?? 0) > 0, href: '/boardroom/app/financials', cta: 'Import' },
+    { key: 'meeting', who: 'manager', title: 'Schedule your next board meeting', detail: 'Agenda, attendance, motions and minutes all hang off the meeting.', done: (meetings ?? 0) > 0, href: '/boardroom/app/meetings', cta: 'Add meeting' },
+  ];
+}

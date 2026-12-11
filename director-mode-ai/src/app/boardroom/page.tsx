@@ -42,7 +42,7 @@ export default function Landing() {
           <p className="mt-6 max-w-2xl text-lg text-white/70">Boards turn over every two or three years. The bylaws sit in a PDF nobody has read, the decisions live in old minutes, and the capital plan lives in the GM’s head. Boardroom is the club’s institutional memory and decision system, built around your bylaws.</p>
           <div className="mt-9 flex flex-wrap gap-3">
             <Link href="/boardroom/demo" className="rounded-lg bg-[#B08D57] px-6 py-3.5 font-semibold hover:bg-[#9A7843]">Walk through a live demo board</Link>
-            <a href="#start" className="rounded-lg px-6 py-3.5 font-semibold ring-1 ring-white/30 hover:bg-white/5">Start your club’s Boardroom</a>
+            <Link href="/boardroom/start" className="rounded-lg px-6 py-3.5 font-semibold ring-1 ring-white/30 hover:bg-white/5">Start your club’s Boardroom</Link>
           </div>
           <div className="mt-16 grid gap-4 md:grid-cols-[1.25fr_1fr]">
             <div className="rounded-2xl bg-white p-6 text-[#0B1B2B] shadow-2xl">
@@ -161,8 +161,11 @@ export default function Landing() {
 
       <section id="start" className="mx-auto max-w-3xl px-6 py-24">
         <h2 className="text-center font-br-serif text-4xl font-semibold">Start your club’s Boardroom</h2>
-        <p className="mt-3 text-center text-[#5C5A55]">Tell us about your club. We’ll set it up with your bylaws and walk your board through it.</p>
-        <div className="mt-10 rounded-2xl border border-[#E4DDD0] bg-white p-6 sm:p-8"><LeadForm /></div>
+        <p className="mt-3 text-center text-[#5C5A55]">Set it up yourself in a few minutes: your club, your bylaws, your board. Each director gets an invitation by email.</p>
+        <div className="mt-8 text-center"><Link href="/boardroom/start" className="inline-block rounded-lg bg-[#0B1B2B] px-8 py-4 text-lg font-semibold text-white hover:bg-[#1A2F45]">Start your club’s Boardroom</Link></div>
+        <p className="mt-12 text-center font-br-serif text-2xl font-semibold">Rather talk first?</p>
+        <p className="mt-2 text-center text-[#5C5A55]">Tell us about your club and we’ll set it up with you.</p>
+        <div className="mt-6 rounded-2xl border border-[#E4DDD0] bg-white p-6 sm:p-8"><LeadForm /></div>
       </section>
 
       <footer className="border-t border-[#E4DDD0] py-10 text-center text-xs text-[#7A766C]">

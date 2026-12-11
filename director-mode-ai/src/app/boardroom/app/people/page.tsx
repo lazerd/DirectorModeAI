@@ -1,7 +1,7 @@
 import { getSession, activeRole, ROLE_LABEL } from '@/lib/boardroom/access';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { Badge, Card, PageHead, fmtDate } from '@/components/boardroom/kit';
-import { CommitteeTool, OnboardingBrief, PersonAdd, PollCreate, RoleEnd } from '@/components/boardroom/PeopleClient';
+import { CommitteeTool, OnboardingBrief, PersonAdd, PersonStatus, PollCreate, RoleEnd } from '@/components/boardroom/PeopleClient';
 
 export const dynamic = 'force-dynamic';
 
@@ -9,7 +9,7 @@ export default async function People() {
   const s = await getSession();
   if (!s) return null;
   const db = getSupabaseAdmin();
-  const { data: people } = await db.from('br_people').select('id, name, email, is_demo_persona, br_roles(id, role, committee, voting, term_start, term_end)').eq('org_id', s.org.id).order('name');
+  const { data: people } = await db.from('br_people').select('id, name, email, is_demo_persona, invited_at, joined_at, mcp_connected_at, mcp_client, br_roles(id, role, committee, voting, term_start, term_end)').eq('org_id', s.org.id).order('name');
   // Demo-board guests are prospects trying the product: never list them to each other.
   const visibleRoles = (p: any) => (p.br_roles ?? []).filter((r: any) => r.role !== 'guest' || s.can.owner);
   const rows = (people ?? []).map((p: any) => ({ ...p, active: visibleRoles(p).filter((r: any) => activeRole(r)), past: visibleRoles(p).filter((r: any) => !activeRole(r)) }));
@@ -26,6 +26,7 @@ export default async function People() {
               <div>
                 <p className="font-semibold">{p.name} {p.id === s.person.id && <span className="text-xs font-normal text-[#7A766C]">(you)</span>}</p>
                 <p className="text-xs text-[#7A766C]">{s.can.manage && !p.is_demo_persona ? p.email : p.is_demo_persona ? 'Demo persona' : ''}</p>
+                {s.can.manage && !p.is_demo_persona && !s.org.is_demo && <PersonStatus id={p.id} invitedAt={p.invited_at} joinedAt={p.joined_at} connectedAt={p.mcp_connected_at} client={p.mcp_client} canInvite={p.id !== s.realPerson?.id} />}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {p.active.map((r: any) => (
