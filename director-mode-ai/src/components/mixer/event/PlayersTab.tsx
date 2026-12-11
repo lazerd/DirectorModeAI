@@ -14,7 +14,8 @@ import { arrayMove, SortableContext, sortableKeyboardCoordinates, verticalListSo
 import { CSS } from "@dnd-kit/utilities";
 import FormatSelector from "@/components/mixer/event/FormatSelector";
 import EditPlayerDialog from "@/components/mixer/event/EditPlayerDialog";
-import { RoundGenerator } from "@/lib/advancedMatchGeneration";
+import { RoundGenerator, isRoundStyle, type RoundStyle } from "@/lib/advancedMatchGeneration";
+import { styleFor } from "@/lib/mixer/roundStyleInfo";
 import { resolveCourtList } from "@/lib/quads";
 
 interface Event {
@@ -414,6 +415,7 @@ export default function PlayersTab({ event, onFormatUpdated, onSwitchToRounds }:
       .from("event_players")
       .select(`
         player_id,
+        strength_order,
         wins,
         losses,
         games_won,
@@ -440,14 +442,22 @@ export default function PlayersTab({ event, onFormatUpdated, onSwitchToRounds }:
       player_id: ep.player_id,
       name: ep.players.name,
       gender: ep.players.gender,
+      strength_order: ep.strength_order,
       wins: ep.wins || 0,
       losses: ep.losses || 0,
       games_won: ep.games_won || 0,
       games_lost: ep.games_lost || 0,
     }));
 
-    // Generate round
+    // Same as Make round 1 on the Rounds tab: the round plan's first style (Same level for the
+    // recommended plan) and the strength list. This button used to skip both, so its Round 1
+    // came out mixed across levels whatever the plan said.
+    const { data: ev } = await supabase.from("events").select("round_styles").eq("id", event.id).maybeSingle();
+    const plan = (((ev as any)?.round_styles ?? []) as unknown[]).filter(isRoundStyle) as RoundStyle[];
+    const style = matchFormat === "maximize-courts" || matchFormat === "doubles" ? styleFor(plan, 1) : null;
     const generator = new RoundGenerator(playerData, event.num_courts, matchFormat);
+    generator.setMode("single-r1-balanced");
+    if (style) generator.setStylePlan([style]);
     const pairings = generator.generateMultipleRounds(1)[0];
 
     // Create round in database
@@ -457,6 +467,7 @@ export default function PlayersTab({ event, onFormatUpdated, onSwitchToRounds }:
         event_id: event.id,
         round_number: 1,
         status: "upcoming",
+        ...(style ? { style } : {}),
       }])
       .select()
       .single();
