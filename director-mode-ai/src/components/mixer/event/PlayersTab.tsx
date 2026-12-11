@@ -94,7 +94,7 @@ function SortablePlayer({ player, onToggle, onRemove, onEdit }: SortablePlayerPr
         aria-checked={player.active}
         aria-label={`${player.player_name} is here`}
         onClick={() => onToggle(player.id, !player.active)}
-        title={player.active ? 'Here — tap to mark absent' : 'Absent — tap to check in'}
+        title={player.active ? 'Here — tap to mark not here' : 'Not here yet — tap to check in'}
         className={`flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-xl border-2 transition-colors ${
           player.active
             ? 'border-emerald-500 bg-emerald-500 text-white hover:bg-emerald-600'
@@ -107,14 +107,17 @@ function SortablePlayer({ player, onToggle, onRemove, onEdit }: SortablePlayerPr
       <div className="flex-1 min-w-0">
         <p
           className={`text-base sm:text-lg font-semibold truncate ${
-            player.active ? '' : 'line-through decoration-1'
+            player.active ? '' : 'text-muted-foreground'
           }`}
         >
           {player.player_name}
         </p>
-        {player.player_gender && (
+        {/* Not crossed out: someone who hasn't arrived yet isn't struck off the list. */}
+        {!player.active ? (
+          <p className="text-xs text-muted-foreground">Not here yet</p>
+        ) : player.player_gender ? (
           <p className="text-xs text-muted-foreground capitalize">{player.player_gender}</p>
-        )}
+        ) : null}
       </div>
       <Button
         type="button"
