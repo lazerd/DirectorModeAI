@@ -345,11 +345,22 @@ export class RoundGenerator {
   // last round (nobody sits twice running while someone else could), then chance.
   private selectByes(active: Player[], byesNeeded: number): { byes: Player[]; playable: Player[] } {
     if (byesNeeded <= 0) return { byes: [], playable: [...active] };
+    const low = this.lowestRanked(active);
     const sorted = active
-      .map(p => ({ p, byes: this.getHistory(p.player_id)?.byeCount ?? 0, last: Number(this.lastByes.has(p.player_id)), r: this.rng() }))
-      .sort((a, b) => a.byes - b.byes || a.last - b.last || a.r - b.r)
+      .map(p => ({ p, byes: this.getHistory(p.player_id)?.byeCount ?? 0, last: Number(this.lastByes.has(p.player_id)), low: Number(low.has(p.player_id)), r: this.rng() }))
+      .sort((a, b) => a.byes - b.byes || a.last - b.last || a.low - b.low || a.r - b.r)
       .map(x => x.p);
     return { byes: sorted.slice(0, byesNeeded), playable: sorted.slice(byesNeeded) };
+  }
+
+  // The bottom quarter of the strength list sits last among equals, so the weakest players are
+  // never the first ones benched (sitting out Round 1 for being "the worst" stings). Only when
+  // the list actually ranks people (strength_order varies).
+  private lowestRanked(active: Player[]): Set<string> {
+    const ranked = active.filter(p => p.strength_order != null);
+    if (ranked.length < 4 || new Set(ranked.map(p => p.strength_order)).size < 2) return new Set();
+    const n = Math.ceil(active.length / 4);
+    return new Set([...ranked].sort((a, b) => b.strength_order! - a.strength_order!).slice(0, n).map(p => p.player_id));
   }
 
   // Standings rank for tiered mode: games_won desc, wins desc, strength_order asc.
@@ -1317,10 +1328,13 @@ export class RoundGenerator {
 
     // Who sits: fewest byes, then whoever did NOT sit last round, then chance.
     // A side can only give up players the mixed courts don't need.
+    const low = this.lowestRanked(this.players);
     const order = shuffle(this.players, rand).sort((a, b) => {
       const byeDiff = (this.getHistory(a.player_id)?.byeCount ?? 0) - (this.getHistory(b.player_id)?.byeCount ?? 0);
       if (byeDiff !== 0) return byeDiff;
-      return Number(this.lastByes.has(a.player_id)) - Number(this.lastByes.has(b.player_id));
+      const lastDiff = Number(this.lastByes.has(a.player_id)) - Number(this.lastByes.has(b.player_id));
+      if (lastDiff !== 0) return lastDiff;
+      return Number(low.has(a.player_id)) - Number(low.has(b.player_id));
     });
     const canSit = [men.length - 2 * K, women.length - 2 * K];
     const sitting = new Set<string>();
