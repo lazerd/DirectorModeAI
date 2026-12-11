@@ -39,6 +39,7 @@ function isArticleCandidate(line: string): boolean {
 }
 
 export function parseSections(text: string): ParsedSection[] {
+  if (isArticleStyle(text)) return parseArticleStyle(text);
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   const out: ParsedSection[] = [];
   let article = '';
@@ -74,6 +75,74 @@ export function parseSections(text: string): ParsedSection[] {
     if (isSectionHeading(t)) {
       flush();
       cur = { heading: t.replace(/\.$/, '').replace(/^Section\s+(\d+[A-Za-z]?)\.\s+/, 'Section $1: ').replace(/\.$/, ''), body: [] };
+      continue;
+    }
+    if (!cur) cur = { heading: article || 'Preamble', body: [] };
+    cur.body.push(t);
+  }
+  flush();
+  return out;
+}
+
+/* ---------- "ARTICLE III / Section 3.2 Quorum." style (most country-club bylaws) ---------- */
+
+const ARTICLE_RE = /^article\s+([ivxlc]+|\d+)\b\.?\s*[:.\u2013\u2014-]?\s*(.*)$/i;
+const SECTION_RE = /^(?:section|sec\.)\s+(\d+(?:\.\d+)*[a-z]?)\.?\s*[:.\u2013\u2014-]?\s*(.*)$/i;
+const NUMBERED_RE = /^(\d+\.\d+(?:\.\d+)*)\.?\s+(?=[A-Z])(.*)$/;
+
+function isArticleStyle(text: string): boolean {
+  return text.split('\n').filter((l) => ARTICLE_RE.test(l.trim())).length >= 2;
+}
+
+/** "BOARD OF DIRECTORS" → "Board of Directors"; mixed case is left alone. */
+function titleCase(s: string): string {
+  const t = s.trim().replace(/[.:]+$/, '');
+  if (t !== t.toUpperCase()) return t;
+  const small = new Set(['of', 'and', 'the', 'a', 'an', 'to', 'in', 'for', 'on', 'or', 'by', 'with']);
+  return t.toLowerCase().split(/\s+/).map((w, i) => (i > 0 && small.has(w) ? w : w.charAt(0).toUpperCase() + w.slice(1))).join(' ');
+}
+
+/** "Quorum. A majority of…" → ["Quorum", "A majority of…"]; no short lead-in → ["", whole]. */
+function splitLeadIn(rest: string): [string, string] {
+  const m = /^([^.]{2,80}?)\.\s+([\s\S]*)$/.exec(rest.trim());
+  if (m && m[1].split(/\s+/).length <= 8 && /^[A-Z"“]/.test(m[1])) return [titleCase(m[1]), m[2]];
+  const whole = rest.trim().replace(/\.$/, '');
+  if (whole && whole.split(/\s+/).length <= 8 && !/[.;]/.test(whole)) return [titleCase(whole), ''];
+  return ['', rest.trim()];
+}
+
+function parseArticleStyle(text: string): ParsedSection[] {
+  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  const out: ParsedSection[] = [];
+  let article = '';
+  let cur: { heading: string; body: string[] } | null = null;
+  const flush = () => {
+    if (!cur) return;
+    const body = cur.body.join('\n').trim();
+    if (body) out.push({ ref: article && article !== cur.heading ? `${article} › ${cur.heading}` : cur.heading, heading: cur.heading, body, ord: out.length });
+    cur = null;
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i].trim();
+    if (!t) continue;
+    const a = ARTICLE_RE.exec(t);
+    if (a && t.length <= 90) {
+      flush();
+      let name = a[2].trim();
+      if (!name) {
+        // Title on the next line ("ARTICLE III" / "BOARD OF DIRECTORS").
+        let j = i + 1; while (j < lines.length && !lines[j].trim()) j++;
+        const n = (lines[j] ?? '').trim();
+        if (n && n.length <= 70 && !SECTION_RE.test(n) && !NUMBERED_RE.test(n) && !/[.;,]$/.test(n)) { name = n; i = j; }
+      }
+      article = `Article ${a[1].toUpperCase()}${name ? ` – ${titleCase(name)}` : ''}`;
+      continue;
+    }
+    const sm = SECTION_RE.exec(t) ?? NUMBERED_RE.exec(t);
+    if (sm) {
+      flush();
+      const [lead, body] = splitLeadIn(sm[2] ?? '');
+      cur = { heading: `Section ${sm[1]}${lead ? ` ${lead}` : ''}`, body: body ? [body] : [] };
       continue;
     }
     if (!cur) cur = { heading: article || 'Preamble', body: [] };

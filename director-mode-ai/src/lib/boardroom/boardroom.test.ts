@@ -162,3 +162,21 @@ describe.runIf(existsSync(SH))('Sleepy Hollow bylaws', () => {
     }
   });
 });
+
+describe('ARTICLE / Section n.n bylaws (most country clubs)', () => {
+  const text = [
+    'AMENDED AND RESTATED BYLAWS OF LAKESIDE COUNTRY CLUB', '', 'ARTICLE I', 'NAME AND PURPOSE', '',
+    'Section 1.1 Name. The name of the corporation is Lakeside Country Club.', '',
+    'ARTICLE III - BOARD OF DIRECTORS', '',
+    'Section 3.2 Quorum. A majority of the directors then in office shall constitute a quorum.', '',
+    'SECTION 3.3. ACTION WITHOUT MEETING. Any action may be taken without a meeting if all directors consent in writing.', '',
+    '4.2 President. The President shall preside at all meetings of the Board.',
+  ].join('\n');
+  test('articles and numbered sections become citable refs', () => {
+    const refs = parseSections(text).map((s) => s.ref);
+    expect(refs).toContain('Article I – Name and Purpose › Section 1.1 Name');
+    expect(refs).toContain('Article III – Board of Directors › Section 3.2 Quorum');
+    expect(refs).toContain('Article III – Board of Directors › Section 3.3 Action Without Meeting');
+    expect(refs).toContain('Article III – Board of Directors › Section 4.2 President');
+  });
+});

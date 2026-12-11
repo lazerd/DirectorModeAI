@@ -46,9 +46,10 @@ export async function startClub(user: { id: string; email: string }, b: StartInp
     if (!data) break;
     slug = `${slugify(club).slice(0, 44)}-${i}`;
   }
-  const entity = ['ca_mutual_benefit', 'ca_public_benefit', 'hoa_davis_stirling', 'other'].includes(String(b.entity_form)) ? String(b.entity_form) : 'ca_mutual_benefit';
+  const entity = ['ca_mutual_benefit', 'ca_public_benefit', 'for_profit', 'hoa_davis_stirling', 'other'].includes(String(b.entity_form)) ? String(b.entity_form) : 'ca_mutual_benefit';
   const tax = ['501c7', '501c4', '501c3', '501c6', 'taxable', 'other'].includes(String(b.tax_status)) ? String(b.tax_status) : '501c7';
-  const state = /^[A-Z]{2}$/.test(String(b.state ?? '').toUpperCase()) ? String(b.state).toUpperCase() : 'CA';
+  const state = String(b.state ?? '').trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(state)) throw new Error('Enter your club’s state, like TX.');
   const { data: org, error } = await db.from('br_orgs').insert({
     name: club, slug, is_demo: false, entity_form: entity, state, tax_status: tax,
     settings: { created_by: user.email, started_at: new Date().toISOString(), trial: true },
@@ -147,11 +148,11 @@ export async function setupSteps(s: Session): Promise<Step[]> {
   const others = (people ?? []).filter((p: any) => p.email.toLowerCase() !== s.email && (p.br_roles ?? []).some((r: any) => r.role !== 'guest'));
   const uninvited = others.filter((p: any) => !p.invited_at && !p.joined_at);
   return [
-    { key: 'bylaws', who: 'manager', title: 'Upload your bylaws', detail: 'Paste or upload the current bylaws. Boardroom splits them into sections and drafts the voting rules for the secretary to check.', done: (docs ?? 0) > 0, href: '/boardroom/app/governance', cta: 'Add bylaws' },
+    { key: 'bylaws', who: 'manager', title: 'Upload your bylaws', detail: 'The PDF or Word file. Boardroom splits it into searchable sections and finds the voting and approval rules for the secretary to check.', done: (docs ?? 0) > 0, href: '/boardroom/app/governance', cta: 'Add bylaws' },
     { key: 'board', who: 'manager', title: 'Add your board', detail: 'Each director, officer and the GM, with the email they’ll sign in with. They get an invitation by email.', done: others.length > 0, href: '/boardroom/app/people', cta: 'Add people' },
     { key: 'invites', who: 'manager', title: 'Everyone invited', detail: others.length ? `${others.length - uninvited.length} of ${others.length} invited or signed in.` : 'Add people first.', done: others.length > 0 && uninvited.length === 0, href: '/boardroom/app/people', cta: 'Send invitations' },
     { key: 'connect', who: 'everyone', title: 'Connect your Claude or ChatGPT', detail: 'Optional, and about two minutes. Ask your own assistant about the bylaws, the agenda or the financials.', done: !!(me as any)?.mcp_connected_at, href: '/boardroom/app/connect', cta: 'Connect' },
-    { key: 'financials', who: 'manager', title: 'Import a financial package', detail: 'A CSV export of the month’s statement from your accounting system. The treasurer’s brief is built from it.', done: (periods ?? 0) > 0, href: '/boardroom/app/financials', cta: 'Import' },
+    { key: 'financials', who: 'manager', title: 'Import a financial package', detail: 'Last month’s statements as your controller sends them (Excel or PDF from Jonas, Clubessential, Northstar or QuickBooks). The treasurer’s brief is built from it.', done: (periods ?? 0) > 0, href: '/boardroom/app/financials', cta: 'Import' },
     { key: 'meeting', who: 'manager', title: 'Schedule your next board meeting', detail: 'Agenda, attendance, motions and minutes all hang off the meeting.', done: (meetings ?? 0) > 0, href: '/boardroom/app/meetings', cta: 'Add meeting' },
   ];
 }

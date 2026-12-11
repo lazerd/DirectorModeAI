@@ -22,7 +22,7 @@ const DEMO_LOCKED = new Set(['person_save', 'person_invite','role_end', 'doc_upl
  * director pressing a button: never by a GET, an email link, or the AI connector.
  */
 export const dynamic = 'force-dynamic';
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 class Denied extends Error {}
 const need = (ok: boolean, msg = 'You don’t have permission to do that.') => { if (!ok) throw new Denied(msg); };

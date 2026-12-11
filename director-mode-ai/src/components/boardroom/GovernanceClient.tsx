@@ -36,26 +36,54 @@ export function ConflictForm({ current }: { current: string }) {
 
 export function DocUpload({ docs }: { docs: { id: string; title: string }[] }) {
   const { run, busy, error } = useAct();
-  const [f, setF] = useState({ document_id: docs[0]?.id ?? '', kind: 'bylaws', title: '', version_label: '', adopted_date: '', effective_from: '', text: '' });
+  const [f, setF] = useState({ document_id: docs[0]?.id ?? '', kind: 'bylaws', title: docs.length ? '' : 'Bylaws', version_label: '', adopted_date: '', effective_from: '', text: '' });
   const [msg, setMsg] = useState<string | null>(null);
+  const [reading, setReading] = useState<string | null>(null);
+  const [details, setDetails] = useState(false);
   async function onFile(file: File) {
-    if (!/\.(txt|md)$/i.test(file.name)) { setMsg('Paste the text, or upload a .txt file. (Save a Word or PDF file as plain text first.)'); return; }
-    setF((x) => ({ ...x, text: '' })); const t = await file.text(); setF((x) => ({ ...x, text: t }));
+    setMsg(null);
+    if (file.size > 4.4 * 1024 * 1024) { setMsg('That file is over 4 MB. Save a smaller PDF, or upload the Word or Excel version.'); return; }
+    setReading(file.name);
+    try {
+      const fd = new FormData(); fd.append('file', file); fd.append('purpose', 'bylaws');
+      const r = await fetch('/api/boardroom/extract', { method: 'POST', body: fd });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) { setMsg(j.error ?? 'Couldn’t read that file.'); return; }
+      setF((x) => ({ ...x, text: j.text }));
+      setMsg(`Read ${file.name}. Check the text below looks right, then save.`);
+    } finally { setReading(null); }
+  }
+  async function save() {
+    // "Takes effect" defaults to today on the person's own calendar, not the server's (UTC is tomorrow by evening).
+    const d = new Date(); const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const r = await run<any>('doc_upload', { ...f, effective_from: f.effective_from || today }, { refresh: false });
+    if (!r) return;
+    setMsg(`Saved: ${r.sections} sections. Now finding the voting and approval rules in it (about a minute)…`);
+    const x = await run<any>('rules_extract', { version_id: r.version_id });
+    setMsg(x ? `Saved ${r.sections} sections and found ${x.found} rules for the secretary to check below.` : `Saved ${r.sections} sections.`);
+    setF((y) => ({ ...y, text: '' }));
   }
   return (
     <div className="space-y-3">
-      <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="Document"><select className={inputCls} value={f.document_id} onChange={(e) => setF({ ...f, document_id: e.target.value })}>{docs.map((d) => <option key={d.id} value={d.id}>{d.title}: new version</option>)}<option value="">A new document</option></select></Field>
-        {!f.document_id && <Field label="Kind"><select className={inputCls} value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })}><option value="bylaws">Bylaws</option><option value="articles">Articles</option><option value="policy">Board policy</option><option value="rules">Club rules</option></select></Field>}
-        {!f.document_id && <Field label="Title"><input className={inputCls} value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} /></Field>}
-        <Field label="Version name"><input className={inputCls} value={f.version_label} onChange={(e) => setF({ ...f, version_label: e.target.value })} placeholder="Amended 2027-03-12" /></Field>
-        <Field label="Adopted"><input type="date" className={inputCls} value={f.adopted_date} onChange={(e) => setF({ ...f, adopted_date: e.target.value })} /></Field>
-        <Field label="Takes effect"><input type="date" className={inputCls} value={f.effective_from} onChange={(e) => setF({ ...f, effective_from: e.target.value })} /></Field>
-      </div>
-      <Field label="Text" hint="Each heading on its own line. The previous version is kept and stays searchable by date."><textarea rows={5} className={`${inputCls} font-mono text-xs`} value={f.text} onChange={(e) => setF({ ...f, text: e.target.value })} /></Field>
-      <input type="file" accept=".txt,.md" onChange={(e) => e.target.files?.[0] && onFile(e.target.files[0])} className="text-xs" />
-      <Button busy={!!busy} disabled={f.text.length < 200} onClick={async () => { const r = await run('doc_upload', f); if (r) setMsg(`Saved: ${r.sections} sections.`); }}>Upload version</Button>
-      {msg && <p className="text-xs text-[#5C5A55]">{msg}</p>}
+      <label className="flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-[#D9D1C2] bg-[#FBF9F5] px-4 py-8 text-center hover:border-[#B08D57]">
+        <span className="font-semibold">{reading ? `Reading ${reading}…` : 'Choose the bylaws file'}</span>
+        <span className="text-xs text-[#7A766C]">PDF or Word (.docx). Or paste the text below.</span>
+        <input type="file" accept=".pdf,.docx,.txt,.md" className="hidden" disabled={!!reading} onChange={(e) => { const x = e.target.files?.[0]; e.target.value = ''; if (x) onFile(x); }} />
+      </label>
+      {msg && <p className="text-sm text-[#5C5A55]">{msg}</p>}
+      <Field label="Text" hint="Each heading on its own line. Earlier versions are kept and stay searchable by date."><textarea rows={f.text ? 10 : 4} className={`${inputCls} font-mono text-xs`} value={f.text} onChange={(e) => setF({ ...f, text: e.target.value })} /></Field>
+      <button type="button" onClick={() => setDetails((v) => !v)} className="text-xs font-semibold text-[#7A5C2E]">{details ? 'Hide details' : 'Details (optional): which document, version, dates'}</button>
+      {details && (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Document"><select className={inputCls} value={f.document_id} onChange={(e) => setF({ ...f, document_id: e.target.value })}>{docs.map((d) => <option key={d.id} value={d.id}>{d.title}: new version</option>)}<option value="">A new document</option></select></Field>
+          {!f.document_id && <Field label="Kind"><select className={inputCls} value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })}><option value="bylaws">Bylaws</option><option value="articles">Articles</option><option value="policy">Board policy</option><option value="rules">Club rules</option></select></Field>}
+          {!f.document_id && <Field label="Title"><input className={inputCls} value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} /></Field>}
+          <Field label="Version name"><input className={inputCls} value={f.version_label} onChange={(e) => setF({ ...f, version_label: e.target.value })} placeholder="Amended 2027-03-12" /></Field>
+          <Field label="Adopted"><input type="date" className={inputCls} value={f.adopted_date} onChange={(e) => setF({ ...f, adopted_date: e.target.value })} /></Field>
+          <Field label="Takes effect"><input type="date" className={inputCls} value={f.effective_from} onChange={(e) => setF({ ...f, effective_from: e.target.value })} /></Field>
+        </div>
+      )}
+      <Button busy={!!busy} disabled={f.text.length < 200 || !!reading} onClick={save}>Save</Button>
       <ErrorLine error={error} />
     </div>
   );

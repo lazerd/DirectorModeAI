@@ -9,7 +9,7 @@ const ROLES: [string, string][] = [
 ];
 
 export default function StartForm({ email }: { email: string }) {
-  const [f, setF] = useState({ club: '', name: '', role: 'president', state: 'CA', entity_form: 'ca_mutual_benefit', tax_status: '501c7' });
+  const [f, setF] = useState({ club: '', name: '', role: 'president', state: '', entity_form: 'ca_mutual_benefit', tax_status: '501c7' });
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   async function submit(e: React.FormEvent) {
@@ -21,17 +21,19 @@ export default function StartForm({ email }: { email: string }) {
   }
   return (
     <form onSubmit={submit} className="grid gap-4">
-      <Field label="Club name"><input required autoFocus className={inputCls} value={f.club} onChange={(e) => setF({ ...f, club: e.target.value })} placeholder="Lakeside Swim & Tennis Club" /></Field>
+      <div className="grid gap-4 sm:grid-cols-4">
+        <div className="sm:col-span-3"><Field label="Club name"><input required autoFocus className={inputCls} value={f.club} onChange={(e) => setF({ ...f, club: e.target.value })} placeholder="Lakeside Country Club" /></Field></div>
+        <Field label="State"><input required maxLength={2} pattern="[A-Za-z]{2}" title="Two letters, like TX" className={inputCls} value={f.state} onChange={(e) => setF({ ...f, state: e.target.value.toUpperCase() })} placeholder="TX" /></Field>
+      </div>
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Your name"><input required className={inputCls} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} autoComplete="name" /></Field>
         <Field label="Your role on the board"><select className={inputCls} value={f.role} onChange={(e) => setF({ ...f, role: e.target.value })}>{ROLES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>
       </div>
       <details className="rounded-lg bg-[#FBF9F5] px-4 py-3 text-sm">
-        <summary className="cursor-pointer font-semibold text-[#5C5A55]">Legal form (California nonprofit social club unless you change it)</summary>
-        <div className="mt-3 grid gap-4 sm:grid-cols-3">
-          <Field label="State"><input maxLength={2} className={inputCls} value={f.state} onChange={(e) => setF({ ...f, state: e.target.value.toUpperCase() })} /></Field>
+        <summary className="cursor-pointer font-semibold text-[#5C5A55]">Legal form (optional: a nonprofit social club unless you change it)</summary>
+        <div className="mt-3 grid gap-4 sm:grid-cols-2">
           <Field label="Corporation"><select className={inputCls} value={f.entity_form} onChange={(e) => setF({ ...f, entity_form: e.target.value })}>
-            <option value="ca_mutual_benefit">Mutual benefit nonprofit</option><option value="ca_public_benefit">Public benefit nonprofit</option>
+            <option value="ca_mutual_benefit">Nonprofit (mutual benefit)</option><option value="ca_public_benefit">Nonprofit (public benefit)</option><option value="for_profit">For-profit, member-owned (equity club)</option>
             <option value="hoa_davis_stirling">HOA (Davis-Stirling)</option><option value="other">Other</option></select></Field>
           <Field label="Tax status"><select className={inputCls} value={f.tax_status} onChange={(e) => setF({ ...f, tax_status: e.target.value })}>
             <option value="501c7">501(c)(7) social club</option><option value="501c4">501(c)(4)</option><option value="501c3">501(c)(3)</option>

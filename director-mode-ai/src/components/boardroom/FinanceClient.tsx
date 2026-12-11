@@ -78,21 +78,60 @@ export function FinImport() {
   const { run, busy, error } = useAct();
   const router = useRouter();
   const [f, setF] = useState({ label: '', period_start: '', period_end: '', statement: 'auto', source_note: '', csv: '' });
+  const [month, setMonth] = useState('');
+  const [reading, setReading] = useState<string | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [details, setDetails] = useState(false);
+  // One month picker fills the period: "Through Nov 2026", fiscal-year-to-date is the treasurer's call in Details.
+  function pickMonth(v: string) {
+    setMonth(v);
+    if (!/^\d{4}-\d{2}$/.test(v)) return;
+    const [y, m] = v.split('-').map(Number);
+    const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    const name = new Date(Date.UTC(y, m - 1, 15)).toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+    setF((x) => ({ ...x, label: name, period_start: `${v}-01`, period_end: `${v}-${String(last).padStart(2, '0')}` }));
+  }
+  async function onFile(file: File) {
+    setMsg(null);
+    if (file.size > 4.4 * 1024 * 1024) { setMsg('That file is over 4 MB. Save a smaller PDF, or upload the Word or Excel version.'); return; }
+    setReading(file.name);
+    try {
+      const fd = new FormData(); fd.append('file', file); fd.append('purpose', 'financials');
+      const r = await fetch('/api/boardroom/extract', { method: 'POST', body: fd });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) { setMsg(j.error ?? 'Couldn’t read that file.'); return; }
+      setF((x) => ({ ...x, csv: j.text, source_note: file.name }));
+      setMsg(j.note ?? `Read ${file.name}.`);
+    } finally { setReading(null); }
+  }
   return (
     <div className="space-y-3">
-      <p className="text-sm text-[#5C5A55]">Export the income statement and balance sheet from QuickBooks, Jonas, Clubessential or Northstar as CSV (one file, or paste both). Columns Boardroom looks for: <b>Account</b>, <b>Actual</b>, and optionally <b>Budget</b> and <b>Prior Year</b>. Totals and subtotals are skipped.</p>
-      <div className="grid gap-3 sm:grid-cols-4">
-        <Field label="Period name"><input className={inputCls} value={f.label} onChange={(e) => setF({ ...f, label: e.target.value })} placeholder="Year to date, Dec 2026" /></Field>
-        <Field label="From"><input type="date" className={inputCls} value={f.period_start} onChange={(e) => setF({ ...f, period_start: e.target.value })} /></Field>
-        <Field label="To"><input type="date" className={inputCls} value={f.period_end} onChange={(e) => setF({ ...f, period_end: e.target.value })} /></Field>
-        <Field label="Statement"><select className={inputCls} value={f.statement} onChange={(e) => setF({ ...f, statement: e.target.value })}><option value="auto">Detect (both)</option><option value="pl">Income statement</option><option value="bs">Balance sheet</option></select></Field>
+      <p className="text-sm text-[#5C5A55]">Upload the month’s financial statements the way your controller sends them: the <b>Excel</b> or <b>PDF</b> package from Jonas, Clubessential, Northstar or QuickBooks (income statement and balance sheet, with budget and prior year if you have them). Totals and subtotals are skipped.</p>
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Field label="Which month?"><input type="month" className={inputCls} value={month} onChange={(e) => pickMonth(e.target.value)} /></Field>
+        <label className="flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-[#D9D1C2] bg-[#FBF9F5] px-4 py-4 text-center hover:border-[#B08D57] sm:col-span-2">
+          <span className="font-semibold">{reading ? `Reading ${reading}…` : f.csv ? `✓ ${f.source_note || 'Statement loaded'}` : 'Choose the statement file'}</span>
+          <span className="text-xs text-[#7A766C]">Excel (.xlsx), PDF or CSV</span>
+          <input type="file" accept=".xlsx,.pdf,.csv,.txt" className="hidden" disabled={!!reading} onChange={(e) => { const x = e.target.files?.[0]; e.target.value = ''; if (x) onFile(x); }} />
+        </label>
       </div>
-      <input type="file" accept=".csv,.txt" className="text-xs" onChange={async (e) => { const file = e.target.files?.[0]; if (file) setF({ ...f, csv: await file.text() }); }} />
-      <textarea rows={4} className={`${inputCls} font-mono text-xs`} value={f.csv} onChange={(e) => setF({ ...f, csv: e.target.value })} placeholder={'Account,Actual,Budget,Prior Year\nMembership Dues,1450000,1460000,1390000\n…'} />
-      <Button busy={!!busy} disabled={!f.csv || !f.label || !f.period_start || !f.period_end} onClick={async () => {
+      {msg && <p className="text-sm text-[#5C5A55]">{msg}</p>}
+      <button type="button" onClick={() => setDetails((v) => !v)} className="text-xs font-semibold text-[#7A5C2E]">{details ? 'Hide details' : 'Details (optional): period name, dates, statement type, the raw lines'}</button>
+      {details && (
+        <>
+          <div className="grid gap-3 sm:grid-cols-4">
+            <Field label="Period name"><input className={inputCls} value={f.label} onChange={(e) => setF({ ...f, label: e.target.value })} placeholder="Year to date, Dec 2026" /></Field>
+            <Field label="From"><input type="date" className={inputCls} value={f.period_start} onChange={(e) => setF({ ...f, period_start: e.target.value })} /></Field>
+            <Field label="To"><input type="date" className={inputCls} value={f.period_end} onChange={(e) => setF({ ...f, period_end: e.target.value })} /></Field>
+            <Field label="Statement"><select className={inputCls} value={f.statement} onChange={(e) => setF({ ...f, statement: e.target.value })}><option value="auto">Detect (both)</option><option value="pl">Income statement</option><option value="bs">Balance sheet</option></select></Field>
+          </div>
+          <textarea rows={6} className={`${inputCls} font-mono text-xs`} value={f.csv} onChange={(e) => setF({ ...f, csv: e.target.value })} placeholder={`Account,Actual,Budget,Prior Year${'\n'}Membership Dues,1450000,1460000,1390000${'\n'}…`} />
+        </>
+      )}
+      <Button busy={!!busy} disabled={!f.csv || !f.label || !f.period_start || !f.period_end || !!reading} onClick={async () => {
         const r = await run('fin_import', f, { refresh: false });
         if (r) { await run('brief_build', { period_id: r.period_id }, { refresh: false }); router.push(`?p=${r.period_id}`); router.refresh(); }
-      }}>Import &amp; build the brief</Button>
+      }}>Import &amp; build the treasurer’s brief</Button>
       <ErrorLine error={error} />
     </div>
   );

@@ -29,6 +29,12 @@ export default async function Governance({ searchParams }: { searchParams: { s?:
   return (
     <div className="space-y-6">
       <PageHead eyebrow="Governance" title="Bylaws & rules" />
+      {s.can.secretary && (sections ?? []).length === 0 && (
+        <Card title="Start here: upload your bylaws">
+          <p className="mb-4 text-sm text-[#5C5A55]">Upload the current bylaws as a PDF or Word file. Boardroom splits them into sections you can search, then finds the voting and approval rules (quorum, who approves what, notice) for the secretary to check. Articles, board policies and club rules can go in the same way afterwards.</p>
+          <DocUpload docs={[]} />
+        </Card>
+      )}
       <div className="grid gap-6 lg:grid-cols-5">
         <Card title="Governing documents" className="lg:col-span-2">
           <form className="mb-3"><input name="q" defaultValue={q} placeholder="Search the bylaws…" className="w-full rounded-lg border border-[#D9D1C2] px-3 py-2 text-sm" /></form>
@@ -74,10 +80,10 @@ export default async function Governance({ searchParams }: { searchParams: { s?:
           <ul className="mt-4 space-y-2 text-sm">
             {(conflicts ?? []).map((c: any) => <li key={c.person_id}><b>{c.br_people?.name}</b>: {c.disclosure}</li>)}
           </ul>
-          <p className="mt-3 text-xs text-[#7A766C]">Annual disclosures. A director with a conflict recuses on a motion; the vote engine counts recusals separately (California Corporations Code §7233 rules for self-dealing votes).</p>
+          <p className="mt-3 text-xs text-[#7A766C]">Annual disclosures. A director with a conflict recuses on a motion; the vote engine counts recusals separately{s.org.state === 'CA' ? ' (California Corporations Code §7233 rules for self-dealing votes)' : ''}.</p>
         </Card>
         <div className="space-y-6">
-          {s.can.secretary && <Card title="Upload a new version"><DocUpload docs={(docs ?? []).map((d) => ({ id: d.id, title: d.title }))} /></Card>}
+          {s.can.secretary && (sections ?? []).length > 0 && <Card title="Upload a new version"><DocUpload docs={(docs ?? []).map((d) => ({ id: d.id, title: d.title }))} /></Card>}
           <Card title="Document history">
             <ul className="space-y-2 text-sm">
               {(docs ?? []).flatMap((d: any) => d.br_doc_versions.map((v: any) => <li key={v.id}><b>{d.title}</b> · {v.version_label} · effective {fmtDate(v.effective_from)}{v.effective_to ? ` to ${fmtDate(v.effective_to)}` : ' (current)'}</li>))}
