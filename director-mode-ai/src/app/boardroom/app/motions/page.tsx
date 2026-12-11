@@ -4,6 +4,7 @@ import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { tallyFor } from '@/lib/boardroom/motions';
 import { Badge, Card, Empty, PageHead, STATUS_TONE, fmtDate, fmtDateTime, label, usd } from '@/components/boardroom/kit';
 import NewMotion from '@/components/boardroom/NewMotion';
+import RoomVote from '@/components/boardroom/RoomVote';
 import { CATEGORIES } from '@/lib/boardroom/preflight';
 
 export const dynamic = 'force-dynamic';
@@ -17,6 +18,7 @@ export default async function Motions() {
     db.from('br_motions').select('*').eq('org_id', s.org.id).order('created_at', { ascending: false }),
     db.from('br_meetings').select('id, title, starts_at').eq('org_id', s.org.id).eq('status', 'scheduled').order('starts_at'),
   ]);
+  const { data: held } = await db.from('br_meetings').select('id, title, starts_at').eq('org_id', s.org.id).neq('status', 'cancelled').lte('starts_at', new Date().toISOString()).order('starts_at', { ascending: false }).limit(24);
   const voters = await votingDirectors(s.org.id);
   const visible = (motions ?? []).filter((m) => !m.restricted || s.can.restricted);
   const withCounts = await Promise.all(visible.map(async (m) => ({ ...m, responded: m.status === 'open' ? (await tallyFor(m.id, m.version, m.method)).voted.size : null })));
@@ -27,7 +29,7 @@ export default async function Motions() {
   ];
   return (
     <div className="space-y-6">
-      <PageHead eyebrow="Motions & Votes" title="Motions" />
+      <PageHead eyebrow="Motions & Votes" title="Motions">{s.can.manage && <RoomVote voters={voters.map((v) => ({ id: v.id, name: v.name }))} meetings={(held ?? []).map((m) => ({ id: m.id, label: `${m.title} · ${fmtDate(m.starts_at)}` }))} categories={CATEGORIES as any} />}</PageHead>
       {(s.can.vote || s.can.manage || s.can.gm) && <NewMotion meetings={(meetings ?? []).map((m) => ({ id: m.id, label: `${m.title} · ${fmtDate(m.starts_at)}` }))} canRestricted={s.can.restricted} />}
       {groups.map(([title, list]) => (
         <Card key={title} title={title}>

@@ -6,6 +6,7 @@ import { evaluateMotion, preflightFor } from '@/lib/boardroom/motions';
 import { Badge, Card, PageHead, STATUS_TONE, fmtDateTime, label, usd } from '@/components/boardroom/kit';
 import PreflightPanel from '@/components/boardroom/PreflightPanel';
 import MotionControls from '@/components/boardroom/MotionControls';
+import RoomVote from '@/components/boardroom/RoomVote';
 import { CATEGORIES } from '@/lib/boardroom/preflight';
 
 export const dynamic = 'force-dynamic';
@@ -30,6 +31,8 @@ export default async function MotionPage({ params }: { params: { id: string } })
   const secret = m.method === 'secret_ballot';
   const recused = new Set((recusals ?? []).map((r) => r.person_id));
   const outcome = m.status === 'open' ? ev.result.outcome : m.status;
+  const { data: att } = meeting ? await db.from('br_attendance').select('person_id').eq('meeting_id', meeting.id).eq('present', false) : { data: [] as any[] };
+  const absent = new Set((att ?? []).map((a: any) => a.person_id));
 
   return (
     <div className="space-y-6">
@@ -57,6 +60,12 @@ export default async function MotionPage({ params }: { params: { id: string } })
             )}
           </Card>
 
+          {s.can.manage && ['draft', 'open'].includes(m.status) && m.method !== 'written_consent' && meeting && new Date(meeting.starts_at).getTime() <= Date.now() && (
+            <Card title="Voted at the meeting?">
+              <p className="mb-3 text-sm text-[#5C5A55]">If the board voted on this in the room, enter the vote here. It replaces any online votes, files the decision and closes the motion.</p>
+              <RoomVote voters={ev.voters.map((v) => ({ id: v.id, name: v.name }))} meetings={[]} categories={CATEGORIES as any} motion={{ id: m.id, title: m.title, method: m.method }} />
+            </Card>
+          )}
           <MotionControls
             motion={{ id: m.id, status: m.status, version: m.version, method: m.method, title: m.title, body: m.body, amount: m.amount_cents ? String(m.amount_cents / 100) : '' }}
             canVote={isVoter && m.status === 'open'} myChoice={myChoice} canManage={s.can.manage} canEdit={s.can.manage || m.created_by === s.person.id}
@@ -70,7 +79,7 @@ export default async function MotionPage({ params }: { params: { id: string } })
               ))}
             </div>
             <div className="mt-4 rounded-lg border border-[#EFE9DE] p-3 text-sm">
-              <p><b>{ev.result.requiredYes}</b> yes vote{ev.result.requiredYes === 1 ? '' : 's'} needed: {pf.threshold ?? 'n/a'}.</p>
+              <p><b>{ev.result.requiredYes}</b> yes vote{ev.result.requiredYes === 1 ? '' : 's'} needed{pf.threshold ? `: ${pf.threshold}` : ''}.</p>
               {ev.present != null && m.method !== 'written_consent' && <p className="mt-1 text-[#5C5A55]">{ev.present} of {ev.voters.length} directors present{ev.result.quorum.required ? `; quorum is ${ev.result.quorum.required}` : ''}.</p>}
               <p className="mt-1">Result so far: <Badge tone={STATUS_TONE[outcome]}>{label(outcome)}</Badge></p>
               {ev.result.notes.map((n, i) => <p key={i} className="mt-2 text-xs text-[#8A5A00]">{n}</p>)}
@@ -83,7 +92,7 @@ export default async function MotionPage({ params }: { params: { id: string } })
                   <li key={v.id} className="flex items-center justify-between py-2">
                     <span>{v.name}{recused.has(v.id) && <span className="ml-2 text-xs text-[#8A5A00]">recused</span>}</span>
                     {secret ? <span className="text-xs text-[#7A766C]">{ev.voted.has(v.id) ? 'Ballot cast' : 'Not yet'}</span>
-                      : c ? <Badge tone={c === 'yes' ? 'green' : c === 'no' ? 'red' : 'gray'}>{c}</Badge> : <span className="text-xs text-[#7A766C]">No response</span>}
+                      : c ? <Badge tone={c === 'yes' ? 'green' : c === 'no' ? 'red' : 'gray'}>{c}</Badge> : <span className="text-xs text-[#7A766C]">{m.result?.recordedFromMeeting && absent.has(v.id) ? 'Absent' : 'No response'}</span>}
                   </li>
                 );
               })}

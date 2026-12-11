@@ -122,6 +122,69 @@ export async function closeMotion(s: Session, motionId: string, force = true) {
   return { status, result };
 }
 
+/**
+ * A vote taken in the room, entered afterwards by the president or secretary. Works for a motion
+ * already in Boardroom or one made from the floor (created here). By name (roll call / show of
+ * hands) the record says how each director voted; a paper secret ballot records counts only.
+ * Directors marked absent are recorded as not present at the meeting.
+ */
+export async function recordRoomVote(s: Session, b: any) {
+  const db = getSupabaseAdmin();
+  const voters = await votingDirectors(s.org.id);
+  const ids = new Set(voters.map((v) => v.id));
+  let m: any;
+  if (b.id) {
+    ({ data: m } = await db.from('br_motions').select('*').eq('id', b.id).eq('org_id', s.org.id).maybeSingle());
+    if (!m) throw new Error('Not available.');
+    if (!['draft', 'open'].includes(m.status)) throw new Error('This motion is already decided.');
+    if (m.method === 'written_consent') throw new Error('Written consents are signed by each director in Boardroom, not recorded from a meeting.');
+    if (!m.meeting_id) throw new Error('Link this motion to the meeting it was voted at first.');
+  } else {
+    if (!b.meeting_id) throw new Error('Pick the meeting where the vote was taken.');
+    if (!String(b.title ?? '').trim() || !String(b.body ?? '').trim()) throw new Error('Give the motion a short name and the resolution as it was read.');
+    const method = b.method === 'secret_ballot' ? 'secret_ballot' : 'roll_call';
+    const amount = b.amount === '' || b.amount == null ? null : Math.round(Number(String(b.amount).replace(/[$,]/g, '')) * 100);
+    const pf = await preflightFor(s.org.id, { category: b.category || 'general', amount_cents: amount, params: {}, method });
+    const { data, error } = await db.from('br_motions').insert({
+      org_id: s.org.id, meeting_id: b.meeting_id, title: String(b.title).slice(0, 200), body: String(b.body).slice(0, 5000), category: b.category || 'general',
+      amount_cents: amount, method, status: 'draft', preflight: pf, params: { from_floor: true }, restricted: !!b.restricted && s.can.restricted,
+      created_by: s.realPerson?.id ?? null, moved_by: ids.has(b.moved_by) ? b.moved_by : null, seconded_by: ids.has(b.seconded_by) ? b.seconded_by : null,
+    }).select('*').single();
+    if (error) throw error;
+    await db.from('br_motion_versions').insert({ motion_id: data.id, version: 1, title: data.title, body: data.body, amount_cents: amount, created_by: s.realPerson?.id ?? null });
+    m = data;
+  }
+  const { data: mt } = await db.from('br_meetings').select('id, starts_at').eq('id', m.meeting_id).eq('org_id', s.org.id).maybeSingle();
+  if (!mt) throw new Error('That meeting isn’t on this board’s calendar.');
+  if (new Date(mt.starts_at).getTime() > Date.now()) throw new Error('That meeting hasn’t started yet. Record the vote once it has been taken.');
+
+  const choices: Record<string, string> = b.choices ?? {};
+  const OK = ['yes', 'no', 'abstain', 'recuse', 'absent'];
+  for (const [pid, c] of Object.entries(choices)) if (!ids.has(pid) || !OK.includes(c)) throw new Error('One of the votes isn’t for a voting director in office.');
+  // Attendance follows the record: absent = not present; anyone with a vote was present.
+  const att = voters.filter((v) => choices[v.id]).map((v) => ({ meeting_id: mt.id, person_id: v.id, present: choices[v.id] !== 'absent' }));
+  if (att.length) await db.from('br_attendance').upsert(att, { onConflict: 'meeting_id,person_id' });
+
+  if (m.status === 'draft') await db.from('br_motions').update({ status: 'open', opens_at: mt.starts_at }).eq('id', m.id);
+  if (m.method === 'secret_ballot') {
+    const n = (k: string) => Math.max(0, Math.min(500, Math.round(Number(b.counts?.[k]) || 0)));
+    const rows = [...Array(n('yes')).fill('yes'), ...Array(n('no')).fill('no'), ...Array(n('abstain')).fill('abstain')].map((choice) => ({ motion_id: m.id, motion_version: m.version, choice }));
+    if (!rows.length) throw new Error('Enter the ballot counts.');
+    await db.from('br_ballots').delete().eq('motion_id', m.id).eq('motion_version', m.version);
+    await db.from('br_ballots').insert(rows);
+  } else {
+    const rows = Object.entries(choices).filter(([, c]) => c !== 'absent').map(([pid, choice]) => ({ motion_id: m.id, motion_version: m.version, person_id: pid, choice, cast_at: mt.starts_at, recorded_by: s.realPerson?.id ?? null }));
+    if (!rows.length) throw new Error('Record at least one director’s vote.');
+    // The room's vote is the vote: it replaces anything clicked online for this version.
+    await db.from('br_votes').delete().eq('motion_id', m.id).eq('motion_version', m.version);
+    await db.from('br_votes').insert(rows);
+    for (const r of rows.filter((r) => r.choice === 'recuse')) await db.from('br_recusals').upsert({ motion_id: m.id, person_id: r.person_id, reason: 'Recused at the meeting' });
+  }
+  const r = await closeMotion(s, m.id, true);
+  if (r) await db.from('br_motions').update({ result: { ...r.result, closedBy: `${s.person.name}, from the vote taken at the meeting`, recordedFromMeeting: true } }).eq('id', m.id);
+  return { id: m.id, ...(r ?? {}) };
+}
+
 /** Email the directors who haven't voted. Demo personas are never emailed. */
 export async function nudgeNonVoters(s: Session, motionId: string) {
   const db = getSupabaseAdmin();

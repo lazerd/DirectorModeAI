@@ -3,7 +3,7 @@ import { cookies } from 'next/headers';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { AS_COOKIE, ORG_COOKIE, audit, getSession, votingDirectors, type Session } from '@/lib/boardroom/access';
 import { askTheClub } from '@/lib/boardroom/ask';
-import { castVote, closeMotion, nudgeNonVoters, preflightFor } from '@/lib/boardroom/motions';
+import { castVote, closeMotion, nudgeNonVoters, preflightFor, recordRoomVote } from '@/lib/boardroom/motions';
 import { committeeRecommendation, draftMinutes, extractDecisions, extractRules, memberCommunication, onboardingBrief, suggestCategory } from '@/lib/boardroom/generate';
 import { parseSections } from '@/lib/boardroom/sections';
 import { importFinancials } from '@/lib/boardroom/finImport';
@@ -25,6 +25,9 @@ export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
 
 class Denied extends Error {}
+const outsideMeetingMsg = (s: Session) => s.org.state === 'CA'
+  ? 'Pick the meeting this will be voted at. Outside a meeting, California law (Corp. Code §7211(b)) only allows board action by unanimous written consent.'
+  : 'Pick the meeting this will be voted at, or use written consent. Outside a meeting, most states only allow board action by written consent of every director unless the club’s articles or bylaws allow less.';
 const need = (ok: boolean, msg = 'You don’t have permission to do that.') => { if (!ok) throw new Denied(msg); };
 const cents = (v: unknown) => (v === '' || v == null ? null : Math.round(Number(String(v).replace(/[$,]/g, '')) * 100));
 
@@ -58,7 +61,7 @@ const OPS: Record<string, Handler> = {
   async motion_create(s, b) {
     need(s.can.vote || s.can.manage || s.can.gm, 'Only directors, the secretary or the GM can propose motions.');
     const db = getSupabaseAdmin();
-    if (b.method !== 'written_consent' && !b.meeting_id) throw new Error('Pick the meeting this will be voted at. Outside a meeting, California law (Corp. Code §7211(b)) only allows board action by unanimous written consent.');
+    if (b.method !== 'written_consent' && !b.meeting_id) throw new Error(outsideMeetingMsg(s));
     const params = { dues_pct: b.dues_pct === '' || b.dues_pct == null ? null : Number(b.dues_pct), rationale: b.rationale || null };
     const pf = await preflightFor(s.org.id, { category: b.category, amount_cents: cents(b.amount), params, method: b.method });
     const { data, error } = await db.from('br_motions').insert({
@@ -74,7 +77,7 @@ const OPS: Record<string, Handler> = {
   async motion_amend(s, b) {
     const db = getSupabaseAdmin();
     const { data: m } = await db.from('br_motions').select('*').eq('id', b.id).eq('org_id', s.org.id).single();
-    if (m && m.method !== 'written_consent' && !m.meeting_id) throw new Error('Pick the meeting this will be voted at. Outside a meeting, California law (Corp. Code §7211(b)) only allows board action by unanimous written consent.');
+    if (m && m.method !== 'written_consent' && !m.meeting_id) throw new Error(outsideMeetingMsg(s));
     need(!!m && (s.can.manage || m.created_by === s.person.id));
     if (!['draft', 'open'].includes(m.status)) throw new Error('Only draft or open motions can be amended.');
     const version = m.version + 1;
@@ -101,6 +104,12 @@ const OPS: Record<string, Handler> = {
     const ev = await castVote(s, b.id, b.choice, Number(b.version));
     await audit(s, 'vote_cast', b.id, { version: b.version, method: 'portal' }); // the choice itself is not logged here
     return { outcome: ev.result.outcome };
+  },
+  async motion_record_room(s, b) {
+    need(s.can.manage, 'The president or secretary records votes taken at a meeting.');
+    const r = await recordRoomVote(s, b);
+    await audit(s, 'room_vote_recorded', r.id, { status: (r as any).status ?? null });
+    return r;
   },
   async motion_close(s, b) { need(s.can.manage); const r = await closeMotion(s, b.id, true); await audit(s, 'motion_closed', b.id, r ?? {}); return r; },
   async motion_withdraw(s, b) {
