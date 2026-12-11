@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { getSession, votingDirectors } from '@/lib/boardroom/access';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { tallyFor } from '@/lib/boardroom/motions';
-import { Badge, Card, Empty, PageHead, STATUS_TONE, fmtDate, fmtDateTime, label, usd } from '@/components/boardroom/kit';
+import { Badge, Card, Empty, PageHead, STATUS_TONE, fmtDate, label, usd, whenDecided } from '@/components/boardroom/kit';
 import NewMotion from '@/components/boardroom/NewMotion';
 import RoomVote from '@/components/boardroom/RoomVote';
 import { CATEGORIES } from '@/lib/boardroom/preflight';
@@ -15,7 +15,7 @@ export default async function Motions() {
   if (!s) return null;
   const db = getSupabaseAdmin();
   const [{ data: motions }, { data: meetings }] = await Promise.all([
-    db.from('br_motions').select('*').eq('org_id', s.org.id).order('created_at', { ascending: false }),
+    db.from('br_motions').select('*, br_meetings(starts_at)').eq('org_id', s.org.id).order('created_at', { ascending: false }),
     db.from('br_meetings').select('id, title, starts_at').eq('org_id', s.org.id).eq('status', 'scheduled').order('starts_at'),
   ]);
   const { data: held } = await db.from('br_meetings').select('id, title, starts_at').eq('org_id', s.org.id).neq('status', 'cancelled').lte('starts_at', new Date().toISOString()).order('starts_at', { ascending: false }).limit(24);
@@ -40,7 +40,7 @@ export default async function Motions() {
                   <div className="min-w-0">
                     <Link href={`/boardroom/app/motions/${m.id}`} className="font-semibold hover:underline">{m.title}</Link>
                     {m.restricted && <span className="ml-2"><Badge tone="red">Executive session</Badge></span>}
-                    <p className="text-xs text-[#7A766C]">{CAT[m.category] ?? m.category}{m.amount_cents ? ` · ${usd(m.amount_cents)}` : ''} · {label(m.method)}{m.responded != null ? ` · ${m.responded} of ${voters.length} responded · closes ${fmtDateTime(m.closes_at)}` : m.decided_at ? ` · ${fmtDate(m.decided_at)}` : ''}{m.version > 1 ? ` · v${m.version}` : ''}</p>
+                    <p className="text-xs text-[#7A766C]">{CAT[m.category] ?? m.category}{m.amount_cents ? ` · ${usd(m.amount_cents)}` : ''} · {label(m.method)}{m.responded != null ? ` · ${m.responded} of ${voters.length} responded · ${whenDecided(m.closes_at, (m as any).br_meetings?.starts_at)}` : m.decided_at ? ` · ${fmtDate(m.decided_at)}` : ''}{m.version > 1 ? ` · v${m.version}` : ''}</p>
                   </div>
                   <div className="flex items-center gap-2">
                     {m.preflight && m.status === 'draft' && <Badge tone={STATUS_TONE[m.preflight.status]}>{label(m.preflight.status)}</Badge>}

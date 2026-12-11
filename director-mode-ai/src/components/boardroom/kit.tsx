@@ -51,8 +51,32 @@ export const usd = (cents: number | null | undefined, opts: { compact?: boolean 
   if (opts.compact && Math.abs(v) >= 10_000) return `${v < 0 ? '−' : ''}$${Math.round(Math.abs(v) / 1000)}k`;
   return `${v < 0 ? '−' : ''}$${Math.abs(v).toLocaleString('en-US', { maximumFractionDigits: Math.abs(v) < 100 ? 2 : 0, minimumFractionDigits: Math.abs(v) < 100 && v % 1 ? 2 : 0 })}`;
 };
-export const fmtDate = (s: string | null | undefined, style: 'medium' | 'long' = 'medium') => (s ? new Date(s.length === 10 ? s + 'T12:00:00' : s).toLocaleDateString('en-US', { dateStyle: style }) : '—');
-export const fmtDateTime = (s: string | null | undefined) => (s ? new Date(s).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' }) : '—');
+// Club time zone. Servers run in UTC, so every time shown must name the zone (a 7 PM meeting read as 3 AM).
+export const CLUB_TZ = 'America/Los_Angeles';
+export const fmtDate = (s: string | null | undefined, style: 'medium' | 'long' = 'medium') => (s ? new Date(s.length === 10 ? s + 'T12:00:00Z' : s).toLocaleDateString('en-US', { dateStyle: style, timeZone: s.length === 10 ? 'UTC' : CLUB_TZ }) : '—');
+export const fmtDateTime = (s: string | null | undefined) => (s ? new Date(s).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone: CLUB_TZ }) : '—');
+
+/** When an open vote gets settled: its close time, or the meeting it waits for. */
+export const whenDecided = (closesAt: string | null | undefined, meetingStartsAt?: string | null) =>
+  closesAt ? `closes ${fmtDateTime(closesAt)}` : meetingStartsAt ? `decided at the ${fmtDate(meetingStartsAt)} meeting` : 'open until the chair closes it';
+
+/** Meeting date pieces in club time, for the docket. */
+export function meetingParts(iso: string) {
+  const d = new Date(iso);
+  const p = (o: Intl.DateTimeFormatOptions) => d.toLocaleString('en-US', { ...o, timeZone: CLUB_TZ });
+  const dayKey = (x: Date) => x.toLocaleDateString('en-CA', { timeZone: CLUB_TZ });
+  const days = Math.round((Date.parse(dayKey(d)) - Date.parse(dayKey(new Date()))) / 86_400_000);
+  return { day: p({ day: 'numeric' }), weekday: p({ weekday: 'long' }), month: p({ month: 'long' }), time: p({ hour: 'numeric', minute: '2-digit' }), days, rel: days <= 0 ? 'Today' : days === 1 ? 'Tomorrow' : `In ${days} days` };
+}
+
+/** One pip per voting seat, brass once that director has voted. Boardroom's signature mark. */
+export function SeatPips({ voted, total, dark = false, className = '' }: { voted: number; total: number; dark?: boolean; className?: string }) {
+  return (
+    <span role="img" aria-label={`${voted} of ${total} directors have voted`} className={`flex gap-1 ${className}`}>
+      {Array.from({ length: total }, (_, i) => <span key={i} className={`h-1.5 flex-1 rounded-full ${i < voted ? 'bg-[#B08D57]' : dark ? 'bg-white/15' : 'bg-[#E9E2D4]'}`} />)}
+    </span>
+  );
+}
 
 export const STATUS_TONE: Record<string, string> = {
   adopted: 'green', carried: 'green', approved: 'green', completed: 'green', eligible: 'green',

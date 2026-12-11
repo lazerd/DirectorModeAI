@@ -201,7 +201,7 @@ export async function nudgeNonVoters(s: Session, motionId: string) {
       const r = await sendBilledEmail(null, {
         to: p.email, platformPaid: true, operational: true, fromName: `${s.org.name} Board`,
         subject: `Your vote is needed: ${m.title}`,
-        html: `<div style="font-family:system-ui,sans-serif;font-size:15px;color:#111;line-height:1.5"><p>Hi ${p.name.split(' ')[0]},</p><p>The board is voting on <b>${escapeHtml(m.title)}</b>${m.closes_at ? ` and voting closes ${new Date(m.closes_at).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })}` : ''}. You haven't voted yet.</p><p><a href="${link}" style="background:#0f172a;color:#fff;padding:10px 16px;border-radius:8px;text-decoration:none">Read the motion and vote</a></p><p style="color:#666;font-size:13px">Opening this link doesn't cast a vote. You'll sign in and confirm your vote on the motion page.</p></div>`,
+        html: `<div style="font-family:system-ui,sans-serif;font-size:15px;color:#111;line-height:1.5"><p>Hi ${p.name.split(' ')[0]},</p><p>The board is voting on <b>${escapeHtml(m.title)}</b>${m.closes_at ? ` and voting closes ${new Date(m.closes_at).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/Los_Angeles' })}` : ''}. You haven't voted yet.</p><p><a href="${link}" style="background:#0f172a;color:#fff;padding:10px 16px;border-radius:8px;text-decoration:none">Read the motion and vote</a></p><p style="color:#666;font-size:13px">Opening this link doesn't cast a vote. You'll sign in and confirm your vote on the motion page.</p></div>`,
         text: `The board is voting on "${m.title}". You haven't voted yet. Read the motion and vote: ${link}\nOpening the link doesn't cast a vote.`,
       });
       ok = r.sent;

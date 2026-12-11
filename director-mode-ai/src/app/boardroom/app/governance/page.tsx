@@ -91,7 +91,7 @@ export default async function Governance({ searchParams }: { searchParams: { s?:
           </Card>
           {s.can.manage && (
             <Card title="Audit trail">
-              <ul className="space-y-1 text-xs">{(history ?? []).map((h: any, i) => <li key={i}><span className="text-[#7A766C]">{new Date(h.created_at).toLocaleString('en-US', { dateStyle: 'short', timeStyle: 'short' })}</span> · {h.br_people?.name ?? 'Administrator'} · {label(h.action)}</li>)}</ul>
+              <ul className="space-y-1 text-xs">{(history ?? []).map((h: any, i) => <li key={i}><span className="text-[#7A766C]">{new Date(h.created_at).toLocaleString('en-US', { dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Los_Angeles' })}</span> · {h.br_people?.name ?? 'Administrator'} · {label(h.action)}</li>)}</ul>
             </Card>
           )}
         </div>

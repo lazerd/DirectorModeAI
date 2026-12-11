@@ -9,15 +9,15 @@ export function AskBox() {
   const [q, setQ] = useState('');
   const examples = ['Can the board approve $121,200 for court resurfacing without a member vote?', 'What did we decide about nonmembers in junior programs?', 'How many directors do we need for a quorum?'];
   return (
-    <form onSubmit={(e) => { e.preventDefault(); if (q.trim()) router.push(`/boardroom/app/ask?q=${encodeURIComponent(q.trim())}`); }} className="rounded-2xl bg-[#0B1B2B] p-5 text-white shadow-lg">
+    <form onSubmit={(e) => { e.preventDefault(); if (q.trim()) router.push(`/boardroom/app/ask?q=${encodeURIComponent(q.trim())}`); }} className="h-full rounded-xl border border-[#E4DDD0] bg-white p-5">
       <p className="font-br-serif text-lg font-semibold">Ask the Club</p>
-      <p className="text-sm text-white/60">Answers from your bylaws, decisions, minutes and financials, with the exact words quoted.</p>
+      <p className="text-sm text-[#5C5A55]">Answers from your bylaws, decisions, minutes and financials, with the exact words quoted.</p>
       <div className="mt-3 flex gap-2">
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Ask anything about your club’s rules, history or finances…" className="flex-1 rounded-lg border-0 bg-white px-4 py-3 text-sm text-[#0B1B2B] outline-none ring-2 ring-transparent focus:ring-[#B08D57]" />
-        <button className="rounded-lg bg-[#B08D57] px-5 text-sm font-semibold">Ask</button>
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Ask anything about your club’s rules, history or finances…" aria-label="Ask a question about the club" className="flex-1 rounded-lg border border-[#D9D1C2] bg-[#FBF9F5] px-4 py-3 text-sm text-[#0B1B2B] outline-none focus:border-[#B08D57] focus:ring-2 focus:ring-[#B08D57]/25" />
+        <button className="rounded-lg bg-[#0B1B2B] px-5 text-sm font-semibold text-white hover:bg-[#1A2F45] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#B08D57]">Ask</button>
       </div>
       <div className="mt-3 flex flex-wrap gap-2">
-        {examples.map((e) => <button type="button" key={e} onClick={() => router.push(`/boardroom/app/ask?q=${encodeURIComponent(e)}`)} className="rounded-full bg-white/10 px-3 py-1 text-xs text-white/80 hover:bg-white/20">{e}</button>)}
+        {examples.map((e) => <button type="button" key={e} onClick={() => router.push(`/boardroom/app/ask?q=${encodeURIComponent(e)}`)} className="rounded-full border border-[#E4DDD0] bg-[#FBF9F5] px-3 py-1 text-left text-xs text-[#4A4842] hover:border-[#B08D57] hover:text-[#0B1B2B]">{e}</button>)}
       </div>
     </form>
   );

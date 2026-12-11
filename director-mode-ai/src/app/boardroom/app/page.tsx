@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { getSession, todayISO, votingDirectors } from '@/lib/boardroom/access';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { tallyFor } from '@/lib/boardroom/motions';
-import { Badge, Card, Empty, fmtDate, fmtDateTime, STATUS_TONE, label } from '@/components/boardroom/kit';
+import { Badge, Card, Empty, fmtDate, STATUS_TONE, label, meetingParts, SeatPips, usd, whenDecided } from '@/components/boardroom/kit';
 import { AskBox, PollCard } from '@/components/boardroom/HomeWidgets';
 import { setupSteps } from '@/lib/boardroom/onboarding';
 
@@ -15,7 +15,7 @@ export default async function Home() {
   const O = s.org.id;
   const [{ data: meetings }, { data: motions }, { data: actions }, { data: brief }, { data: polls }, { data: decisions }] = await Promise.all([
     db.from('br_meetings').select('id, title, starts_at, location, br_agenda_items(id, restricted)').eq('org_id', O).gte('starts_at', new Date(Date.now() - 3 * 3600_000).toISOString()).order('starts_at').limit(1),
-    db.from('br_motions').select('id, title, method, version, closes_at, restricted, category, amount_cents').eq('org_id', O).eq('status', 'open').order('closes_at'),
+    db.from('br_motions').select('id, title, method, version, closes_at, restricted, category, amount_cents, meeting_id, br_meetings(starts_at)').eq('org_id', O).eq('status', 'open').order('closes_at'),
     db.from('br_action_items').select('id, title, due_date, status, owner_id, br_people(name)').eq('org_id', O).neq('status', 'completed').order('due_date'),
     s.can.finance ? db.from('br_briefs').select('id, insights, approved_at, br_fin_periods(label)').eq('org_id', O).eq('status', 'approved').order('created_at', { ascending: false }).limit(1).maybeSingle() : Promise.resolve({ data: null }),
     db.from('br_polls').select('*').eq('org_id', O).order('created_at', { ascending: false }).limit(3),
@@ -25,7 +25,7 @@ export default async function Home() {
   const iVote = voters.some((v) => v.id === s.person.id);
   const open = await Promise.all((motions ?? []).filter((m) => !m.restricted || s.can.restricted).map(async (m) => {
     const t = await tallyFor(m.id, m.version, m.method);
-    return { ...m, votedCount: t.voted.size, iVoted: t.voted.has(s.person.id) };
+    return { ...m, meetingStartsAt: (m.br_meetings as any)?.starts_at as string | undefined, votedCount: t.voted.size, iVoted: t.voted.has(s.person.id) };
   }));
   const today = todayISO();
   const mine = (actions ?? []).filter((a) => a.owner_id === s.person.id);
@@ -39,6 +39,10 @@ export default async function Home() {
   }));
   const next = meetings?.[0];
   const needMe = open.filter((m) => iVote && !m.iVoted);
+  const onDocket = next ? open.filter((m) => m.meeting_id === next.id) : [];
+  const elsewhere = open.filter((m) => !onDocket.includes(m));
+  const when = next ? meetingParts(next.starts_at) : null;
+  const agendaCount = next ? (next.br_agenda_items as any[]).filter((a) => !a.restricted || s.can.restricted).length : 0;
   const setup = !s.org.is_demo ? (await setupSteps(s)).filter((x) => x.who === 'everyone' || s.can.manage) : [];
   const setupLeft = setup.filter((x) => !x.done);
 
@@ -50,49 +54,81 @@ export default async function Home() {
           <span className="rounded-lg bg-[#0B1B2B] px-3 py-1.5 text-sm font-semibold text-white">Continue</span>
         </Link>
       )}
-      <div>
-        <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#B08D57]">{s.org.name}</p>
-        <h1 className="font-br-serif text-3xl font-semibold">Good {greeting()}{s.person.id ? `, ${s.person.name.split(' ')[0]}` : ''}.</h1>
+      <header>
+        <p className="font-br-serif text-[15px] text-[#8A6A3A]">{s.org.name}</p>
+        <h1 className="mt-0.5 font-br-serif text-[34px] font-semibold leading-tight">Good {greeting()}{s.person.id ? `, ${s.person.name.split(' ')[0]}` : ''}.</h1>
         <p className="mt-1 text-[#5C5A55]">
-          {needMe.length ? <><b>{needMe.length}</b> vote{needMe.length === 1 ? '' : 's'} waiting on you. </> : 'You’re caught up on votes. '}
-          {next ? <>Next meeting {fmtDateTime(next.starts_at)}.</> : 'No meeting scheduled.'}
+          {needMe.length ? <><b className="text-[#0B1B2B]">{needMe.length} vote{needMe.length === 1 ? '' : 's'} waiting on you.</b> </> : 'You’re caught up on votes. '}
+          {when ? `The board meets ${when.rel.toLowerCase()}.` : 'No meeting is scheduled.'}
         </p>
-      </div>
+      </header>
 
-      <AskBox />
+      {next && when ? (
+        <section aria-label="Next meeting" className="overflow-hidden rounded-2xl bg-[#0B1B2B] text-white shadow-[0_12px_32px_-16px_rgba(11,27,43,0.55)]">
+          <div className="grid md:grid-cols-[200px_1fr]">
+            <div className="flex flex-row items-center gap-4 border-b border-white/10 px-6 py-5 md:flex-col md:items-start md:justify-center md:border-b-0 md:border-r md:py-7">
+              <span className="font-br-serif text-[64px] font-semibold leading-none text-[#D8BE8C] md:text-[84px]">{when.day}</span>
+              <span className="leading-snug">
+                <span className="block font-semibold">{when.weekday}</span>
+                <span className="block text-sm text-white/65">{when.month}, {when.time}</span>
+                <span className="mt-2 inline-block rounded-full bg-[#B08D57]/20 px-2.5 py-0.5 text-xs font-semibold text-[#E6D0A6]">{when.rel}</span>
+              </span>
+            </div>
+            <div className="px-6 py-6 md:px-8">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div>
+                  <h2 className="font-br-serif text-2xl font-semibold">{next.title}</h2>
+                  <p className="text-sm text-white/65">{next.location}, {agendaCount} agenda item{agendaCount === 1 ? '' : 's'}</p>
+                </div>
+                <Link href={`/boardroom/app/meetings#m-${next.id}`} className="rounded-lg bg-[#B08D57] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#9A7843] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D8BE8C]">Open the board packet</Link>
+              </div>
+              {onDocket.length > 0 && (
+                <div className="mt-6">
+                  <h3 className="text-sm text-white/60">Decided at this meeting</h3>
+                  <ul className="mt-2 space-y-3">
+                    {onDocket.map((m) => (
+                      <li key={m.id} className="rounded-xl bg-white/[0.06] px-4 py-3 ring-1 ring-white/10">
+                        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+                          <Link href={`/boardroom/app/motions/${m.id}`} className="font-semibold hover:underline">{m.title}{m.amount_cents ? <span className="font-normal text-white/65">, {usd(m.amount_cents)}</span> : null}</Link>
+                          <span className="text-xs text-white/60">{m.votedCount} of {voters.length} have voted in advance{iVote ? (m.iVoted ? ', including you' : '') : ''}</span>
+                        </div>
+                        <SeatPips voted={m.votedCount} total={voters.length} dark className="mt-2.5" />
+                        {iVote && !m.iVoted && <Link href={`/boardroom/app/motions/${m.id}`} className="mt-3 inline-block text-sm font-semibold text-[#E6D0A6] hover:underline">Read the motion and vote</Link>}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+      ) : (
+        <Empty>No meeting is scheduled. The secretary can add one under Meetings &amp; Minutes.</Empty>
+      )}
 
       <div className="grid gap-6 lg:grid-cols-3">
-        <Card title="Votes open" className="lg:col-span-2" action={<Link href="/boardroom/app/motions" className="text-sm font-semibold text-[#7A5C2E]">All motions →</Link>}>
-          {open.length === 0 ? <Empty>No votes open.</Empty> : (
-            <ul className="divide-y divide-[#EFE9DE]">
-              {open.map((m) => (
-                <li key={m.id} className="flex items-center justify-between gap-3 py-3">
-                  <div className="min-w-0">
-                    <Link href={`/boardroom/app/motions/${m.id}`} className="font-semibold hover:underline">{m.title}</Link>
-                    <p className="text-xs text-[#7A766C]">{label(m.method)} · {m.votedCount} of {voters.length} responded · closes {fmtDateTime(m.closes_at)}</p>
+        <div className="lg:col-span-2"><AskBox /></div>
+        <Card title={elsewhere.length ? 'Votes between meetings' : 'Votes'} action={<Link href="/boardroom/app/motions" className="text-sm font-semibold text-[#7A5C2E] hover:underline">All motions</Link>}>
+          {elsewhere.length === 0 ? <p className="text-sm text-[#7A766C]">No other votes are open.</p> : (
+            <ul className="space-y-4">
+              {elsewhere.map((m) => (
+                <li key={m.id}>
+                  <div className="flex items-start justify-between gap-3">
+                    <Link href={`/boardroom/app/motions/${m.id}`} className="text-sm font-semibold leading-snug hover:underline">{m.title}</Link>
+                    {iVote && (m.iVoted ? <Badge tone="green">Voted</Badge> : <Link href={`/boardroom/app/motions/${m.id}`} className="shrink-0 rounded-lg bg-[#0B1B2B] px-3 py-1 text-xs font-semibold text-white">Vote</Link>)}
                   </div>
-                  {iVote && (m.iVoted ? <Badge tone="green">Voted</Badge> : <Link href={`/boardroom/app/motions/${m.id}`} className="rounded-lg bg-[#0B1B2B] px-3 py-1.5 text-xs font-semibold text-white">Vote</Link>)}
+                  <SeatPips voted={m.votedCount} total={voters.length} className="mt-2" />
+                  <p className="mt-1.5 text-xs text-[#7A766C]">{label(m.method)}, {m.votedCount} of {voters.length} responded, {whenDecided(m.closes_at, m.meetingStartsAt)}</p>
                 </li>
               ))}
             </ul>
           )}
         </Card>
-
-        <Card title="Next meeting">
-          {next ? (
-            <div>
-              <p className="font-br-serif text-xl font-semibold">{next.title}</p>
-              <p className="text-sm text-[#5C5A55]">{fmtDateTime(next.starts_at)} · {next.location}</p>
-              <p className="mt-2 text-sm">{(next.br_agenda_items as any[]).filter((a) => !a.restricted || s.can.restricted).length} agenda items</p>
-              <Link href={`/boardroom/app/meetings#m-${next.id}`} className="mt-3 inline-block text-sm font-semibold text-[#7A5C2E]">Open the board packet →</Link>
-            </div>
-          ) : <Empty>No meeting scheduled.</Empty>}
-        </Card>
       </div>
 
       <div className="grid gap-6 lg:grid-cols-3">
         {brief && (
-          <Card title={<>Treasurer’s Brief <span className="text-sm font-normal text-[#7A766C]">· {(brief as any).br_fin_periods?.label}</span></>} className="lg:col-span-2" action={<Link href="/boardroom/app/financials" className="text-sm font-semibold text-[#7A5C2E]">Full brief →</Link>}>
+          <Card title={<>Treasurer’s Brief <span className="text-sm font-normal text-[#7A766C]">{(brief as any).br_fin_periods?.label}</span></>} className="lg:col-span-2" action={<Link href="/boardroom/app/financials" className="text-sm font-semibold text-[#7A5C2E] hover:underline">Full brief</Link>}>
             <ul className="space-y-3">
               {((brief.insights as any[]) ?? []).slice(0, 3).map((i) => (
                 <li key={i.id} className="flex gap-3">
@@ -103,7 +139,7 @@ export default async function Home() {
             </ul>
           </Card>
         )}
-        <Card title="Assignments" action={<Link href="/boardroom/app/actions" className="text-sm font-semibold text-[#7A5C2E]">All →</Link>}>
+        <Card title="Assignments" action={<Link href="/boardroom/app/actions" className="text-sm font-semibold text-[#7A5C2E] hover:underline">All assignments</Link>}>
           {overdue.length > 0 && <p className="mb-3 rounded-lg bg-[#FBF1EE] px-3 py-2 text-sm text-[#8E3A28]"><b>{overdue.length}</b> overdue across the board.</p>}
           {mine.length === 0 ? <p className="text-sm text-[#7A766C]">Nothing assigned to you.</p> : (
             <ul className="space-y-2">{mine.map((a) => <li key={a.id} className="text-sm"><span className="font-semibold">{a.title}</span><span className="block text-xs text-[#7A766C]">due {fmtDate(a.due_date)}</span></li>)}</ul>
@@ -112,11 +148,11 @@ export default async function Home() {
       </div>
 
       <div className="grid gap-6 lg:grid-cols-2">
-        <Card title="Temperature checks" action={<span className="text-xs text-[#7A766C]">Non-binding · anonymous</span>}>
+        <Card title="Temperature checks" action={<span className="text-xs text-[#7A766C]">Non-binding and anonymous</span>}>
           {pollData.length === 0 ? <Empty>No temperature checks.</Empty> : <div className="space-y-4">{pollData.map((p) => <PollCard key={p.id} poll={p} canAnswer={iVote} canManage={s.can.manage} voters={voters.length} />)}</div>}
           <p className="mt-4 text-xs text-[#8A857B]">Temperature checks show where the board leans before a formal motion. They aren’t decisions, and who chose what is never stored.</p>
         </Card>
-        <Card title="Recent decisions" action={<Link href="/boardroom/app/decisions" className="text-sm font-semibold text-[#7A5C2E]">Decision log →</Link>}>
+        <Card title="Recent decisions" action={<Link href="/boardroom/app/decisions" className="text-sm font-semibold text-[#7A5C2E] hover:underline">Decision log</Link>}>
           <ul className="divide-y divide-[#EFE9DE]">
             {(decisions ?? []).map((d) => (
               <li key={d.id} className="flex items-center justify-between gap-3 py-2.5">
