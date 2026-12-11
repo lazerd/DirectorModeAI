@@ -31,6 +31,15 @@ export const RATIOS: { id: string; label: string; f: (r: BenchRow) => number | n
   { id: 'nonprogram', label: 'Revenue outside member programs', f: (r) => (r.revenue && r.program_revenue != null ? Math.max(0, r.revenue - r.program_revenue) / r.revenue : null), fmt: 'pct', better: 'neither', note: 'Includes investment income; relevant to the 501(c)(7) 35% guideline' },
 ];
 
+/** Census regions, so a Texas club can compare with the South rather than only Texas. */
+export const REGIONS: Record<string, string[]> = {
+  Northeast: ['CT', 'ME', 'MA', 'NH', 'RI', 'VT', 'NJ', 'NY', 'PA'],
+  Midwest: ['IL', 'IN', 'MI', 'OH', 'WI', 'IA', 'KS', 'MN', 'MO', 'NE', 'ND', 'SD'],
+  South: ['DE', 'DC', 'FL', 'GA', 'MD', 'NC', 'SC', 'VA', 'WV', 'AL', 'KY', 'MS', 'TN', 'AR', 'LA', 'OK', 'TX'],
+  West: ['AZ', 'CO', 'ID', 'MT', 'NV', 'NM', 'UT', 'WY', 'AK', 'CA', 'HI', 'OR', 'WA'],
+};
+export const regionOf = (st?: string | null) => Object.entries(REGIONS).find(([, xs]) => !!st && xs.includes(st))?.[0] ?? null;
+
 export function quantile(xs: number[], p: number): number {
   const a = [...xs].sort((x, y) => x - y);
   const i = (a.length - 1) * p;
@@ -47,9 +56,10 @@ export function latestByEin(rows: BenchRow[]): BenchRow[] {
 
 export type PeerStat = { id: string; label: string; fmt: 'pct' | 'usd'; note: string; better: string; n: number; p25: number | null; median: number | null; p75: number | null; club: number | null; percentile: number | null };
 
-export function peerStats(rows: BenchRow[], club: BenchRow | null, opts: { type?: string | null; revenueBand?: [number, number] | null }) {
+export function peerStats(rows: BenchRow[], club: BenchRow | null, opts: { type?: string | null; revenueBand?: [number, number] | null; states?: string[] | null }) {
   let peers = latestByEin(rows).filter((r) => r.ein !== club?.ein && (r.revenue ?? 0) > 0);
   if (opts.type) peers = peers.filter((r) => r.club_type === opts.type);
+  if (opts.states?.length) peers = peers.filter((r) => !!r.state && opts.states!.includes(r.state));
   if (opts.revenueBand) peers = peers.filter((r) => r.revenue! >= opts.revenueBand![0] && r.revenue! <= opts.revenueBand![1]);
   const suppressed = peers.length < MIN_COHORT;
   const stats: PeerStat[] = RATIOS.map((k) => {

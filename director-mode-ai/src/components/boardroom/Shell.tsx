@@ -14,6 +14,7 @@ const NAV = [
   { href: '/boardroom/app/financials', label: 'Financials', icon: 'M4 19V9m6 10V5m6 14v-7m6 7H2', finance: true },
   { href: '/boardroom/app/capital', label: 'Capital & Reserves', icon: 'M3 21h18M5 21V10l7-5 7 5v11M9 21v-6h6v6', finance: true },
   { href: '/boardroom/app/benchmarks', label: 'Benchmarks', icon: 'M4 20h16M7 16v-4m5 4V8m5 8v-6', finance: true },
+  { href: '/boardroom/app/objectives', label: 'Strategic Plan', icon: 'M12 21a9 9 0 100-18 9 9 0 000 18zm0-4a5 5 0 100-10 5 5 0 000 10zm0-4a1 1 0 100-2 1 1 0 000 2z' },
   { href: '/boardroom/app/actions', label: 'Assignments', icon: 'M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01' },
   { href: '/boardroom/app/people', label: 'Board & Onboarding', icon: 'M16 11a4 4 0 10-8 0 4 4 0 008 0zM4 21a8 8 0 0116 0' },
 ];

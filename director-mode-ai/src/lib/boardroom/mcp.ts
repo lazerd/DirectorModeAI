@@ -21,7 +21,7 @@ import { peerStats, type BenchRow } from './benchmarks';
  * knows how complete the answer is.
  */
 
-const INSTRUCTIONS = `ClubMode Boardroom gives you this director's club governance record: governing documents (bylaws, policies), the decision log, approved minutes, open votes, assignments, and (for finance roles) the treasurer-approved Treasurer's Brief, capital plan and peer benchmarks.
+const INSTRUCTIONS = `ClubMode Boardroom gives you this director's club governance record: governing documents (bylaws, policies), the decision log, approved minutes, open votes, assignments, strategic-plan objectives, and (for finance roles) the treasurer-approved Treasurer's Brief, capital plan and peer benchmarks.
 Rules for using it:
 - Quote governing documents and minutes word for word, and name the section. Never paraphrase a quote or invent a section number.
 - The bylaws outrank past decisions. A past decision shows practice, not authority.
@@ -207,6 +207,20 @@ export function buildBoardroomServer(email: string): McpServer {
     const { data } = await q;
     const today = todayISO();
     return ok(`${data?.length ?? 0} open.`, env((data ?? []).map((x: any) => ({ title: x.title, owner: x.br_people?.name ?? null, due: x.due_date, overdue: !!x.due_date && x.due_date < today, status: x.status, notes: x.notes }))));
+  }));
+
+  server.registerTool('list_objectives', {
+    title: 'Strategic plan objectives', annotations: { title: 'Strategic plan objectives', ...RO },
+    description: 'The board\'s strategic-plan objectives: each with its area, owner, committee, status (on_track, at_risk, off_track, done), percent complete, target date, how success is measured and the latest update. Use for "where are we on the plan?", "what\'s behind?", "who owns X?".',
+    inputSchema: { status: z.enum(['on_track', 'at_risk', 'off_track', 'done']).optional(), club },
+  }, async (a) => guard(async () => {
+    const s = await sess(a.club);
+    let q = getSupabaseAdmin().from('br_objectives').select('title, area, measure, committee, status, pct, target_date, update_note, updated_at, br_people(name)').eq('org_id', s.org.id).order('target_date', { nullsFirst: false });
+    if (a.status) q = q.eq('status', a.status);
+    const { data } = await q;
+    const today = todayISO();
+    const rows = (data ?? []).map((x: any) => ({ objective: x.title, area: x.area, done_when: x.measure, owner: x.br_people?.name ?? null, committee: x.committee, status: x.status, percent_complete: x.pct, target_date: x.target_date, past_target: x.status !== 'done' && !!x.target_date && x.target_date < today, latest_update: x.update_note, updated: String(x.updated_at).slice(0, 10) }));
+    return ok(`${rows.length} objective(s). Details: ${link('/boardroom/app/objectives')}`, env(rows, rows.length ? 'supported' : 'no_authorized_match', rows.length ? [] : ['This board hasn\'t entered any strategic-plan objectives in Boardroom yet.']));
   }));
 
   server.registerTool('get_brief', {

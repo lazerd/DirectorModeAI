@@ -247,6 +247,31 @@ const OPS: Record<string, Handler> = {
     }
     return { ok: true };
   },
+  async objective_save(s, b) {
+    const db = getSupabaseAdmin();
+    const status = ['on_track', 'at_risk', 'off_track', 'done'].includes(b.status) ? b.status : 'on_track';
+    const pct = Math.max(0, Math.min(100, Math.round(Number(b.pct) || 0)));
+    const row = { title: String(b.title ?? '').slice(0, 200), area: b.area || null, measure: b.measure || null, owner_id: b.owner_id || null, committee: b.committee || null, status, pct: status === 'done' ? 100 : pct, target_date: b.target_date || null, update_note: b.update_note || null, updated_at: new Date().toISOString() };
+    need(!!row.title, 'Give the objective a name.');
+    if (b.id) {
+      const { data: o } = await db.from('br_objectives').select('owner_id').eq('id', b.id).eq('org_id', s.org.id).single();
+      need(!!o && (s.can.manage || s.can.gm || o.owner_id === s.person.id));
+      if (b.remove) { need(s.can.manage); await db.from('br_objectives').delete().eq('id', b.id); return { ok: true }; }
+      await db.from('br_objectives').update(row).eq('id', b.id);
+    } else {
+      need(s.can.manage || s.can.gm, 'The president, secretary or GM sets the board’s objectives.');
+      await db.from('br_objectives').insert({ org_id: s.org.id, ...row });
+    }
+    return { ok: true };
+  },
+  async calendar_link(s, b) {
+    need(!!s.realPerson?.id, 'Sign in as yourself to get a calendar link.');
+    const db = getSupabaseAdmin();
+    const { data: p } = await db.from('br_people').select('cal_token').eq('id', s.realPerson!.id).single();
+    let token = p?.cal_token as string | null;
+    if (!token || b?.reset) { token = crypto.randomUUID().replace(/-/g, ''); await db.from('br_people').update({ cal_token: token }).eq('id', s.realPerson!.id); }
+    return { token };
+  },
   async conflict_disclose(s, b) {
     need(!!s.person.id, 'Disclosures are made by board members.');
     await getSupabaseAdmin().from('br_conflicts').upsert({ org_id: s.org.id, person_id: s.person.id, year: new Date().getFullYear(), disclosure: String(b.disclosure).slice(0, 2000) }, { onConflict: 'org_id,person_id,year' });

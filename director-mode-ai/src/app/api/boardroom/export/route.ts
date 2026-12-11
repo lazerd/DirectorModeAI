@@ -13,7 +13,7 @@ export const maxDuration = 120;
 const TABLES = [
   'br_people', 'br_roles', 'br_documents', 'br_doc_versions', 'br_sections', 'br_rules', 'br_meetings', 'br_agenda_items',
   'br_minutes', 'br_motions', 'br_decisions', 'br_action_items', 'br_conflicts', 'br_polls', 'br_fin_periods', 'br_fin_lines',
-  'br_briefs', 'br_components', 'br_reserve_settings', 'br_audit',
+  'br_briefs', 'br_components', 'br_objectives', 'br_reserve_settings', 'br_audit',
 ];
 /** Child tables with no org_id: fetched through their parent's ids. */
 const CHILDREN: [string, string, string][] = [

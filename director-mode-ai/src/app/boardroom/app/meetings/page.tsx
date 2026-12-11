@@ -4,6 +4,7 @@ import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { orgRules } from '@/lib/boardroom/motions';
 import { quorumRequired } from '@/lib/boardroom/rules';
 import { Badge, Card, Empty, PageHead, STATUS_TONE, fmtDate, fmtDateTime, label } from '@/components/boardroom/kit';
+import CalendarSubscribe from '@/components/boardroom/CalendarSubscribe';
 import { AgendaAdd, AttendanceToggle, MeetingCreate, MinutesDraft, MinutesItem } from '@/components/boardroom/MeetingsClient';
 
 export const dynamic = 'force-dynamic';
@@ -73,7 +74,7 @@ export default async function Meetings() {
 
   return (
     <div className="space-y-6">
-      <PageHead eyebrow="Meetings & Minutes" title="Meetings">{s.can.manage && <MeetingCreate />}</PageHead>
+      <PageHead eyebrow="Meetings & Minutes" title="Meetings"><div className="flex flex-wrap items-start gap-2">{s.realPerson && <CalendarSubscribe club={s.org.name} />}{s.can.manage && <MeetingCreate />}</div></PageHead>
       {notice && <p className="text-xs text-[#7A766C]">Notice rule: annual and special board meetings need notice at least 4 days ahead by mail, or 48 hours by phone or email (Board of Directors › Meetings).</p>}
       {upcoming.length === 0 ? <Empty>No upcoming meetings.</Empty> : upcoming.map((m) => <MeetingCard key={m.id} m={m} open />)}
 
