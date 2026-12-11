@@ -2,15 +2,34 @@ import { NextResponse } from 'next/server';
 import { currentUser, AS_COOKIE, ORG_COOKIE } from '@/lib/boardroom/access';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { DEMO_SLUG } from '@/lib/boardroom/demo/seed';
+import { signInAs } from '@/lib/demo/session';
+import { isPlatformOwnerEmail } from '@/lib/platformOwner';
+
+/** Visitors with no ClubMode login share this account, so the demo needs no signup. It owns nothing. */
+const SHARED_DEMO_EMAIL = 'boardroom-demo@clubmode.ai';
+
+async function signInSharedDemo(): Promise<boolean> {
+  if (isPlatformOwnerEmail(SHARED_DEMO_EMAIL)) return false;
+  const db = getSupabaseAdmin();
+  let err = await signInAs(SHARED_DEMO_EMAIL);
+  if (err) {
+    // First visit ever: the account doesn't exist yet.
+    await db.auth.admin.createUser({ email: SHARED_DEMO_EMAIL, email_confirm: true, user_metadata: { boardroom_demo: true } });
+    err = await signInAs(SHARED_DEMO_EMAIL);
+  }
+  return !err;
+}
 
 /**
- * "Try the demo": a signed-in visitor becomes a read-only guest on the Sleepy Hollow demo board and
+ * "Try the demo": a visitor with no login is signed in to a shared demo account first (no signup).
+ * A signed-in visitor becomes a read-only guest on the Sleepy Hollow demo board and
  * starts out acting as its (fictional) president, so they can vote, run preflight and ask questions.
  */
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: Request) {
-  const user = await currentUser();
+  let user = await currentUser();
+  if (!user && (await signInSharedDemo())) user = await currentUser();
   if (!user) return NextResponse.redirect(new URL('/login?next=/boardroom/demo', req.url));
   const db = getSupabaseAdmin();
   const { data: org } = await db.from('br_orgs').select('id').eq('slug', DEMO_SLUG).maybeSingle();
