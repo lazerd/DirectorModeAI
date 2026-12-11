@@ -161,7 +161,14 @@ export default function Landing() {
 
       <section id="start" className="mx-auto max-w-3xl px-6 py-24">
         <h2 className="text-center font-br-serif text-4xl font-semibold">Start your club’s Boardroom</h2>
-        <p className="mt-3 text-center text-[#5C5A55]">Set it up yourself in a few minutes: your club, your bylaws, your board. Each director gets an invitation by email.</p>
+        <p className="mt-3 text-center text-[#5C5A55]">Live in an afternoon, with what you already have. No data entry.</p>
+        <ol className="mx-auto mt-8 grid max-w-3xl gap-4 text-left sm:grid-cols-3">
+          {[['1', 'Upload the bylaws', 'The PDF or Word file. Boardroom finds every quorum, threshold and approval rule, with the exact words, for your secretary to confirm.'],
+            ['2', 'Add the board', 'Names and emails. Each director gets an invitation, signs in with a code (no password) and connects Claude or ChatGPT in two minutes.'],
+            ['3', 'Drop in last month’s statements', 'The Excel or PDF package your controller already sends. The treasurer’s brief writes itself.']].map(([n, h, p]) => (
+            <li key={n} className="rounded-xl border border-[#E4DDD0] bg-white p-5"><p className="font-br-serif text-2xl font-semibold text-[#B08D57]">{n}</p><p className="mt-1 font-semibold">{h}</p><p className="mt-1 text-sm text-[#5C5A55]">{p}</p></li>
+          ))}
+        </ol>
         <div className="mt-8 text-center"><Link href="/boardroom/start" className="inline-block rounded-lg bg-[#0B1B2B] px-8 py-4 text-lg font-semibold text-white hover:bg-[#1A2F45]">Start your club’s Boardroom</Link></div>
         <p className="mt-12 text-center font-br-serif text-2xl font-semibold">Rather talk first?</p>
         <p className="mt-2 text-center text-[#5C5A55]">Tell us about your club and we’ll set it up with you.</p>
