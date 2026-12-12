@@ -417,3 +417,112 @@ export function cleanAnswers(raw: unknown): Record<string, ElementAnswer> {
   return out;
 }
 export const cleanAi = (raw: unknown): ElementKey[] => (Array.isArray(raw) ? raw.filter(isElementKey) : []);
+
+/* ---------------- the kind of action: who chose it ---------------- */
+
+/**
+ * Who set the motion's kind of action, and on what evidence. "Classify with AI" may change the kind (a dues
+ * change becomes a special assessment because the wording charges every membership a fee); that choice
+ * belongs to the wording it read. When the wording that triggered it is gone, the AI's kind is withdrawn and
+ * the kind the proposer had goes back, so the draft converges with a fresh proposal of the same wording.
+ */
+export type CategorySource = {
+  by: 'user' | 'ai';
+  /** The kind this source chose (an AI choice applies only while the motion still has this kind). */
+  category?: string | null;
+  /** For an AI choice: the kind before it, and who chose that one. */
+  prev?: string | null;
+  prev_by?: 'user' | 'ai' | null;
+  /** For an AI choice: the phrases in the wording that suggested its element when it was made. */
+  evidence?: string[] | null;
+  /** For an AI choice: the wording it read. */
+  basis?: string | null;
+};
+
+export function cleanCategorySource(raw: unknown): CategorySource | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, any>;
+  if (r.by !== 'user' && r.by !== 'ai') return null;
+  const str = (v: any, n: number) => (v == null || v === '' ? null : String(v).slice(0, n));
+  return {
+    by: r.by,
+    category: str(r.category, 60),
+    ...(r.by === 'ai' ? {
+      prev: str(r.prev, 60),
+      prev_by: r.prev_by === 'ai' ? 'ai' : 'user',
+      evidence: Array.isArray(r.evidence) ? r.evidence.map((x: any) => String(x).slice(0, 300)).slice(0, 12) : [],
+      basis: str(r.basis, 5000),
+    } : {}),
+  };
+}
+
+export type KindCheck = {
+  /** The kind on the form. */
+  chosen: string;
+  /** The kind authority is computed for (the earlier kind when the AI's choice was withdrawn). */
+  effective: string;
+  by: 'user' | 'ai' | null;
+  /** The AI's kind was withdrawn because the wording that triggered it is gone. */
+  reverted: boolean;
+  /** Shown with the panel when the kind was put back. */
+  message: string | null;
+  /** The proposer's chosen kind contradicts the wording ("no assessment is authorized"): a discrepancy. */
+  conflict: string | null;
+};
+
+const NEG_WORD_START = /^(?:no|not|none|neither|nor|without)\b/i;
+/** A sentence that mentions the element only to rule it out ("No assessment is authorized."). */
+export function negatedMention(text: string, key: ElementKey): string | null {
+  for (const s of sentences(String(text ?? ''))) {
+    for (const p of PATTERNS[key]) {
+      if (p.unless === NEGATED_ASSESSMENT && NEGATED_ASSESSMENT.test(s)) return s;
+      const g = new RegExp(p.re.source, p.re.flags.includes('g') ? p.re.flags : `${p.re.flags}g`);
+      for (const m of Array.from(s.matchAll(g))) {
+        const start = m.index ?? 0;
+        if (negated(s, start, start + m[0].length)) return s;
+      }
+    }
+    if (key === 'dues_increase' && /\b(?:no|without\s+an?)\s+(?:change|increase)\s+(?:to|in)\s+(?:annual\s+)?dues\b|\bdues\s+(?:will|shall|would)\s+(?:not\s+(?:change|increase)|remain|stay)\b/i.test(s)) return s;
+  }
+  return null;
+}
+
+const dot = (t: string) => (/[.!?”]$/.test(t) ? t : `${t}.`);
+const article = (l: string) => (/^[aeiou]/i.test(l) ? `an ${l}` : `a ${l}`);
+/** "says no assessment is authorized" for a short ruling-out sentence; otherwise the sentence quoted. */
+const saysIt = (s: string) => {
+  const t = trimEnd(s);
+  return NEG_WORD_START.test(t) && t.split(/\s+/).length <= 10 ? `says ${t.charAt(0).toLowerCase()}${t.slice(1)}` : `says “${t}.”`;
+};
+
+/**
+ * Settle the kind of action against the wording. An AI-assigned kind holds while its element is still in the
+ * wording (or in the AI's reading of this same wording); otherwise it is withdrawn and the earlier kind used.
+ * A kind the proposer chose stays, but if the wording rules its element out, that is a discrepancy.
+ */
+export function resolveKind(x: { category: string; source?: CategorySource | null; text: string; ai?: string[] | null; directorNames?: string[]; labelOf: (c: string) => string; nounOf?: (c: string) => string }): KindCheck {
+  const chosen = String(x.category ?? '');
+  const src = x.source ?? null;
+  const by = src?.by ?? null;
+  const none: KindCheck = { chosen, effective: chosen, by, reverted: false, message: null, conflict: null };
+  const el = categoryElement(chosen);
+  if (!el) return none;
+  const det = detectElementsDetailed(x.text, { directorNames: x.directorNames })[el];
+  const aiNow = (x.ai ?? []).includes(el);
+  const negation = det.phrases.length ? null : negatedMention(x.text, el);
+  const label = x.labelOf(chosen);
+  if (src?.by === 'ai' && (src.category ?? chosen) === chosen) {
+    const sameText = src.basis != null && src.basis.replace(/\s+/g, ' ').trim() === String(x.text ?? '').replace(/\s+/g, ' ').trim();
+    const supported = det.phrases.length > 0 || aiNow || (sameText && !negation);
+    if (supported) return none;
+    const prev = src.prev && src.prev !== chosen ? src.prev : 'general';
+    const why = src.evidence?.length ? ` because the motion said “${trimEnd(src.evidence[0])}”` : '';
+    const now = negation ? dot(`The motion now ${saysIt(negation)}`) : 'That wording is gone.';
+    return {
+      ...none, effective: prev, reverted: true,
+      message: `Classify with AI had changed the kind of action to ${label}${why}. ${now} The kind is back to ${x.labelOf(prev)}, the one chosen before.`,
+    };
+  }
+  if (negation) return { ...none, conflict: `${dot(`The selected action is ${article((x.nounOf ?? ((c: string) => x.labelOf(c).toLowerCase()))(chosen))}, but the motion explicitly ${saysIt(negation)}`)} Confirm the correct action.` };
+  return none;
+}

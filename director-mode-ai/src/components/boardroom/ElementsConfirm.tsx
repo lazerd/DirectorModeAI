@@ -47,7 +47,7 @@ export default function ElementsConfirm({ elements, motionId, onAnswer, editable
           <p className="mt-0.5 text-[13px] text-[#8E3A28]">{disputeMessage(e)}</p>
           {editable && (
             <div className="mt-2 space-y-1.5">
-              <textarea rows={2} value={reasons[e.key] ?? e.reason ?? ''} onChange={(x) => setReasons({ ...reasons, [e.key]: x.target.value })}
+              <textarea rows={2} aria-label={`Why it isn’t ${e.label}`} value={reasons[e.key] ?? e.reason ?? ''} onChange={(x) => setReasons({ ...reasons, [e.key]: x.target.value })}
                 placeholder={`Why it isn’t ${e.label} (kept with the motion)`} className="min-h-[44px] w-full rounded-md border border-[#D9D1C2] bg-white px-3 py-2 text-base sm:min-h-[36px] sm:text-sm" />
               <div className="flex flex-wrap gap-2">
                 <button type="button" disabled={busy === e.key || (reasons[e.key] ?? '').trim().length < MIN_REASON} onClick={() => answer(e.key, 'no', e.evidenceKey, (reasons[e.key] ?? '').trim())} className={`${btn} bg-white text-[#2A3340] ring-[#D9D1C2]`}>Record the reason</button>
@@ -72,8 +72,8 @@ export default function ElementsConfirm({ elements, motionId, onAnswer, editable
                 {e.note && <p className="mt-1 text-[13px] text-[#5C4518]">{e.note}</p>}
                 {editable ? (
                   <div className="mt-1.5 flex gap-2">
-                    <button type="button" disabled={busy === e.key} onClick={() => answer(e.key, 'yes', e.evidenceKey)} className={`${btn} bg-[#FBF1EE] text-[#8E3A28] ring-[#EBCFC6]`}>Yes</button>
-                    <button type="button" disabled={busy === e.key} onClick={() => answer(e.key, 'no', e.evidenceKey)} className={`${btn} bg-white text-[#2A3340] ring-[#D9D1C2]`}>No</button>
+                    <button type="button" disabled={busy === e.key} aria-label={`${e.question} Yes`} onClick={() => answer(e.key, 'yes', e.evidenceKey)} className={`${btn} bg-[#FBF1EE] text-[#8E3A28] ring-[#EBCFC6]`}>Yes</button>
+                    <button type="button" disabled={busy === e.key} aria-label={`${e.question} No`} onClick={() => answer(e.key, 'no', e.evidenceKey)} className={`${btn} bg-white text-[#2A3340] ring-[#D9D1C2]`}>No</button>
                   </div>
                 ) : <p className="mt-1 text-[13px] text-[#8A5A00]">The proposer, president or secretary confirms this.</p>}
               </li>
@@ -100,7 +100,7 @@ export default function ElementsConfirm({ elements, motionId, onAnswer, editable
               {others.map((d) => (
                 <li key={d.key} className="flex items-center justify-between gap-2 rounded-md bg-white px-2 py-1.5 text-[13px] ring-1 ring-[#EFE9DE]">
                   <span>{d.question}</span>
-                  <button type="button" disabled={busy === d.key} onClick={() => answer(d.key, 'yes', '')} className={`${btn} shrink-0 bg-white text-[#2A3340] ring-[#D9D1C2]`}>Yes</button>
+                  <button type="button" disabled={busy === d.key} aria-label={`${d.question} Yes`} onClick={() => answer(d.key, 'yes', '')} className={`${btn} shrink-0 bg-white text-[#2A3340] ring-[#D9D1C2]`}>Yes</button>
                 </li>
               ))}
             </ul>

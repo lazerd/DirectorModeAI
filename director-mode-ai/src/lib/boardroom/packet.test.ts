@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { authorizedStepOnly, bidsRequired, dateInTitle, matchMotions, relatedDecisions } from './packet';
+import { addWork, authorizedStepOnly, bidsRequired, dateInTitle, matchMotions, openWork, relatedDecisions, workSummary, workTags } from './packet';
 import { motionReadiness } from './preflight';
 import { groupInForce, replacedChain, sourceSentence, topicOf, type Dec } from './inForce';
 
@@ -103,5 +103,26 @@ describe('what’s in force now', () => {
   it('topic falls back to words when there are no tags', () => {
     expect(topicOf(D({ id: 'g', title: 'Guest fee', resolution: 'Set the guest fee at $15.' }))).toBe('guests');
     expect(topicOf(D({ id: 'o', title: 'Holiday closures', resolution: 'Closed on Christmas.' }))).toBe('other');
+  });
+});
+
+describe('packet counts open work by kind, so the summary and the items agree', () => {
+  const courts = [
+    { key: 'bid_comparison', state: 'met' }, { key: 'gm_recommendation', state: 'not_confirmed' }, { key: 'funding_plan', state: 'not_confirmed' }, { key: 'prior_x', state: 'info' },
+  ];
+  const dues = [{ key: 'deadline', state: 'missing', kind: 'warning' as const }, { key: 'wording', state: 'missing' }, { key: 'rules', state: 'met' }];
+  it('before the court papers: 2 documents on courts; dues is a draft with a deadline conflict', () => {
+    expect(workTags(openWork(courts))).toEqual(['2 documents missing']);
+    expect(workTags(openWork(dues))).toEqual(['Draft incomplete', 'Deadline conflict']);
+    expect(workSummary(addWork(openWork(courts), openWork(dues)))).toEqual(['2 outstanding documents', '1 draft incomplete', '1 deadline conflict']);
+  });
+  it('after both court papers: "1 draft incomplete · 1 deadline conflict", never "1 outstanding document"', () => {
+    const done = courts.map((i) => ({ ...i, state: i.state === 'info' ? 'info' : 'met' }));
+    expect(workTags(openWork(done))).toEqual([]);
+    expect(workSummary(addWork(openWork(done), openWork(dues)))).toEqual(['1 draft incomplete', '1 deadline conflict']);
+  });
+  it('one paper and a deadline', () => {
+    expect(workSummary(addWork(openWork([{ key: 'funding_plan', state: 'not_confirmed' }]), openWork([{ key: 'deadline', state: 'missing', kind: 'warning' }])))).toEqual(['1 outstanding document', '1 deadline conflict']);
+    expect(workTags(openWork([{ key: 'rules', state: 'not_confirmed' }]))).toEqual(['Rules not verified']);
   });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
-import { knownPaymentMonths, monthlyProjection, reservePlan, type MonthTiming, type ReserveSettings, type YearRow } from './reserve';
-import { approvalShort, axisUsd, capitalSummary, fundingComparison, horizons, niceTicks, optionStatus } from './reserveView';
+import { assessmentTiming, knownPaymentMonths, monthlyProjection, optionTitle, reservePlan, type MonthTiming, type ReserveSettings, type YearRow } from './reserve';
+import { approvalCite, approvalShort, axisUsd, capitalSummary, fundingComparison, horizons, niceTicks, optionApproval, optionStatus } from './reserveView';
 
 /** The demo club as seeded (same fixture as reserveTiming.test.ts), in cents. */
 const $ = (d: number) => Math.round(d * 100);
@@ -94,5 +94,70 @@ describe('small helpers', () => {
     expect(axisUsd(0)).toBe('$0');
     expect(horizons(30)).toEqual([10, 20, 30]);
     expect(horizons(5)).toEqual([5]);
+  });
+});
+
+describe('round 6: the $400,000 quote, paid March 2027 or March 2028', () => {
+  const RULE = 'Member approval required. Oak Valley’s bylaws require Regular Members to approve assessments (Sections 3.4 and 6.2).';
+  const run = (pay: { year: number; month: number }) => {
+    const p = reservePlan(components, S, 2027, { quote: { cents: $(400000), componentId: 's0', pay }, timing });
+    const m = (rows: YearRow[]) => monthlyProjection(rows, S, p.startCash, timing);
+    return { p, rows: fundingComparison(p, m, { assessment: RULE, borrowing: null }) };
+  };
+  const mar28 = run({ year: 2028, month: 3 });
+  const mar27 = run({ year: 2027, month: 3 });
+
+  test('an option with no assessment is never named for one, and the board approves it', () => {
+    const c = mar28.p.options.find((o) => o.id === 'assessment_and_contribution')!;
+    expect(c.oneTime).toBe(0);
+    expect(c.title).toBe('Increase annual contributions beginning in 2028');
+    expect(c.summary).toMatch(/No assessment is needed/);
+    const row = mar28.rows.find((r) => r.id === c.id)!;
+    expect(row.approval).toBe('Board');
+    expect(row.approvalCite).toBeNull();
+    for (const r of [...mar28.rows, ...mar27.rows]) expect(/assessment/i.test(r.option)).toBe(r.memberCost.includes('once'));
+  });
+
+  test('an option with an assessment needs the members, citing the club’s rule', () => {
+    const c = mar27.p.options.find((o) => o.id === 'assessment_and_contribution')!;
+    expect(c.oneTime).toBeGreaterThan(0);
+    expect(c.title).toBe('One-time assessment in 2027, then higher contributions from 2028');
+    const row = mar27.rows.find((r) => r.id === c.id)!;
+    expect(row.approval).toBe('Members');
+    expect(row.approvalCite).toBe('Sections 3.4 and 6.2');
+  });
+
+  test('the combined member cost has no doubled sign', () => {
+    const row = mar27.rows.find((r) => r.id === 'assessment_and_contribution')!;
+    expect(row.memberCost).toBe('$283 once per membership, then $75 more a year per membership');
+    for (const r of [...mar28.rows, ...mar27.rows]) expect(r.memberCost).not.toMatch(/\+\s*\+|\+ \$/);
+  });
+
+  test('first modeled payment (assumed month) is kept apart from the first confirmed payment month', () => {
+    const b = mar28.p.options.find((o) => o.id === 'assessment')!;
+    const t = assessmentTiming(b.rows, timing);
+    expect(t.modeled).toMatchObject({ name: 'Parking lot reseal & stripe', label: 'January 2028', assumed: true });
+    expect(t.first).toMatchObject({ name: 'Courts 1–8 acrylic resurfacing', label: 'March 2028' });
+    expect(t.text).toBe('in January 2027, ahead of the first modeled payment, Parking lot reseal & stripe in January 2028 (month assumed). First confirmed payment month: March 2028, Courts 1–8 acrylic resurfacing');
+    // March 2027: the courts are the first payment in every sense, so there is one name.
+    const b27 = mar27.p.options.find((o) => o.id === 'assessment')!;
+    expect(assessmentTiming(b27.rows, timing).modeled).toBeUndefined();
+  });
+
+  test('optionTitle names exactly the parts an option has', () => {
+    expect(optionTitle({ first: 200, later: 200, oneTime: 0 }, 100, 2027)).toBe('Increase annual contributions beginning in 2027');
+    expect(optionTitle({ first: 100, later: 100, oneTime: 50 }, 100, 2027)).toBe('One-time assessment only');
+    expect(optionTitle({ first: 100, later: 200, oneTime: 50 }, 100, 2027)).toBe('One-time assessment in 2027, then higher contributions from 2028');
+    expect(optionTitle({ first: 100, later: 200, oneTime: 0 }, 100, 2027)).toBe('Increase annual contributions beginning in 2028');
+    expect(optionTitle({ first: 100, later: 200, oneTime: 0, deferYears: 2 }, 100, 2027)).toBe('Defer calendar-only work 2 years, then higher contributions from 2028');
+    expect(optionTitle({ first: 100, later: 200, oneTime: 50, deferYears: 2 }, 100, 2027)).toBe('Defer calendar-only work 2 years, a one-time assessment in 2027, then higher contributions from 2028');
+  });
+
+  test('approval helpers', () => {
+    expect(approvalCite(RULE)).toBe('Sections 3.4 and 6.2');
+    expect(approvalCite('Elm Grove’s bylaws let the board approve assessments (Section 4.6 Assessments).')).toBe('Section 4.6 Assessments');
+    expect(approvalCite(null)).toBeNull();
+    expect(optionApproval({ oneTime: 0 }, RULE)).toEqual({ approval: 'Board', cite: null });
+    expect(optionApproval({ oneTime: 1 }, null)).toEqual({ approval: 'Check the bylaws', cite: null });
   });
 });

@@ -3,7 +3,7 @@ import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { claude } from './ai';
 import { allSections, rosterNames, searchMinutes, searchSections } from './knowledge';
 import { verifyQuotes } from './quotes';
-import { VERBATIM_PROMPT_RULE } from './verbatim';
+import { VERBATIM_PROMPT_RULE, unavailableSource } from './verbatim';
 import type { Session } from './access';
 import { lawNotes } from './law';
 import { CAT } from './usfrc';
@@ -369,8 +369,12 @@ QUESTION: ${question}`;
   const byId = new Map(sources.map((x) => [x.id, x]));
   const citations: Citation[] = ok.map((c) => ({ source_id: c.source_id, quote: c.quote, label: byId.get(c.source_id)?.label, kind: byId.get(c.source_id)?.kind, href: byId.get(c.source_id)?.href }));
   headline = headline || 'I couldn’t put together an answer.';
-  const answer = [headline, why, detail, conflict ? `Provisions conflict: ${conflict}` : '', next_step ? `Next step: ${next_step}` : ''].filter(Boolean).join('\n\n');
-  const out: AskAnswer = { answer, headline, why, next_step, detail, conflict, rule_resolved, status, citations, warnings, costMicro };
+  // Asked for the contents of a source Ask can't read (draft minutes): the restriction leads, and any
+  // other record is offered separately instead of being quoted in its place.
+  const un = unavailableSource(question);
+  const shaped = un ? { headline: un.headline, why: un.why, next_step: un.offer, detail: '', status: 'not_found' as const } : { headline, why, next_step, detail, status };
+  const answer = [shaped.headline, shaped.why, shaped.detail, !un && conflict ? `Provisions conflict: ${conflict}` : '', shaped.next_step ? `Next step: ${shaped.next_step}` : ''].filter(Boolean).join('\n\n');
+  const out: AskAnswer = { answer, ...shaped, conflict: un ? '' : conflict, rule_resolved: un ? true : rule_resolved, citations: un ? [] : citations, warnings, costMicro };
   await log(out);
   return out;
 }

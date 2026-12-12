@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react';
 import { act, Button, Card, ErrorLine, Field, inputCls } from './ui';
 import { CATEGORIES, mustBeRestricted } from '@/lib/boardroom/preflight';
 import PreflightPanel from './PreflightPanel';
-import { motionSubject, wordingKey, type ElementAnswer } from '@/lib/boardroom/elements';
+import { motionSubject, wordingKey, type CategorySource, type ElementAnswer } from '@/lib/boardroom/elements';
 import type { BorrowingFacts } from '@/lib/boardroom/borrowing';
 
 const METHODS = [
@@ -21,7 +21,7 @@ export default function NewMotion({ meetings, canRestricted }: { meetings: { id:
   const [f, setF] = useState({ title: '', body: '', category: 'general', amount: '', dues_pct: '', method: 'roll_call', meeting_id: meetings[0]?.id ?? '', rationale: '', restricted: false });
   const [pf, setPf] = useState<any>(null);
   // The AI's classification belongs to the wording it read: it (and its explanation) is dropped as soon as the wording changes.
-  const [ai, setAi] = useState<{ for: string; elements: string[]; why: string | null } | null>(null);
+  const [ai, setAi] = useState<{ for: string; elements: string[]; why: string | null; numbers: Record<string, number> | null } | null>(null);
   const aiFresh = ai && ai.for === wordingKey(f.title, f.body) ? ai : null;
   const hint = aiFresh?.why ?? null;
   // The proposer's answers to the material-element questions (who decides depends on them, not on wording).
@@ -36,7 +36,11 @@ export default function NewMotion({ meetings, canRestricted }: { meetings: { id:
   });
   // The borrowing questions (the bylaws' operating-line exception).
   const [borrowing, setBorrowing] = useState<BorrowingFacts>({});
-  const elementBody = { elements: answers, ai_elements: aiFresh?.elements ?? [], ai_for: aiFresh?.for ?? null, borrowing };
+  // Who chose the kind of action. A kind Classify chose is tied to the wording that triggered it: when that
+  // wording is gone the preflight withdraws it and the form puts the earlier kind back (see the effect below).
+  const [catSource, setCatSource] = useState<CategorySource>({ by: 'user', category: 'general' });
+  const [kindNote, setKindNote] = useState<string | null>(null);
+  const elementBody = { elements: answers, ai_elements: aiFresh?.elements ?? [], ai_for: aiFresh?.for ?? null, ai_numbers: aiFresh?.numbers ?? null, borrowing, category_source: catSource };
   // When Classify reads a different figure than one already entered, the entry is kept and the difference shown.
   const [aiNote, setAiNote] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -44,14 +48,24 @@ export default function NewMotion({ meetings, canRestricted }: { meetings: { id:
   const set = (k: string, v: any) => setF((x) => ({ ...x, [k]: v }));
   // Discipline is restricted the moment it's chosen, before any narrative is typed: checked and locked.
   const locked = mustBeRestricted(f.category);
-  const setCategory = (c: string) => setF((x) => ({ ...x, category: c, restricted: mustBeRestricted(c) ? true : x.restricted }));
+  const setCategory = (c: string) => { setCatSource({ by: 'user', category: c }); setKindNote(null); setF((x) => ({ ...x, category: c, restricted: mustBeRestricted(c) ? true : x.restricted })); };
 
   useEffect(() => {
     if (!open) return;
-    const t = setTimeout(() => { act('motion_preflight', { ...f, ...elementBody }).then(setPf).catch(() => setPf(null)); }, 600);
+    // Recalculated as the proposer types (debounced), not when a field loses focus.
+    const t = setTimeout(() => { act('motion_preflight', { ...f, ...elementBody }).then(setPf).catch(() => setPf(null)); }, 350);
     return () => clearTimeout(t);
     // The wording matters too (it suggests material elements), and so do the proposer's answers.
-  }, [open, f.category, f.amount, f.dues_pct, f.method, f.title, f.body, JSON.stringify(answers), JSON.stringify(borrowing), aiFresh?.for, aiFresh?.elements.join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open, f.category, f.amount, f.dues_pct, f.method, f.title, f.body, JSON.stringify(answers), JSON.stringify(borrowing), JSON.stringify(catSource), aiFresh?.for, aiFresh?.elements.join(','), JSON.stringify(aiFresh?.numbers ?? null)]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The kind Classify chose no longer has its wording: put back the kind chosen before, and say why.
+  useEffect(() => {
+    const k = pf?.kind;
+    if (!k?.reverted || catSource.by !== 'ai' || k.chosen !== f.category) return;
+    setCatSource({ by: catSource.prev_by ?? 'user', category: k.effective });
+    setKindNote(k.message ?? null);
+    setF((x) => ({ ...x, category: k.effective, restricted: mustBeRestricted(k.effective) ? true : x.restricted }));
+  }, [pf]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function suggest() {
     if (locked || f.restricted) return; // restricted material never goes to the AI
@@ -64,8 +78,11 @@ export default function NewMotion({ meetings, canRestricted }: { meetings: { id:
       if (r.amount_dollars != null && f.amount.trim() && Number(f.amount.replace(/[$,]/g, '')) !== Number(r.amount_dollars)) diffs.push(`an amount of $${Number(r.amount_dollars).toLocaleString('en-US')}`);
       if (r.dues_pct != null && f.dues_pct.trim() && Number(f.dues_pct) !== Number(r.dues_pct)) diffs.push(`a ${r.dues_pct}% dues change`);
       setAiNote(diffs.length ? `Classify read ${diffs.join(' and ')} in the wording. Your entry was kept; correct whichever is wrong.` : null);
+      // A kind Classify changes is recorded as the AI's, with the wording that triggered it and the kind it replaced.
+      const aiKind = CATEGORIES.some(([k]) => k === r.category) ? r.category : f.category;
+      if (aiKind !== f.category) { setCatSource({ by: 'ai', category: aiKind, prev: f.category, prev_by: catSource.by, evidence: Array.isArray(r.kind_evidence) ? r.kind_evidence : [], basis: r.basis ?? motionSubject(f.title, f.body) }); setKindNote(null); }
       setF((x) => { const category = CATEGORIES.some(([k]) => k === r.category) ? r.category : x.category; return { ...x, category, restricted: mustBeRestricted(category) ? true : x.restricted, amount: r.amount_dollars != null && !x.amount.trim() ? String(r.amount_dollars) : x.amount, dues_pct: r.dues_pct != null && !x.dues_pct.trim() ? String(r.dues_pct) : x.dues_pct }; });
-      setAi({ for: r.for ?? wordingKey(f.title, f.body), elements: Array.isArray(r.elements) ? r.elements : [], why: r.why || null });
+      setAi({ for: r.for ?? wordingKey(f.title, f.body), elements: Array.isArray(r.elements) ? r.elements : [], why: r.why || null, numbers: r.ai_numbers ?? null });
     } catch (e: any) { setError(e.message); } finally { setBusy(null); }
   }
   async function save() {
@@ -82,6 +99,8 @@ export default function NewMotion({ meetings, canRestricted }: { meetings: { id:
       <div className="grid gap-6 lg:grid-cols-5">
         <div className="space-y-4 lg:col-span-3">
           <Field label="Kind of action" hint="Choose this first. Some kinds, like member discipline, are executive session from the start."><select className={inputCls} value={f.category} onChange={(e) => setCategory(e.target.value)}>{CATEGORIES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>
+          {catSource.by === 'ai' && catSource.category === f.category && <p className="text-[13px] text-[#5C5A55]">Kind set by Classify with AI{catSource.evidence?.length ? ` from “${catSource.evidence[0]}”` : ''}. If that wording changes, the kind goes back to {CATEGORIES.find(([k]) => k === catSource.prev)?.[1] ?? 'the one chosen before'}.</p>}
+          {kindNote && <p role="status" className="rounded-lg bg-[#FBF0D9] px-3 py-2 text-[13px] text-[#8A5A00]">{kindNote}</p>}
           {locked && <p className="rounded-lg bg-[#FBF1EE] px-3 py-2 text-sm text-[#8E3A28]">Executive session, set automatically. Member discipline is restricted to directors before anything is written: it stays out of AI processing (including “Classify with AI”), member letters and ordinary board packets.{!canRestricted && ' Only voting directors can propose it; ask the president or secretary.'}</p>}
           <Field label="Title"><input className={inputCls} value={f.title} onChange={(e) => set('title', e.target.value)} placeholder="Resurface Courts 1–8" /></Field>
           <Field label="Motion text" hint="Write it the way it should appear in the minutes: “Authorize the General Manager to…”"><textarea className={inputCls} rows={4} value={f.body} onChange={(e) => set('body', e.target.value)} /></Field>

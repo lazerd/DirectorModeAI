@@ -82,7 +82,7 @@ export function CapitalPlanner({ plan: base, components, defaultQuote, settings,
 
   return (
     <div className="space-y-6 sm:space-y-8">
-      <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E4DDD0] bg-white/95 px-4 py-3 backdrop-blur">
+      <div className="z-20 flex sm:sticky sm:top-[60px] flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E4DDD0] bg-white/95 px-4 py-3 backdrop-blur lg:top-4">
         <p className="min-w-0 text-sm sm:text-base"><span className="text-[#6B675F]">Showing</span> <b>{scenario}</b></p>
         <div className="flex flex-col items-start gap-1 sm:items-end">
           <Segmented label="Scenario" value={view} onChange={(v) => setView(v as View)} options={[['saved', 'Saved plan'], ['quote', 'With quote', !hasQuote], ['compare', 'Compare', !hasQuote]]} />
@@ -181,7 +181,7 @@ function Segmented({ label, value, onChange, options }: { label: string; value: 
     <div role="radiogroup" aria-label={label} className="inline-flex rounded-lg bg-[#F1EEE8] p-1 text-sm font-semibold">
       {options.map(([k, l, disabled]) => (
         <button key={k} type="button" role="radio" aria-checked={value === k} disabled={disabled} onClick={() => onChange(k)}
-          className={`min-h-[44px] rounded-md px-3 sm:min-h-[36px] ${value === k ? 'bg-[#0B1B2B] text-white' : 'text-[#0B1B2B] hover:bg-white/70'} disabled:cursor-not-allowed disabled:text-[#8F8A80] disabled:hover:bg-transparent focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#B08D57]`}>{l}</button>
+          className={`min-h-[44px] rounded-md px-2.5 sm:px-3 ${value === k ? 'bg-[#0B1B2B] text-white' : 'text-[#0B1B2B] hover:bg-white/70'} disabled:cursor-not-allowed disabled:text-[#8F8A80] disabled:hover:bg-transparent focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#B08D57]`}>{l}</button>
       ))}
     </div>
   );
@@ -368,14 +368,14 @@ function Monthly({ m, plan, scenario, assessmentMonth, setAssessmentMonth }: { m
         <div className="overflow-x-auto rounded-lg border border-[#EFE9DE]">
           <table className="w-full text-sm">
             <thead className="bg-[#FBF9F5] text-left text-[13px] text-[#6B675F]">
-              <tr><th className="px-3 py-2">Month</th><th className="px-3 py-2 text-right">Beginning cash</th>{hasAssessment && <th className="px-3 py-2 text-right">Assessment</th>}<th className="px-3 py-2 text-right">Projects paid</th><th className="px-3 py-2 text-right">Low point</th><th className="px-3 py-2 text-right">Contribution</th><th className="px-3 py-2 text-right">Interest</th><th className="px-3 py-2 text-right">Month-end cash</th><th className="px-3 py-2 text-right">vs floor</th></tr>
+              <tr><th className="sticky left-0 bg-[#FBF9F5] px-3 py-2">Month</th><th className="px-3 py-2 text-right">Beginning cash</th>{hasAssessment && <th className="px-3 py-2 text-right">Assessment</th>}<th className="px-3 py-2 text-right">Projects paid</th><th className="px-3 py-2 text-right">Low point</th><th className="px-3 py-2 text-right">Contribution</th><th className="px-3 py-2 text-right">Interest</th><th className="px-3 py-2 text-right">Month-end cash</th><th className="px-3 py-2 text-right">vs floor</th></tr>
             </thead>
             <tbody>
               {list.map((r) => {
                 const low = Math.min(r.low, r.end);
                 return (
                   <tr key={r.label} className={`border-t border-[#F3EFE7] align-top tabular-nums ${r.below ? 'bg-[#FBF1EE]' : ''}`}>
-                    <td className="px-3 py-2 font-semibold">{r.label}</td>
+                    <td className={`sticky left-0 whitespace-nowrap px-3 py-2 font-semibold ${r.below ? 'bg-[#FBF1EE]' : 'bg-white'}`}>{r.label}</td>
                     <td className="px-3 py-2 text-right">{usd(r.start)}</td>
                     {hasAssessment && <td className="px-3 py-2 text-right">{r.assessment ? `+${usd(r.assessment)}` : '—'}</td>}
                     <td className="px-3 py-2 text-right">{r.spend ? <>−{usd(r.spend)}<span className="block text-[13px] text-[#6B675F]">{r.items.map((x) => `${x.name}${x.known ? '' : ' (month assumed)'}`).join(', ')}</span></> : '—'}</td>
@@ -495,7 +495,7 @@ function ComparisonTable({ rows }: { rows: ComparisonRow[] }) {
                 <td className={`px-4 py-3 font-semibold text-[#0B1B2B] ${x.status === 'year_end_only' ? 'border-l-4 border-l-[#C9962E]' : 'border-l-4 border-l-transparent'}`}>{x.option}</td>
                 <td className="px-4 py-3 tabular-nums">{x.memberCost}</td>
                 <td className="px-4 py-3 text-right tabular-nums"><span className={`font-semibold ${x.status !== 'within' ? 'text-[#8E3A28]' : ''}`}>{usd(x.lowestCash)}</span><span className="block text-[13px] text-[#6B675F]">{x.lowestWhen}</span></td>
-                <td className="px-4 py-3">{x.approval}</td>
+                <td className="px-4 py-3">{x.approval}{x.approvalCite && <span className="block text-[13px] text-[#6B675F]">{x.approvalCite}</span>}</td>
                 <td className="px-4 py-3">{status(x)}</td>
               </tr>
             ))}
@@ -509,7 +509,7 @@ function ComparisonTable({ rows }: { rows: ComparisonRow[] }) {
             <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-[15px]">
               <dt className="text-[#6B675F]">Member cost</dt><dd className="tabular-nums">{x.memberCost}</dd>
               <dt className="text-[#6B675F]">Lowest cash</dt><dd className="tabular-nums"><b>{usd(x.lowestCash)}</b> <span className="text-[13px] text-[#6B675F]">{x.lowestWhen}</span></dd>
-              <dt className="text-[#6B675F]">Approval</dt><dd>{x.approval}</dd>
+              <dt className="text-[#6B675F]">Approval</dt><dd>{x.approval}{x.approvalCite && <span className="block text-[13px] text-[#6B675F]">{x.approvalCite}</span>}</dd>
             </dl>
           </li>
         ))}
@@ -535,7 +535,9 @@ function OptionCard({ o, plan, m, timing, approval }: { o: PlanOption; plan: Res
         {o.deferred.map((x) => <Row key={x.name} k={`Deferred: ${x.name}`} v={`${x.from} → ${x.to}`} />)}
         <Row k="Starting cash" v={`${usd(plan.startCash)} on Jan 1, ${plan.planYear}`} />
         <Row k="First contribution" v={`January ${plan.planYear}`} />
-        {when && <Row k="Assessment collected" v={`${when.collect}${when.first ? `; first payment ${when.first.name}, ${when.first.label}${when.beforeFirst === false ? ' (before the assessment arrives)' : ''}` : ''}`} />}
+        {when && <Row k="Assessment collected" v={when.collect} />}
+        {when?.modeled && <Row k="First modeled payment" v={`${when.modeled.label}: ${when.modeled.name}, month assumed`} />}
+        {when?.first && <Row k={when.modeled ? 'First confirmed payment month' : 'First payment'} v={`${when.first.label}: ${when.first.name}${!when.modeled && when.beforeFirst === false ? ' (before the assessment arrives)' : ''}`} />}
       </div>
       {o.oneTime > 0 && <p className="mt-2 rounded-md bg-[#FFF8EC] px-3 py-2 text-[13px] text-[#8A5A00]">{approval.assessment ?? ASSESSMENT_FALLBACK}</p>}
       <p className={`mt-3 rounded-md px-3 py-2 text-[13px] font-semibold ${o.check.passes ? 'bg-[#EEF4EF] text-[#2F5D45]' : 'bg-[#FBF1EE] text-[#8E3A28]'}`}>
@@ -567,7 +569,7 @@ export function Recon({ rows, floor, show = 5, compact }: { rows: YearRow[]; flo
         <table className={`w-full ${compact ? 'text-[13px]' : 'text-sm'}`}>
           <thead className="bg-[#FBF9F5] text-left text-[13px] text-[#6B675F]">
             <tr>
-              <th className="px-3 py-2">Year</th><th className="px-3 py-2 text-right">Beginning cash</th>
+              <th className="sticky left-0 bg-[#FBF9F5] px-3 py-2">Year</th><th className="px-3 py-2 text-right">Beginning cash</th>
               {hasOneTime && <th className="px-3 py-2 text-right">Assessment</th>}
               <th className="px-3 py-2 text-right">Contributions</th><th className="px-3 py-2 text-right">Interest</th>
               <th className="px-3 py-2 text-right">Spending</th>{!compact && <th className="px-3 py-2">Projects</th>}
@@ -579,7 +581,7 @@ export function Recon({ rows, floor, show = 5, compact }: { rows: YearRow[]; flo
               const below = r.end < floor;
               return (
                 <tr key={r.year} className={`border-t border-[#F3EFE7] align-top tabular-nums ${below ? 'bg-[#FBF1EE]' : ''}`}>
-                  <td className="px-3 py-2 font-semibold">{r.year}</td>
+                  <td className={`sticky left-0 px-3 py-2 font-semibold ${below ? 'bg-[#FBF1EE]' : 'bg-white'}`}>{r.year}</td>
                   <td className="px-3 py-2 text-right">{usd(r.start)}</td>
                   {hasOneTime && <td className="px-3 py-2 text-right">{r.oneTime ? `+${usd(r.oneTime)}` : '—'}</td>}
                   <td className="px-3 py-2 text-right">+{usd(r.contribution)}</td>

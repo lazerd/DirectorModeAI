@@ -1,7 +1,8 @@
 import 'server-only';
 import { claude, parseJson } from './ai';
 import { CATEGORIES } from './preflight';
-import { cleanAi, ELEMENTS, wordingKey } from './elements';
+import { categoryElement, cleanAi, detectElementsDetailed, ELEMENTS, motionSubject, wordingKey } from './elements';
+import { aiNumbersFromSuggest } from './numbers';
 import { verifyQuotes } from './quotes';
 
 /**
@@ -16,12 +17,17 @@ export async function suggestCategory(title: string, body: string) {
   const list = CATEGORIES.map(([k, l]) => `${k}: ${l}`).join('\n');
   const els = ELEMENTS.map((e) => `${e.key}: ${e.question}`).join('\n');
   const { text, costMicro } = await claude({
-    system: `Classify a proposed board motion for a private club. Categories:\n${list}\nAlso list every material element the motion contains (a motion can have several, e.g. a contract paid for by a member assessment). Elements:\n${els}\nReply JSON only: {"category":"key","elements":["element_key"],"amount_dollars":number|null,"dues_pct":number|null,"why":"one short sentence"}`,
+    system: `Classify a proposed board motion for a private club. Categories:\n${list}\nAlso list every material element the motion contains (a motion can have several, e.g. a contract paid for by a member assessment). Elements:\n${els}\nFor borrowing, also give the balance the motion says is ALREADY outstanding on the loan or line before this draw (outstanding_dollars; 0 if it says there is none, null if it doesn't say) and the balance it says will be outstanding AFTER the draw (after_dollars; null if it doesn't say). amount_dollars is the motion's own amount (the draw itself), never a balance.\nReply JSON only: {"category":"key","elements":["element_key"],"amount_dollars":number|null,"dues_pct":number|null,"outstanding_dollars":number|null,"after_dollars":number|null,"why":"one short sentence"}`,
     user: `Title: ${title}\nMotion: ${body}`, maxTokens: 300,
   });
-  const got = parseJson<{ category: string; elements?: string[]; amount_dollars: number | null; dues_pct: number | null; why: string }>(text) ?? { category: 'general', elements: [], amount_dollars: null, dues_pct: null, why: '' };
+  const got = parseJson<{ category: string; elements?: string[]; amount_dollars: number | null; dues_pct: number | null; outstanding_dollars?: number | null; after_dollars?: number | null; why: string }>(text) ?? { category: 'general', elements: [], amount_dollars: null, dues_pct: null, why: '' };
   // The suggestions belong to this exact wording: the form drops them (and the explanation) when the wording changes.
-  return { ...got, elements: cleanAi(got.elements), for: wordingKey(title, body), costMicro };
+  // The figures it read are kept with them (a third source the preflight reconciles), and so is the wording
+  // behind the kind it chose, so that kind can be withdrawn when that wording is gone (elements.ts resolveKind).
+  const subject = motionSubject(title, body);
+  const el = categoryElement(got.category);
+  const kind_evidence = el ? detectElementsDetailed(subject)[el].phrases : [];
+  return { ...got, elements: cleanAi(got.elements), ai_numbers: aiNumbersFromSuggest(got), kind_evidence, basis: subject, for: wordingKey(title, body), costMicro };
 }
 
 export type ExtractedDecision = { title: string; resolution: string; rationale: string | null; status: string; amount_dollars: number | null; tags: string[]; source_excerpt: string; tally: { yes?: number; no?: number; abstain?: number } | null };

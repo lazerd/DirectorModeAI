@@ -8,9 +8,12 @@
  *  - Every decided motion gets a reconstructed record: the final text it was decided on, the result,
  *    and who confirmed or consented to what (with the exact text each consent was signed to).
  *  - A manifest lists every collection with its row count, the schema version and when it was made.
+ *  - The roster is historical: everyone who has ever held a role is in people and roles, with every expired
+ *    term, so a successor can establish who served on any past date. Former directors are flagged
+ *    (former: true, access: 'none'): being in the record grants nothing.
  */
 
-export const EXPORT_SCHEMA_VERSION = '2026-12-11.2';
+export const EXPORT_SCHEMA_VERSION = '2026-12-11.3';
 
 export type RawVote = {
   motion_id: string; motion_version: number; person_id: string; choice: string | null; cast_at?: string | null;
@@ -109,4 +112,67 @@ export type Manifest = { schema_version: string; generated_at: string; sample: b
 export function buildManifest(out: Record<string, unknown>, guide: Record<string, string>, opts: { generatedAt: string; sample: boolean; club: string; notes?: string[] }): Manifest {
   const collections = Object.entries(out).filter(([, v]) => Array.isArray(v)).map(([k, v]) => ({ name: k, rows: (v as unknown[]).length, about: guide[k] ?? null }));
   return { schema_version: EXPORT_SCHEMA_VERSION, generated_at: opts.generatedAt, sample: opts.sample, club: opts.club, collections, notes: opts.notes ?? [] };
+}
+
+/* ---------------- the historical roster ---------------- */
+
+export type ExportRole = { id?: string; person_id: string; role: string; voting?: boolean | null; committee?: string | null; term_start: string | null; term_end: string | null; [k: string]: unknown };
+export type ExportPerson = { id: string; name: string; email?: string | null; is_demo_persona?: boolean | null; [k: string]: unknown };
+
+/** A role held on a date (YYYY-MM-DD): started on or before it and not yet ended. */
+export const heldOn = (r: Pick<ExportRole, 'term_start' | 'term_end'>, date: string) => (!r.term_start || r.term_start <= date) && (!r.term_end || r.term_end >= date);
+
+/**
+ * Who to keep in a SAMPLE board's export: the demo personas and the seeded former directors (people who
+ * only ever held roles that have ended, on sample addresses). Guest visitors are never kept.
+ */
+export function samplePeopleToKeep(people: ExportPerson[], roles: ExportRole[], today: string): Set<string> {
+  const keep = new Set<string>();
+  for (const p of people) {
+    if (p.is_demo_persona) { keep.add(p.id); continue; }
+    const mine = roles.filter((r) => r.person_id === p.id);
+    const sample = /@example\.(com|org)$/i.test(String(p.email ?? ''));
+    if (sample && mine.length && mine.every((r) => r.term_end && r.term_end < today)) keep.add(p.id);
+  }
+  return keep;
+}
+
+/** Each person flagged current or former. Former people keep their record and have no access (access: 'none'). */
+export function annotatePeople<P extends ExportPerson>(people: P[], roles: ExportRole[], today: string): (P & { former: boolean; access: 'current' | 'none'; current_roles: string[]; terms_held: number; first_term_start: string | null; last_term_end: string | null })[] {
+  return people.map((p) => {
+    const mine = roles.filter((r) => r.person_id === p.id);
+    const current = mine.filter((r) => heldOn(r, today));
+    const starts = mine.map((r) => r.term_start).filter(Boolean).sort() as string[];
+    const ends = mine.map((r) => r.term_end);
+    const former = mine.length > 0 && current.length === 0 && mine.every((r) => r.term_end && r.term_end < today);
+    return {
+      ...p, former, access: current.length ? 'current' : 'none', current_roles: Array.from(new Set(current.map((r) => r.role))),
+      terms_held: mine.length, first_term_start: starts[0] ?? null,
+      last_term_end: ends.some((e) => !e) ? null : ((ends.filter(Boolean).sort() as string[]).pop() ?? null),
+    };
+  });
+}
+
+export type RosterRow = { person_id: string; person: string | null; role: string; voting: boolean; committee: string | null; term_start: string | null; term_end: string | null; status: 'current' | 'ended' | 'future'; former_person: boolean };
+/** Derived, for successors: every term anyone has held, oldest first, each marked current, ended or future. */
+export function rosterHistory(people: ExportPerson[], roles: ExportRole[], today: string): RosterRow[] {
+  const ann = new Map(annotatePeople(people, roles, today).map((p) => [p.id, p]));
+  return roles
+    .filter((r) => ann.has(r.person_id))
+    .map((r) => ({
+      person_id: r.person_id, person: ann.get(r.person_id)?.name ?? null, role: r.role, voting: !!r.voting, committee: r.committee ?? null,
+      term_start: r.term_start, term_end: r.term_end,
+      status: (heldOn(r, today) ? 'current' : r.term_start && r.term_start > today ? 'future' : 'ended') as RosterRow['status'],
+      former_person: !!ann.get(r.person_id)?.former,
+    }))
+    .sort((a, b) => String(a.term_start).localeCompare(String(b.term_start)) || String(a.person).localeCompare(String(b.person)) || a.role.localeCompare(b.role));
+}
+
+/** From the export alone: who held a role on a date ("who was on the board at the June 14, 2022 meeting?"). */
+export function servedOn(ex: { people: ExportPerson[]; roles: ExportRole[] }, date: string, opts: { role?: string } = {}): { person_id: string; name: string; role: string }[] {
+  const name = new Map(ex.people.map((p) => [p.id, p.name]));
+  return ex.roles
+    .filter((r) => (!opts.role || r.role === opts.role) && heldOn(r, date) && name.has(r.person_id))
+    .map((r) => ({ person_id: r.person_id, name: name.get(r.person_id)!, role: r.role }))
+    .sort((a, b) => a.name.localeCompare(b.name));
 }

@@ -26,7 +26,9 @@ export const BORROWING_QUESTIONS = {
 } as const;
 export type BorrowingQuestion = keyof typeof BORROWING_QUESTIONS;
 
-type Fact<T> = { value: T | null; from: 'wording' | 'answer' | 'both' | 'computed' | null; said?: string | null };
+type Fact<T> = { value: T | null; from: 'wording' | 'ai' | 'answer' | 'both' | 'computed' | null; said?: string | null };
+/** Balance figures "Classify with AI" read in the wording (kept only while the wording is unchanged). */
+export type AiBorrowingNumbers = { outstanding_cents?: number | null; after_cents?: number | null };
 export type BorrowingCheck = {
   result: 'within' | 'outside' | 'check' | 'conflict';
   /** "Check the operating-line exception", "Within the operating-line exception"… */
@@ -61,19 +63,37 @@ const EXISTING_LINE = /\b(?:existing|current|our|the\s+club['’]s|its)\s+(?:\w+
 const NEW_DEBT = /\b(?:new|open\w*|establish\w*|obtain\w*|arrang\w*|apply\s+for)\s+(?:an?\s+)?(?:\w+\s+){0,2}?(?:lines?\s+of\s+credit|credit\s+line|credit\s+facility)\b|\b(?:loans?|mortgag\w*|promissory\s+note|notes?\s+payable|bonds?|lease[- ]purchase|equipment\s+(?:financ\w*|lease)|refinanc\w*|financed\s+by|term\s+loan)\b/i;
 const ORDINARY = /\b(?:payroll|wages|salar(?:y|ies)|utilit(?:y|ies)|ordinary\s+(?:operating\s+)?(?:expenses?|costs?|bills|payroll)|operating\s+(?:expenses?|costs?|shortfall)|working\s+capital|seasonal\s+cash|cash[- ]flow|routine\s+(?:bills|expenses?)|insurance\s+premiums?)\b/i;
 const CAPITAL = /\b(?:resurfac\w*|renovat\w*|construct\w*|capital|projects?|replac\w*|rebuild\w*|purchas\w*|acqui\w*|improvements?|remodel\w*|land|equipment|expansion|new\s+(?:courts?|pool|building|clubhouse))\b/i;
-const ZERO_BALANCE = /\b(?:with\s+)?no\s+(?:other|existing|outstanding|current|prior)\s+(?:\w+\s+)?balance\b|\bnothing\s+(?:else\s+)?(?:is\s+)?(?:outstanding|drawn)\b|\b(?:balance|outstanding)\s+(?:is|of)\s+(?:zero|\$0(?:\.00)?)\b|\b(?:currently|now)\s+(?:undrawn|unused)\b|\bzero\s+balance\b/i;
-const OUTSTANDING_AMT = /\$\s?([\d,]+(?:\.\d\d)?)\s+(?:already\s+|currently\s+)?(?:outstanding|drawn|owed)\b|\b(?:outstanding\s+balance|balance\s+outstanding|already\s+(?:drawn|outstanding))\s+(?:of|is)\s+\$\s?([\d,]+(?:\.\d\d)?)/i;
-const AFTER_AMT = /\b(?:leav\w*|bring\w*|tak\w*)\s+(?:\w+\s+){0,4}?(?:balance|outstanding)\s+(?:\w+\s+){0,2}?(?:to|at)\s+\$\s?([\d,]+(?:\.\d\d)?)|\b(?:total|balance)\s+outstanding\s+(?:after\s+\w+\s+(?:\w+\s+)?)?(?:of|will be|is)\s+\$\s?([\d,]+(?:\.\d\d)?)/i;
-const usdCents = (s: string) => Math.round(Number(s.replace(/,/g, '')) * 100);
+const ZERO_BALANCE = /\b(?:with\s+)?no\s+(?:other|existing|outstanding|current|prior|remaining)\s+(?:\w+\s+)?(?:balance|borrowing|debt)\b|\bno\s+(?:balance|amount|money)\s+(?:is\s+)?(?:currently\s+)?(?:outstanding|drawn|owed)\b|\bnothing\s+(?:else\s+)?(?:is\s+)?(?:currently\s+|yet\s+)?(?:outstanding|drawn|owed|borrowed)\b|\b(?:balance|outstanding)\s+(?:is|of|stands\s+at|sits\s+at)\s+(?:currently\s+|now\s+)?(?:zero|nil|nothing|\$0(?:\.00)?)\b|\$0(?:\.00)?\s+(?:is\s+)?(?:currently\s+|already\s+)?(?:outstanding|drawn|owed)\b|\b(?:currently|now|fully)\s+(?:undrawn|unused|paid\s+(?:off|down))\b|\b(?:line|facility)\s+(?:is\s+)?(?:currently\s+)?(?:undrawn|unused|at\s+zero)\b|\bzero\s+(?:balance|outstanding)\b|\b(?:we|the\s+club)\s+(?:currently\s+)?owes?\s+nothing\b/i;
+/** Sentences about a balance owed, even with no borrowing words: "$10,001 is already outstanding." */
+const BALANCE_WORDS = /\b(?:outstanding|balances?|ow(?:e|es|ed|ing)|drawn|undrawn)\b/i;
+/** Balances that aren't on a loan or line: the reserve, a fund, a bank account. */
+const OTHER_BALANCE = /\b(?:reserves?|fund|cash|bank|checking|savings|operating\s+account|account|dues|member(?:ship)?['’]?s?)\s+balances?\b|\bbalances?\s+(?:in|of)\s+(?:the\s+)?(?:\w+\s+)?(?:reserves?|fund|bank|account)\b/i;
+const BORROW_WORDS = /\b(?:borrow\w*|loans?|draw\w*|financ\w*|mortgag\w*|credit|debt|notes?)\b/i;
+const isBorrowSentence = (s: string) => LINE.test(s) || BORROW_WORDS.test(s) || BALANCE_WORDS.test(s);
 
-/** What the wording itself says about the four facts. Only sentences about borrowing count. */
-export function borrowingFactsFromText(text: string): { facts: BorrowingFacts; said: Partial<Record<BorrowingQuestion, string>>; amount_cents: number | null } {
+export type TextBorrowing = {
+  facts: BorrowingFacts;
+  said: Partial<Record<BorrowingQuestion, string>>;
+  amount_cents: number | null;
+  /** Every figure the wording gives for each balance: two different ones is a conflict in the wording itself. */
+  all: { outstanding_cents: number[]; after_cents: number[] };
+};
+
+/**
+ * What the wording itself says about the four facts. Only sentences about borrowing or a balance owed count.
+ * The three numbers are kept apart: what is already outstanding, the draw itself, and the balance after it.
+ */
+export function borrowingFactsFromText(text: string): TextBorrowing {
   const facts: BorrowingFacts = {};
   const said: Partial<Record<BorrowingQuestion, string>> = {};
+  const all = { outstanding_cents: [] as number[], after_cents: [] as number[] };
   let amount: number | null = null;
-  const ss = sentences(text).filter((s) => LINE.test(s) || /\b(?:borrow\w*|loans?|draw\w*|financ\w*|mortgag\w*|credit|debt|notes?)\b/i.test(s));
-  for (const s of ss) {
-    const strip = (x: string) => x.replace(/[.!?;]+$/, '');
+  const strip = (x: string) => x.replace(/[.!?;]+$/, '');
+  const add = (k: 'outstanding_cents' | 'after_cents', v: number, s: string) => {
+    if (!all[k].includes(v)) all[k].push(v);
+    if (facts[k] == null) { facts[k] = v; said[k] = strip(s); }
+  };
+  for (const s of sentences(text).filter(isBorrowSentence)) {
     if (facts.existing_line == null) {
       if (EXISTING_LINE.test(s) && !NEW_DEBT.test(s)) { facts.existing_line = 'yes'; said.existing_line = strip(s); }
       else if (NEW_DEBT.test(s)) { facts.existing_line = 'no'; said.existing_line = strip(s); }
@@ -83,18 +103,14 @@ export function borrowingFactsFromText(text: string): { facts: BorrowingFacts; s
       if (o && !c) { facts.ordinary = 'yes'; said.ordinary = strip(s); }
       else if (c && !o) { facts.ordinary = 'no'; said.ordinary = strip(s); }
     }
-    if (facts.outstanding_cents == null) {
-      if (ZERO_BALANCE.test(s)) { facts.outstanding_cents = 0; said.outstanding_cents = strip(s); }
-      else { const m = OUTSTANDING_AMT.exec(s); if (m) { facts.outstanding_cents = usdCents(m[1] ?? m[2]); said.outstanding_cents = strip(s); } }
-    }
-    if (facts.after_cents == null) { const m = AFTER_AMT.exec(s); if (m) { facts.after_cents = usdCents(m[1] ?? m[2]); said.after_cents = strip(s); } }
-    if (amount == null) {
-      const outstandingRaw = OUTSTANDING_AMT.exec(s)?.[0] ?? '', afterRaw = AFTER_AMT.exec(s)?.[0] ?? '';
-      const total = moneyInText(s).find((m) => !m.perUnit && !outstandingRaw.includes(m.raw) && !afterRaw.includes(m.raw));
-      if (total) amount = total.cents;
+    if (ZERO_BALANCE.test(s) && (LINE.test(s) || BORROW_WORDS.test(s) || !OTHER_BALANCE.test(s))) add('outstanding_cents', 0, s);
+    for (const m of moneyInText(s)) {
+      if (m.role === 'outstanding') add('outstanding_cents', m.cents, s);
+      else if (m.role === 'after') add('after_cents', m.cents, s);
+      else if (amount == null && !m.perUnit && (LINE.test(s) || BORROW_WORDS.test(s))) amount = m.cents;
     }
   }
-  return { facts, said, amount_cents: amount };
+  return { facts, said, amount_cents: amount, all };
 }
 
 /** Normalize the borrowing answers sent from a form or stored on a motion. */
@@ -135,13 +151,15 @@ const yesNoText: Record<'existing_line' | 'ordinary', Record<YesNo, string>> = {
  * Does this borrowing fall within the bylaws' operating-line exception? Null when the rule has no such
  * exception (then the rule's own route decides, as before).
  */
-export function borrowingCheck(input: { text: string; amount_cents?: number | null; facts?: BorrowingFacts | null }, rule: RuleRow | null | undefined): BorrowingCheck | null {
+export function borrowingCheck(input: { text: string; amount_cents?: number | null; facts?: BorrowingFacts | null; ai?: AiBorrowingNumbers | null }, rule: RuleRow | null | undefined): BorrowingCheck | null {
   const ex = operatingLineException(rule);
   if (!ex) return null;
   const fromText = borrowingFactsFromText(input.text);
   const ans = cleanBorrowing(input.facts);
+  const ai = cleanBorrowing(input.ai);
+  const amount = input.amount_cents ?? fromText.amount_cents ?? null;
   const conflicts: string[] = [];
-  const merge = <T extends YesNo | number>(k: BorrowingQuestion, show: (v: T) => string): Fact<T> => {
+  const merge = <T extends YesNo>(k: 'existing_line' | 'ordinary', show: (v: T) => string): Fact<T> => {
     const w = (fromText.facts as any)[k] as T | null | undefined;
     const a = (ans as any)[k] as T | null | undefined;
     if (w != null && a != null) {
@@ -154,12 +172,53 @@ export function borrowingCheck(input: { text: string; amount_cents?: number | nu
   };
   const existing = merge<YesNo>('existing_line', (v) => (v === 'yes' ? 'it is' : 'it isn’t'));
   const ordinary = merge<YesNo>('ordinary', (v) => (v === 'yes' ? 'it is' : 'it isn’t'));
-  const outstanding = merge<number>('outstanding_cents', (v) => fmtUsd(v));
-  let after = merge<number>('after_cents', (v) => fmtUsd(v));
-  const amount = input.amount_cents ?? fromText.amount_cents ?? null;
-  if (after.value == null && outstanding.value != null && amount != null) after = { value: outstanding.value + amount, from: 'computed' };
+
+  // The balances: the wording, what "Classify with AI" read in it, and the borrowing fields. Three sources,
+  // and any two that disagree are a conflict stated in full; neither wins.
+  const over = (after: number) => after > ex.cap_cents;
+  const impact = (k: 'outstanding_cents' | 'after_cents', x: number, y: number) => {
+    const ax = k === 'after_cents' ? x : amount != null ? x + amount : null;
+    const ay = k === 'after_cents' ? y : amount != null ? y + amount : null;
+    if (ax == null || ay == null) return 'This can change who can approve the draw.';
+    return over(ax) !== over(ay) ? 'This changes who can approve the draw.' : '';
+  };
+  const says = (k: 'outstanding_cents' | 'after_cents', v: number) => k === 'outstanding_cents'
+    ? (v === 0 ? 'nothing is already outstanding' : `${fmtUsd(v)} is already outstanding`)
+    : `the balance after this draw will be ${fmtUsd(v)}`;
+  const field = (k: 'outstanding_cents' | 'after_cents') => (k === 'outstanding_cents' ? 'The borrowing field for the balance already outstanding' : 'The borrowing field for the balance after the draw');
+  const end = (msg: string) => msg.replace(/\s+/g, ' ').trim();
+  const mergeNum = (k: 'outstanding_cents' | 'after_cents'): Fact<number> => {
+    const many = fromText.all[k];
+    if (many.length > 1) {
+      conflicts.push(end(`The motion gives ${many.length} different figures for ${FACT_WORDS[k]}: ${joinAnd(many.map(fmtUsd))}. Correct the wording before proceeding.`));
+      return { value: null, from: 'wording', said: fromText.said[k] ?? null };
+    }
+    const w = fromText.facts[k] ?? null;
+    const c = ai[k] ?? null;
+    const a = ans[k] ?? null;
+    // Where the wording states the figure it is the wording that counts; the classifier's reading fills in only
+    // where the patterns read nothing ("ten thousand and one dollars is already outstanding").
+    const word = w ?? c;
+    const wordFrom: Fact<number>['from'] = w != null ? 'wording' : 'ai';
+    const wordSaid = w != null ? fromText.said[k] ?? null : c != null ? `Classify with AI read ${says(k, c)}` : null;
+    if (word != null && a != null) {
+      if (word !== a) {
+        const who = w != null ? `The motion says ${says(k, word)}${word === 0 && fromText.said[k] ? ` (“${fromText.said[k]}”)` : ''}.` : `Classify with AI read in the motion that ${says(k, word)}.`;
+        const fieldSays = k === 'outstanding_cents' ? `The borrowing field says ${fmtUsd(a)}.` : `${field(k)} says ${fmtUsd(a)}.`;
+        conflicts.push(end(`${who} ${fieldSays} ${impact(k, word, a)} Correct one before proceeding.`));
+        return { value: null, from: 'both', said: wordSaid };
+      }
+      return { value: a, from: 'both', said: wordSaid };
+    }
+    if (word != null) return { value: word, from: wordFrom, said: wordSaid };
+    if (a != null) return { value: a, from: 'answer' };
+    return { value: null, from: null };
+  };
+  const outstanding = mergeNum('outstanding_cents');
+  let after = mergeNum('after_cents');
+  if (after.value == null && after.from == null && outstanding.value != null && amount != null) after = { value: outstanding.value + amount, from: 'computed' };
   else if (after.value != null && outstanding.value != null && amount != null && after.value !== outstanding.value + amount) {
-    conflicts.push(`${fmtUsd(outstanding.value)} already outstanding plus this ${fmtUsd(amount)} draw is ${fmtUsd(outstanding.value + amount)}, but the balance after the draw is given as ${fmtUsd(after.value)}. Correct one before determining who can approve this motion.`);
+    conflicts.push(end(`${fmtUsd(outstanding.value)} already outstanding plus this ${fmtUsd(amount)} draw is ${fmtUsd(outstanding.value + amount)}, but the balance after the draw is given as ${fmtUsd(after.value)}. ${over(outstanding.value + amount) !== over(after.value) ? 'This changes who can approve the draw. ' : ''}Correct one before proceeding.`));
   }
 
   const ref = rule?.section_ref ?? null;
@@ -168,12 +227,12 @@ export function borrowingCheck(input: { text: string; amount_cents?: number | nu
   const reasons: string[] = [];
   if (existing.value === 'no') reasons.push(`it is ${yesNoText.existing_line.no}`);
   if (ordinary.value === 'no') reasons.push(`it is ${yesNoText.ordinary.no}`);
-  const over = after.value != null ? after.value > ex.cap_cents : amount != null && amount > ex.cap_cents;
-  if (over) reasons.push(after.value != null ? `it would leave ${fmtUsd(after.value)} outstanding, above the ${cap} limit` : `the ${fmtUsd(amount!)} alone is above the ${cap} limit`);
+  const isOver = after.value != null ? after.value > ex.cap_cents : amount != null && amount > ex.cap_cents;
+  if (isOver) reasons.push(after.value != null ? `it would leave ${fmtUsd(after.value)} outstanding, above the ${cap} limit` : `the ${fmtUsd(amount!)} alone is above the ${cap} limit`);
   const missing: BorrowingQuestion[] = [];
   if (existing.value == null) missing.push('existing_line');
   if (ordinary.value == null) missing.push('ordinary');
-  if (after.value == null && !over) { if (outstanding.value == null) missing.push('outstanding_cents'); missing.push('after_cents'); }
+  if (after.value == null && !isOver) { if (outstanding.value == null) missing.push('outstanding_cents'); missing.push('after_cents'); }
 
   const rule6 = `${cite ? `${cite} ` : 'The bylaws '}let${cite ? 's' : ''} the board borrow without the members only under an operating line of credit for ${ex.purpose}, up to ${cap} outstanding at any time.`;
   const facts = { existing_line: existing, ordinary, outstanding_cents: outstanding, after_cents: after };
@@ -198,9 +257,14 @@ export function borrowingCheck(input: { text: string; amount_cents?: number | nu
 export function borrowingScenarios(question: string, rule: RuleRow | null | undefined): { scenario: string; check: BorrowingCheck }[] {
   if (!operatingLineException(rule)) return [];
   const parts = String(question ?? '').split(/[?;]|\bwhat about\b|\bversus\b|\bvs\.?\s|\bcompared (?:to|with)\b|\bor would\b/i).map((x) => x.trim()).filter(Boolean);
-  const out: { scenario: string; check: BorrowingCheck }[] = [];
+  // A part that only states a balance ("$10,001 is already outstanding") belongs to the scenario before it.
+  const scen: string[] = [];
   for (const p of parts) {
-    if (!(LINE.test(p) || /\b(?:borrow\w*|loans?|draw\w*|financ\w*|mortgag\w*|debt)\b/i.test(p))) continue;
+    if (LINE.test(p) || /\b(?:borrow\w*|loans?|draw\w*|financ\w*|mortgag\w*|debt)\b/i.test(p)) scen.push(p);
+    else if (scen.length && BALANCE_WORDS.test(p) && !OTHER_BALANCE.test(p)) scen[scen.length - 1] = `${scen[scen.length - 1].replace(/[.!?;]+$/, '')}. ${p}`;
+  }
+  const out: { scenario: string; check: BorrowingCheck }[] = [];
+  for (const p of scen) {
     const c = borrowingCheck({ text: p }, rule);
     if (c) out.push({ scenario: p, check: c });
   }

@@ -287,8 +287,10 @@ The meeting adjourned at 8:31 pm.` },
     if (data!.opens_at) log(data!.opens_at, 'sec', 'motion_opened', data!.id, { method: data!.method });
     return data!;
   };
+  // Drafted before it was opened: the audit trail tells the story in order (created, then opened).
   const courtsOpened = ago(72);
-  const courts = await motion({ meeting_id: mtg!.id, title: 'Resurface Courts 1–8', body: 'Authorize the General Manager to contract for acrylic resurfacing of Courts 1–8 at a cost not to exceed $121,200, funded from the capital reserve, with work scheduled for March 2027.', category: 'spend', amount_cents: $(121200), method: 'roll_call', status: 'open', moved_by: pid.d1, seconded_by: pid.tres, opens_at: courtsOpened, closes_at: null, params: { rationale: 'Courts are two years past their resurfacing cycle; cracking on Courts 3 and 6.' } }, courtsOpened);
+  const courtsCreated = ago(72.25);
+  const courts = await motion({ meeting_id: mtg!.id, title: 'Resurface Courts 1–8', body: 'Authorize the General Manager to contract for acrylic resurfacing of Courts 1–8 at a cost not to exceed $121,200, funded from the capital reserve, with work scheduled for March 2027.', category: 'spend', amount_cents: $(121200), method: 'roll_call', status: 'open', moved_by: pid.d1, seconded_by: pid.tres, opens_at: courtsOpened, closes_at: null, params: { rationale: 'Courts are two years past their resurfacing cycle; cracking on Courts 3 and 6.' } }, courtsCreated);
   // Advance indications, not votes: the value is in advance_choice; choice stays empty until the room's vote is confirmed.
   for (const [k, c, h] of [['pres', 'yes', 60], ['d1', 'yes', 50], ['tres', 'yes', 30], ['d5', 'no', 20]] as const) {
     await db.from('br_votes').insert({ motion_id: courts.id, motion_version: 1, person_id: pid[k], choice: null, cast_at: ago(h), advance_choice: c, advance_at: ago(h) });
@@ -371,11 +373,13 @@ The meeting adjourned at 8:31 pm.` },
   ];
   await db.from('br_components').insert(C.map(([name, category, install_year, useful_life, cost, condition, notes]) => ({ org_id: O, name, category, install_year, useful_life, cost_cents: $(cost), condition, notes, cost_source: name.startsWith('Courts 1–8') ? 'Fixed-price bid for March 2027 work (Briarwood Court Surfaces)' : 'Illustrative demo estimate', cost_year: name.startsWith('Courts 1–8') ? 2027 : 2026 })));
   // The chronological audit trail, then the reseed itself (the sample board is rebuilt from scratch).
+  // Stable sort: entries with the same timestamp keep the order they were logged in, and the rows are
+  // inserted in that order, so br_audit.seq (assigned as each row is written) breaks every tie the same way.
   trail.sort((a, b) => a.at.localeCompare(b.at));
   const rowsOut = [...trail.map((t) => ({ org_id: O, person_id: t.who ? pid[t.who] : null, action: t.action, target: t.target, detail: { ...t.detail, sample: true }, created_at: t.at })),
     { org_id: O, person_id: null, action: 'demo_seeded', target: O, detail: { sections: secs.length, note: 'Sample board rebuilt. Earlier entries reproduce the sample club’s history.' }, created_at: new Date(NOW).toISOString() }];
   for (let i = 0; i < rowsOut.length; i += 100) await db.from('br_audit').insert(rowsOut.slice(i, i + 100));
-  return { orgId: O, sections: secs.length, periodId: per!.id };
+  return { orgId: O, sections: secs.length, periodId: per!.id, now: NOW };
 }
 
 /**

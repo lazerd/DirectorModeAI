@@ -59,7 +59,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         {s.org.is_demo && (
           <div data-print-hide className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-[#E3D2B0] bg-[#F3EAD9] px-4 py-1.5 text-sm text-[#6B4F22] sm:px-6 lg:px-8">
             <details className="group min-w-0 flex-1 basis-full sm:basis-0">
-              <summary className="flex min-h-[36px] cursor-pointer list-none flex-wrap items-center gap-x-2 [&::-webkit-details-marker]:hidden">
+              <summary className="flex min-h-[44px] cursor-pointer sm:min-h-[36px] list-none flex-wrap items-center gap-x-2 [&::-webkit-details-marker]:hidden">
                 <b className="font-semibold">{String(s.org.settings?.sample_label ?? 'Sample club — all records are fictional').replace(/\s+—\s+/, ': ')}.</b>
                 <span className="text-[13px] underline underline-offset-2 group-open:hidden">About this sample</span>
                 <span className="hidden text-[13px] underline underline-offset-2 group-open:inline">Hide</span>

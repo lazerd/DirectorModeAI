@@ -12,7 +12,8 @@ export const metadata: Metadata = {
 export default function BoardroomLayout({ children }: { children: React.ReactNode }) {
   return (
     <div className={`${serif.variable} ${sans.variable} min-h-screen bg-[#F7F4EE] text-[#0B1B2B] [font-family:var(--font-br-sans),system-ui,sans-serif]`}>
-      <style>{`.font-br-serif{font-family:var(--font-br-serif),Georgia,serif;letter-spacing:-0.01em}`}</style>
+      {/* Boardroom only: the site-wide overflow-x:hidden on html and body turns body into a scroll container, which breaks position:sticky. clip trims sideways overflow without that side effect. Scoped here so the rest of clubmode.ai is unchanged. */}
+      <style>{`.font-br-serif{font-family:var(--font-br-serif),Georgia,serif;letter-spacing:-0.01em}html,body{overflow-x:clip}`}</style>
       {children}
     </div>
   );

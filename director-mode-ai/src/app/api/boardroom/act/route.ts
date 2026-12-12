@@ -7,7 +7,8 @@ import { rosterNames } from '@/lib/boardroom/knowledge';
 import { aiSafeText } from '@/lib/boardroom/boundary';
 import { castVote, closeMotion, closeReadinessAssignments, nudgeNonVoters, preflightFor, recordLegalReview, recordRoomVote } from '@/lib/boardroom/motions';
 import { mustBeRestricted } from '@/lib/boardroom/preflight';
-import { cleanAi, cleanAnswers, isElementKey, motionSubject, wordingKey } from '@/lib/boardroom/elements';
+import { cleanAi, cleanAnswers, cleanCategorySource, isElementKey, motionSubject, wordingKey } from '@/lib/boardroom/elements';
+import { cleanAiNumbers } from '@/lib/boardroom/numbers';
 import { cleanBorrowing } from '@/lib/boardroom/borrowing';
 import { meetingStarted } from '@/lib/boardroom/voting';
 import { committeeRecommendation, draftMinutes, extractDecisions, extractRules, memberCommunication, onboardingBrief, suggestCategory } from '@/lib/boardroom/generate';
@@ -39,7 +40,7 @@ const outsideMeetingMsg = (s: Session) => s.org.state === 'CA'
 const need = (ok: boolean, msg = 'You don’t have permission to do that.') => { if (!ok) throw new Denied(msg); };
 const cents = (v: unknown) => (v === '' || v == null ? null : Math.round(Number(String(v).replace(/[$,]/g, '')) * 100));
 /** Material-element answers and the AI's suggestions from the propose form. The AI's are kept only with the wording they were made for. */
-const elementParams = (b: any) => ({ elements: cleanAnswers(b.elements), borrowing: cleanBorrowing(b.borrowing), ...(b.ai_for && b.ai_for === wordingKey(b.title, b.body) ? { ai_elements: cleanAi(b.ai_elements), ai_for: b.ai_for } : {}) });
+const elementParams = (b: any) => ({ elements: cleanAnswers(b.elements), borrowing: cleanBorrowing(b.borrowing), ...(cleanCategorySource(b.category_source) ? { category_source: cleanCategorySource(b.category_source) } : {}), ...(b.ai_for && b.ai_for === wordingKey(b.title, b.body) ? { ai_elements: cleanAi(b.ai_elements), ai_for: b.ai_for, ...(cleanAiNumbers(b.ai_numbers) ? { ai_numbers: cleanAiNumbers(b.ai_numbers) } : {}) } : {}) });
 
 type Handler = (s: Session, b: any) => Promise<unknown>;
 
@@ -125,8 +126,15 @@ const OPS: Record<string, Handler> = {
     if (!['draft', 'open'].includes(m.status)) throw new Error('Only draft or open motions can be amended.');
     const version = m.version + 1;
     await db.from('br_motion_versions').insert({ motion_id: m.id, version, title: b.title, body: b.body, amount_cents: cents(b.amount), created_by: s.person.id || null });
-    const pf = await preflightFor(s.org.id, { category: m.category, amount_cents: cents(b.amount), params: m.params, method: m.method, title: b.title ?? null, body: b.body ?? null });
-    await db.from('br_motions').update({ title: b.title, body: b.body, amount_cents: cents(b.amount), version, preflight: pf }).eq('id', m.id);
+    let pf = await preflightFor(s.org.id, { category: m.category, amount_cents: cents(b.amount), params: m.params, method: m.method, title: b.title ?? null, body: b.body ?? null });
+    // A kind "Classify with AI" chose is withdrawn when the amended wording no longer supports it: store the kind it reverts to.
+    let category = m.category, params = m.params;
+    if (pf.kind?.reverted) {
+      category = pf.kind.effective;
+      params = { ...(m.params ?? {}), category_source: { by: m.params?.category_source?.prev_by ?? 'user', category } };
+      pf = await preflightFor(s.org.id, { category, amount_cents: cents(b.amount), params, method: m.method, title: b.title ?? null, body: b.body ?? null });
+    }
+    await db.from('br_motions').update({ title: b.title, body: b.body, amount_cents: cents(b.amount), version, preflight: pf, category, params }).eq('id', m.id);
     await audit(s, 'motion_amended', m.id, { version, note: 'Earlier votes stay as history; directors vote again on the new text.' });
     return { version };
   },

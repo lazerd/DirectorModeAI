@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { act, Badge, T, btnCls } from './ui';
 import { scrubInternal } from '@/lib/boardroom/boundary';
-import { wantsVerbatim } from '@/lib/boardroom/verbatim';
+import { shapeAnswer } from '@/lib/boardroom/verbatim';
 
 type Answer = {
   answer: string; headline?: string; why?: string; next_step?: string; detail?: string; conflict?: string; rule_resolved?: boolean;
@@ -142,23 +142,27 @@ function Section({ label, children }: { label: string; children: ReactNode }) {
 }
 
 function AnswerView({ a, q }: { a: Answer; q?: string }) {
-  const x = shape(a);
+  const x0 = shape(a);
   const cites = a.citations ?? [];
-  const unresolved = a.rule_resolved === false || !!x.conflict;
+  // What leads (verbatim.ts, tested): the requested quotation first with no dangling "… says:" under it;
+  // a request for a source Ask can't read leads with that restriction, not a quote from another record.
+  const sh = shapeAnswer(q, { headline: x0.headline, why: x0.why, detail: x0.detail, next_step: x0.next, status: a.status, citations: cites });
+  const x = { ...x0, headline: sh.headline, why: sh.why, detail: sh.detail, conflict: sh.unavailable ? '' : x0.conflict };
+  const status = sh.status;
+  const unresolved = !sh.unavailable && (a.rule_resolved === false || !!x.conflict);
   const [copied, setCopied] = useState(false);
-  // Asked for the exact words: the verified quotation comes first, in full view; the rest stay below.
-  const verbatim = wantsVerbatim(q) && cites.length > 0;
-  const lead = verbatim ? cites.filter((c) => c.kind !== 'business' && c.kind !== 'packet').slice(0, 2) : [];
-  const shown = lead.length ? lead : verbatim ? cites.slice(0, 1) : [];
-  const rest = cites.filter((c) => !shown.includes(c));
-  const source = cites.find((c) => c.href);
-  const next = x.next.replace(/^next step:\s*/i, '');
+  // An unavailable source's answer quotes nothing: the other record is offered, not shown.
+  const all = sh.unavailable ? [] : cites;
+  const shown = sh.lead;
+  const rest = sh.rest;
+  const source = sh.unavailable ? undefined : cites.find((c) => c.href);
+  const next = sh.next;
 
   async function copy() {
     const text = [
       ...shown.map((c) => `“${c.quote}” (${scrubInternal(c.label ?? '')})`),
       x.headline, x.why, x.detail, x.conflict ? `The documents disagree. ${x.conflict}` : '', next ? `Next step: ${next}` : '',
-      cites.length ? `Sources: ${cites.map((c) => scrubInternal(c.label ?? '')).filter(Boolean).join('; ')}` : '',
+      all.length ? `Sources: ${all.map((c) => scrubInternal(c.label ?? '')).filter(Boolean).join('; ')}` : '',
     ].filter(Boolean).join('\n\n');
     try { await navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch { /* clipboard blocked: nothing to do */ }
   }
@@ -171,7 +175,7 @@ function AnswerView({ a, q }: { a: Answer; q?: string }) {
           <div className="space-y-3">{shown.map((c, j) => <Quote key={j} c={c} featured />)}</div>
         </div>
       )}
-      <Section label="Answer"><p className="text-lg font-semibold leading-snug text-[#0B1B2B] sm:text-xl">{x.headline}</p></Section>
+      {x.headline && <Section label="Answer"><p className="text-lg font-semibold leading-snug text-[#0B1B2B] sm:text-xl">{x.headline}</p></Section>}
       {(x.why || x.detail) && (
         <Section label="Why">
           {x.why && <p className="text-base leading-relaxed text-[#2A3340]">{x.why}</p>}
@@ -184,10 +188,10 @@ function AnswerView({ a, q }: { a: Answer; q?: string }) {
       {next && <Section label="Next step"><p className="text-base text-[#0B1B2B]">{next}</p></Section>}
       {a.warnings?.map((w, j) => <p key={j} className="mt-4 rounded-lg bg-[#FBF0D9] px-3 py-2 text-sm text-[#5E4100]">{w}</p>)}
 
-      {(a.status !== 'supported' || unresolved) && (
+      {(status !== 'supported' || unresolved) && (
         <div className="mt-4 flex flex-wrap items-center gap-2">
-          {a.status !== 'supported' && <Badge tone={STATUS[a.status]?.[0]}>{STATUS[a.status]?.[1] ?? 'Answer'}</Badge>}
-          {cites.length > 0 && unresolved && <Badge tone="amber">Which rule applies isn’t settled</Badge>}
+          {status !== 'supported' && <Badge tone={STATUS[status]?.[0]}>{STATUS[status]?.[1] ?? 'Answer'}</Badge>}
+          {all.length > 0 && unresolved && <Badge tone="amber">Which rule applies isn’t settled</Badge>}
         </div>
       )}
 
@@ -198,13 +202,13 @@ function AnswerView({ a, q }: { a: Answer; q?: string }) {
 
       <div className="mt-4 border-t border-[#EFE9DE] pt-1">
         <div>
-          {cites.length > 0 && rest.length === 0 ? (
+          {all.length > 0 && rest.length === 0 ? (
             <p className="flex min-h-[44px] flex-wrap items-center gap-x-2 text-sm">
               <span className="inline-flex items-center gap-1 font-semibold text-[#2F5D45]"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M3.5 8.5l3 3 6-7" /></svg>Source quotations verified</span>
               <span aria-hidden className="text-[#8F8A80]">·</span>
-              <span className="text-[#55534E]">{cites.length} supporting record{cites.length === 1 ? '' : 's'}, quoted above</span>
+              <span className="text-[#55534E]">{all.length} supporting record{all.length === 1 ? '' : 's'}, quoted above</span>
             </p>
-          ) : cites.length > 0 ? (
+          ) : all.length > 0 ? (
             <details className="group">
               <summary className="flex min-h-[44px] cursor-pointer list-none flex-wrap items-center gap-x-2 text-sm [&::-webkit-details-marker]:hidden">
                 <span className="inline-flex items-center gap-1 font-semibold text-[#2F5D45]"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M3.5 8.5l3 3 6-7" /></svg>Source quotations verified</span>

@@ -1,8 +1,8 @@
 import type { MemberVote, Method, Quorum, Threshold, ThresholdExplain } from './rules';
 import { statutoryFlags, type StatuteFlag } from './statutes';
-import { activeElementKeys, categoryElement, disputedElements, disputeMessage, ELEMENTS, pendingElements, resolveElements, type ElementAnswer, type ElementState } from './elements';
+import { activeElementKeys, categoryElement, disputedElements, disputeMessage, ELEMENTS, pendingElements, resolveElements, resolveKind, type CategorySource, type ElementAnswer, type ElementState, type KindCheck } from './elements';
 import { duesPercents, numberConflicts, type Discrepancy } from './numbers';
-import { borrowingCheck, type BorrowingCheck, type BorrowingFacts, type OperatingLineException } from './borrowing';
+import { borrowingCheck, type AiBorrowingNumbers, type BorrowingCheck, type BorrowingFacts, type OperatingLineException } from './borrowing';
 import { explainBoardThreshold, explainMemberVote, memberThresholdLabel, memberVoteFromParams, quorumRequired, requiredYes, thresholdLabel } from './rules';
 
 /**
@@ -72,6 +72,13 @@ export const CATEGORIES = [
   ['vacancy', 'Fill a board vacancy'],
 ] as const;
 export type Category = (typeof CATEGORIES)[number][0];
+export const categoryLabel = (c: string) => CATEGORIES.find(([k]) => k === c)?.[1] ?? c;
+/** The kind as a noun in a sentence: "The selected action is a special assessment". */
+const KIND_NOUN: Record<string, string> = {
+  assessment: 'special assessment', borrowing: 'borrowing', dues_change: 'dues change', real_property: 'sale or encumbrance of real property',
+  bylaw_amendment: 'bylaw amendment', self_dealing: 'transaction with a director',
+};
+export const categoryNoun = (c: string) => KIND_NOUN[c] ?? categoryLabel(c).toLowerCase();
 
 /** Kinds of action that are always executive session: restricted before any narrative is typed. */
 export const ALWAYS_RESTRICTED: ReadonlySet<string> = new Set(['discipline']);
@@ -95,6 +102,10 @@ export type PreflightInput = {
   directorNames?: string[];
   /** The proposer's answers to the borrowing questions (operating-line exception). */
   borrowing?: BorrowingFacts | null;
+  /** Who chose the kind of action (the proposer or "Classify with AI") and on what wording (elements.ts resolveKind). */
+  categorySource?: CategorySource | null;
+  /** Figures "Classify with AI" read in THIS wording (stale ones are dropped by the caller): a third source for every number the rules use. */
+  aiNumbers?: (AiBorrowingNumbers & { amount_cents?: number | null; dues_pct?: number | null }) | null;
 };
 
 export type Authority = { key: string; label: string; ref: string | null; quote: string | null; verified: boolean };
@@ -151,6 +162,8 @@ export type Preflight = {
   discrepancies?: Discrepancy[];
   /** The borrowing check against the rule's operating-line exception, when it applies. */
   borrowing?: BorrowingCheck | null;
+  /** The kind of action: chosen, used, who chose it, and whether an AI-assigned kind was withdrawn. */
+  kind?: KindCheck;
   /** Where the governing documents differ from a statute's safe harbor or each other. Plain-language, "confirm with counsel". */
   counsel?: string[];
   competing?: CompetingProvision[];
@@ -228,7 +241,11 @@ export function sectionsText(refs: string[]): string {
 export const CONFIRM_ELEMENTS = 'Confirm these before authority is final';
 const NONE_T = { yes: 0, no: 0, abstain: 0, recuse: 0 };
 
-export function runPreflight(input: PreflightInput, rules: RuleRow[]): Preflight {
+export function runPreflight(input0: PreflightInput, rules: RuleRow[]): Preflight {
+  // The kind of action first: an AI-assigned kind whose triggering wording is gone is withdrawn (the earlier
+  // kind is used), and a chosen kind the wording rules out is a discrepancy. Same answer as a fresh proposal.
+  const kindCheck = resolveKind({ category: input0.category, source: input0.categorySource ?? null, text: input0.subject ?? '', ai: input0.aiElements ?? null, directorNames: input0.directorNames, labelOf: categoryLabel, nounOf: categoryNoun });
+  const input: PreflightInput = kindCheck.effective === input0.category ? input0 : { ...input0, category: kindCheck.effective as Category };
   const by = new Map(rules.map((r) => [r.key, r]));
   const auth: Authority[] = [];
   const unresolved: string[] = [];
@@ -271,12 +288,12 @@ export function runPreflight(input: PreflightInput, rules: RuleRow[]): Preflight
   for (const e of ELEMENTS) if (active.has(e.key) && e.implies && !kinds.includes(e.implies)) kinds.push(e.implies);
   // The wording's numbers against the fields. A disagreement is never resolved by picking one: it is shown,
   // and while it stands the dues test uses the higher figure (most restrictive) and nothing is final.
-  const numbers = numberConflicts({ text, dues_pct: input.dues_pct ?? null, amount_cents: input.amount_cents ?? null });
+  const numbers = numberConflicts({ text, dues_pct: input.dues_pct ?? null, amount_cents: input.amount_cents ?? null, ai: input.aiNumbers ?? null });
   const textPcts = duesPercents(text);
   const duesPct = input.dues_pct != null
     ? (numbers.some((n) => n.key === 'dues_pct') ? Math.max(input.dues_pct, ...textPcts) : input.dues_pct)
     : active.has('dues_increase') && textPcts.length ? Math.max(...textPcts) : null;
-  const discrepancies: Discrepancy[] = [...numbers];
+  const discrepancies: Discrepancy[] = [...(kindCheck.conflict ? [{ key: 'kind', kind: 'kind' as const, message: kindCheck.conflict }] : []), ...numbers];
   let borrow: BorrowingCheck | null = null;
 
   // Then the SUBJECT against state law, before any of the bylaws' board thresholds: state law can take the
@@ -310,7 +327,7 @@ export function runPreflight(input: PreflightInput, rules: RuleRow[]): Preflight
         const [what, item] = RESERVED[kind];
         // Borrowing: test the rule's own exception (an operating line for ordinary expenses, under a cap).
         if (kind === 'borrowing') {
-          borrow = borrowingCheck({ text, amount_cents: input.amount_cents ?? null, facts: input.borrowing ?? null }, r);
+          borrow = borrowingCheck({ text, amount_cents: input.amount_cents ?? null, facts: input.borrowing ?? null, ai: input.aiNumbers ?? null }, r);
           if (borrow?.result === 'within') { steps.push(borrow.message); break; }
           if (borrow?.result === 'outside') steps.push(borrow.message);
           if (borrow?.result === 'conflict') discrepancies.push({ key: 'borrowing', kind: 'numbers', message: borrow.conflicts.join(' ') });
@@ -554,7 +571,7 @@ export function runPreflight(input: PreflightInput, rules: RuleRow[]): Preflight
   const memberReason = memberNeeds.length
     ? Array.from(groups.values()).map((g) => g.length === 1 && g[0].kind === 'dues_change' ? `${g[0].reason} (${sectionsText(ruleRefs(g[0].rule))})` : `The bylaws reserve ${joinAnd(g.map((n) => n.what))} to the ${memberWho(g[0].rule)} (${sectionsText(g.flatMap((n) => ruleRefs(n.rule)))})`).join('. ')
     : null;
-  const numberConflict = discrepancies.find((d) => d.kind === 'numbers') ?? null;
+  const numberConflict = discrepancies.find((d) => d.kind === 'numbers' || d.kind === 'kind') ?? null;
   const b = borrow as BorrowingCheck | null;
   const borrowOnly = !membersBy && memberNeeds.length > 0 && memberNeeds.every((n) => n.kind === 'borrowing');
   const decision = decideAuthority({ route, membersBy, maybeMembers, memberReason, competing, method: input.method, provisional: pending.length > 0, numberConflict, borrow: b, borrowOnly });
@@ -563,14 +580,14 @@ export function runPreflight(input: PreflightInput, rules: RuleRow[]): Preflight
   if (numberConflict) {
     return {
       route: 'needs_review', steps: [], quorum: null, votes: [], threshold: null, thresholdRule: null, quorumRule: null,
-      methodOk, unresolved, authorities: auth, status, counsel, competing, legalReview, restricted, statutory, decision, elements, discrepancies, borrowing: b,
+      methodOk, unresolved, authorities: auth, status, counsel, competing, legalReview, restricted, statutory, decision, elements, discrepancies, borrowing: b, kind: kindCheck,
     };
   }
   return {
     route, steps, quorum: qText, votes,
     threshold: threshold ? thresholdLabel(threshold) : competing ? 'Not settled: two provisions disagree (both shown below)' : null,
     thresholdRule: threshold, quorumRule: q, methodOk, unresolved, authorities: auth, status,
-    counsel, competing, legalReview, restricted, statutory, decision, elements, discrepancies, borrowing: b,
+    counsel, competing, legalReview, restricted, statutory, decision, elements, discrepancies, borrowing: b, kind: kindCheck,
   };
 }
 
@@ -578,7 +595,7 @@ export function runPreflight(input: PreflightInput, rules: RuleRow[]): Preflight
 function decideAuthority(x: { route: Route; membersBy: StatuteFlag | null; maybeMembers: StatuteFlag | null; memberReason: string | null; competing?: CompetingProvision[]; method: Method; provisional: boolean; numberConflict: Discrepancy | null; borrow: BorrowingCheck | null; borrowOnly: boolean }): AuthorityDecision {
   const base = (d: Omit<AuthorityDecision, 'provisional'>): AuthorityDecision => ({ ...d, provisional: x.provisional });
   // The wording and the fields disagree: correct one first. Nothing else is decided on a number that may be wrong.
-  if (x.numberConflict) return base({ decider: 'review', headline: x.borrow?.result === 'conflict' && x.numberConflict.key === 'borrowing' ? x.borrow.headline : NUMBERS_HEADLINE, reason: x.numberConflict.message, boardRole: 'unsettled' });
+  if (x.numberConflict) return base({ decider: 'review', headline: x.numberConflict.kind === 'kind' ? KIND_HEADLINE : x.borrow?.result === 'conflict' && x.numberConflict.key === 'borrowing' ? x.borrow.headline : NUMBERS_HEADLINE, reason: x.numberConflict.message, boardRole: 'unsettled' });
   // Only the borrowing needs the members, and whether it fits the bylaws' exception isn't known yet.
   if (x.borrowOnly && x.borrow?.result === 'check') return base({ decider: 'members_maybe', headline: x.borrow.headline, reason: x.borrow.message, boardRole: 'unsettled' });
   if (x.membersBy) return base({ decider: 'members', headline: x.membersBy.headline ?? 'Member approval required', reason: `${x.membersBy.reason ?? x.membersBy.message}${x.memberReason ? ` ${x.memberReason}.` : ''}`, boardRole: 'recommends' });
@@ -594,6 +611,8 @@ function decideAuthority(x: { route: Route; membersBy: StatuteFlag | null; maybe
 
 /** The headline while the motion's wording and its fields disagree. */
 export const NUMBERS_HEADLINE = 'Not settled: the motion and its fields disagree';
+/** The headline while the chosen kind of action and the motion's wording disagree. */
+export const KIND_HEADLINE = 'Not settled: the kind of action and the motion disagree';
 
 /** The authority record for a preflight, including ones stored before `decision` existed. */
 export function decisionOf(pf: Pick<Preflight, 'route' | 'decision'> & Partial<Preflight>): AuthorityDecision {

@@ -168,7 +168,7 @@ export function ActAsBar({ personas, acting }: { personas: { id: string; name: s
   return (
     <label className="inline-flex items-center gap-2">
       <span>Act as</span>
-      <select value={acting ?? ''} onChange={async (e) => { await act('act_as', { person_id: e.target.value || null }); router.refresh(); }} className="min-h-[36px] rounded-md border border-[#E3D2B0] bg-white px-2 py-1 text-base sm:text-[13px]">
+      <select value={acting ?? ''} onChange={async (e) => { await act('act_as', { person_id: e.target.value || null }); router.refresh(); }} className="min-h-[44px] rounded-md border border-[#E3D2B0] bg-white px-2 py-1 text-base sm:min-h-[36px] sm:text-[13px]">
         <option value="">Myself (administrator)</option>
         {personas.map((p) => <option key={p.id} value={p.id}>{p.name}{p.role ? ` · ${p.role}` : ''}</option>)}
       </select>

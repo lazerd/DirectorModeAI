@@ -110,3 +110,50 @@ export function dateInTitle(title: string): string | null {
   const t = Date.parse(m[1] + ' 12:00 UTC');
   return Number.isNaN(t) ? null : new Date(t).toISOString().slice(0, 10);
 }
+
+/* ---------- readiness counts, by kind ---------- */
+
+/** The four kinds of open readiness work. Counting them together ("3 outstanding documents") misleads. */
+export type OpenWork = { documents: number; wording: number; deadline: number; rules: number };
+type OpenItemLite = { key: string; state: string; kind?: 'paper' | 'warning' };
+
+const isOpen = (i: OpenItemLite) => i.state === 'missing' || i.state === 'not_confirmed';
+
+/** Open readiness items, split into papers someone brings, unfinished wording, deadline conflicts and unverified rules. */
+export function openWork(items: OpenItemLite[] | null | undefined): OpenWork {
+  const w: OpenWork = { documents: 0, wording: 0, deadline: 0, rules: 0 };
+  for (const i of items ?? []) {
+    if (!isOpen(i)) continue;
+    if (i.kind === 'warning') w.deadline++;
+    else if (i.key === 'wording') w.wording++;
+    else if (i.key === 'rules') w.rules++;
+    else w.documents++;
+  }
+  return w;
+}
+
+export const addWork = (a: OpenWork, b: OpenWork): OpenWork => ({ documents: a.documents + b.documents, wording: a.wording + b.wording, deadline: a.deadline + b.deadline, rules: a.rules + b.rules });
+
+const n = (k: number, one: string, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
+
+/** One agenda item's open work as short tags: "2 documents missing", "Draft incomplete", "Deadline conflict". */
+export function workTags(w: OpenWork): string[] {
+  return [
+    w.documents ? `${n(w.documents, 'document')} missing` : null,
+    w.wording ? 'Draft incomplete' : null,
+    w.deadline ? (w.deadline === 1 ? 'Deadline conflict' : `${w.deadline} deadline conflicts`) : null,
+    w.rules ? 'Rules not verified' : null,
+  ].filter(Boolean) as string[];
+}
+
+/** The whole packet's open work for the summary line: "1 outstanding document · 1 draft incomplete · 1 deadline conflict". */
+export function workSummary(w: OpenWork): string[] {
+  return [
+    w.documents ? n(w.documents, 'outstanding document') : null,
+    w.wording ? (w.wording === 1 ? '1 draft incomplete' : `${w.wording} drafts incomplete`) : null,
+    w.deadline ? n(w.deadline, 'deadline conflict') : null,
+    w.rules ? (w.rules === 1 ? '1 decision with unverified rules' : `${w.rules} decisions with unverified rules`) : null,
+  ].filter(Boolean) as string[];
+}
+
+export const workTotal = (w: OpenWork) => w.documents + w.wording + w.deadline + w.rules;

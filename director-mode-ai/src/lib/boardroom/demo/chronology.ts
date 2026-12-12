@@ -33,7 +33,70 @@ export type ChronoData = {
   action_items: { id: string; title: string; created_at?: T; completed_at?: T; owner_id?: T }[];
   roles: { person_id: string; role: string; term_start: string; term_end?: T; voting?: boolean | null }[];
   people?: { id: string; name: string }[];
+  /** The audit trail. When supplied, every creation and approval on record must have its audit entry, in order. */
+  audit?: { action: string; target?: T; created_at: string; seq?: number | string | null; person_id?: T; detail?: any }[];
+  rules?: { id: string; key: string; status: string }[];
+  briefs?: { id: string; status: string; created_at?: T; approved_at?: T; approved_by?: T }[];
 };
+
+/** The audit trail in its deterministic order: by time, then by seq for entries written in the same instant. */
+export function auditOrder<A extends { created_at: string; seq?: number | string | null }>(rows: A[]): A[] {
+  return [...rows].sort((a, b) => (ms(a.created_at)! - ms(b.created_at)!) || (Number(a.seq ?? 0) - Number(b.seq ?? 0)));
+}
+
+/**
+ * Every record that says something was created or approved has the audit entry that records it, and the
+ * entries tell the story in order: a motion is created before it is opened, opened before anyone responds,
+ * and decided last. Approvals (minutes, verified rules, the Treasurer's Brief) each have their entry, by the
+ * person the record names, no earlier than the thing approved.
+ */
+export function auditProblems(d: ChronoData): string[] {
+  if (!d.audit) return [];
+  const out: string[] = [];
+  const rows = auditOrder(d.audit);
+  const seqs = rows.map((r) => r.seq).filter((x) => x != null).map(Number);
+  if (seqs.length && new Set(seqs).size !== seqs.length) out.push('Two audit entries share a sequence number, so their order isn’t determined.');
+  if (seqs.length && seqs.length !== rows.length) out.push('Some audit entries have no sequence number, so ties in time can’t be ordered.');
+  const pos = (action: string | string[], target: string, ok?: (r: any) => boolean) => {
+    const acts = Array.isArray(action) ? action : [action];
+    return rows.findIndex((r) => acts.includes(r.action) && r.target === target && (!ok || ok(r)));
+  };
+  const name = new Map((d.people ?? []).map((p) => [p.id, p.name]));
+  for (const m of d.motions) {
+    const c = pos('motion_created', m.id);
+    if (c < 0) { out.push(`“${m.title}” has no audit entry for its creation.`); continue; }
+    if (m.opens_at) {
+      const o = pos('motion_opened', m.id);
+      if (o < 0) out.push(`“${m.title}” opened but has no audit entry for it.`);
+      else if (o < c) out.push(`The audit trail shows “${m.title}” opened before it was created.`);
+      const firstResponse = rows.findIndex((r) => r.target === m.id && ['advance_indication', 'vote_cast', 'vote_confirmed'].includes(r.action));
+      if (o >= 0 && firstResponse >= 0 && firstResponse < o) out.push(`The audit trail shows a response to “${m.title}” before it opened.`);
+    }
+    if (m.decided_at) {
+      const dcd = pos(['room_vote_recorded', 'motion_closed'], m.id);
+      if (dcd < 0) out.push(`“${m.title}” was decided but has no audit entry recording the result.`);
+      else if (dcd < c) out.push(`The audit trail shows “${m.title}” decided before it was created.`);
+    }
+  }
+  for (const mn of d.minutes) {
+    if (mn.status !== 'approved') continue;
+    const i = pos(['minutes_approved', 'minutes_added'], mn.id, (r) => r.action === 'minutes_approved' || r.detail?.status === 'approved');
+    if (i < 0) out.push(`“${mn.title}” are approved but the audit trail has no entry approving or importing them as approved.`);
+  }
+  for (const r of d.rules ?? []) {
+    if (r.status === 'verified' && pos('rule_verified', r.id) < 0) out.push(`The rule “${r.key}” is verified but the audit trail has no entry verifying it.`);
+  }
+  for (const b of d.briefs ?? []) {
+    if (b.status !== 'approved') continue;
+    const i = pos('brief_approved', b.id);
+    if (i < 0) { out.push(`The Treasurer’s Brief ${b.id.slice(0, 8)} is approved but the audit trail has no brief_approved entry.`); continue; }
+    const e = rows[i];
+    if (b.approved_by && e.person_id && e.person_id !== b.approved_by) out.push(`The Treasurer’s Brief was approved by ${name.get(b.approved_by) ?? b.approved_by}, but its audit entry names ${name.get(e.person_id) ?? e.person_id}.`);
+    if (b.approved_at && Math.abs(ms(e.created_at)! - ms(b.approved_at)!) > 60_000) out.push('The Treasurer’s Brief audit entry is not at the time the brief records its approval.');
+    if (b.created_at && b.approved_at && ms(b.approved_at)! < ms(b.created_at)!) out.push('The Treasurer’s Brief is approved before it was built.');
+  }
+  return out;
+}
 
 const ms = (x: T) => (x ? new Date(x).getTime() : null);
 const laDay = (x: string) => new Date(x).toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' });
@@ -165,6 +228,7 @@ export function chronologyProblems(d: ChronoData): string[] {
       }
     }
   }
+  out.push(...auditProblems(d));
   return out;
 }
 

@@ -218,6 +218,25 @@ export type PlanOption = {
   check: Check;
 };
 
+/**
+ * An option's name, built from what it actually contains, so a name can never promise an assessment
+ * (or a raise) the option doesn't have: "Increase annual contributions beginning in 2028",
+ * "One-time assessment in 2027, then higher contributions from 2028".
+ */
+export function optionTitle(p: { first: number; later: number; oneTime: number; deferYears?: number }, current: number, planYear: number): string {
+  const raiseFrom = p.first > current ? planYear : p.later > current ? planYear + 1 : null;
+  const assess = p.oneTime > 0;
+  const parts: string[] = [];
+  if (p.deferYears) parts.push(`Defer calendar-only work ${p.deferYears} years`);
+  if (assess) parts.push(raiseFrom == null && !p.deferYears ? 'One-time assessment only' : `${p.deferYears ? 'a one-time' : 'One-time'} assessment in ${planYear}`);
+  if (raiseFrom != null) {
+    const raise = p.first > current && p.later !== p.first && p.later > current ? `higher contributions from ${planYear}` : `${parts.length ? 'higher' : 'Increase annual'} contributions ${parts.length ? 'from' : 'beginning in'} ${raiseFrom}`;
+    parts.push(parts.length ? `then ${raise}` : raise);
+  }
+  if (!parts.length) return 'Keep the current contribution';
+  return parts.join(', ');
+}
+
 export type ReservePlan = {
   planYear: number; years: number; floor: number; startCash: number; currentContribution: number; units: number;
   today: { cashAfterCommitments: number; quote: number; cashAfterProject: number; gap: number } | null;
@@ -271,15 +290,16 @@ export function reservePlan(cs: Component[], s: ReserveSettings, planYear: numbe
   if (!baseline.check.passes) {
     // A. Contributions alone, level from the plan year.
     const cA = smallest((c) => checkRows(run({ contribution: c }), floor).passes, cur);
-    if (cA != null) options.push(mk('contribution', 'Raise the annual contribution only', { first: cA, later: cA, oneTime: 0 },
+    if (cA != null) options.push(mk('contribution', optionTitle({ first: cA, later: cA, oneTime: 0 }, cur, planYear), { first: cA, later: cA, oneTime: 0 },
       `Contribute ${usdText(cA)} a year starting in ${planYear} (now ${usdText(cur)}).${firstYearGap > 0 ? ` Most of the increase is needed to cover ${planYear} alone; the same amount then continues every year.` : ''}`));
 
     // B. A one-time assessment alone, contribution unchanged.
     const aB = smallest((a) => checkRows(run({ oneTime: a }), floor).passes);
-    if (aB != null) options.push(mk('assessment', 'One-time assessment only', { first: cur, later: cur, oneTime: aB },
+    if (aB != null) options.push(mk('assessment', optionTitle({ first: cur, later: cur, oneTime: aB }, cur, planYear), { first: cur, later: cur, oneTime: aB },
       assessmentOnlySummary(aB, cur, run({ oneTime: aB }), timing)));
 
-    // C. Assessment for the first-year gap, then the smallest contribution that holds every later year.
+    // C. Assessment for the first-year gap (if there is one), then the smallest contribution that holds every
+    //    later year. Named from what it actually contains: with no first-year gap there is no assessment.
     const combo = (deferrals?: Record<string, number>) => {
       const y1 = run({ deferrals })[0];
       const a = Math.ceil(Math.max(0, floor - y1.end) / STEP) * STEP;
@@ -288,8 +308,9 @@ export function reservePlan(cs: Component[], s: ReserveSettings, planYear: numbe
     };
     const cC = combo();
     // Only worth showing when the later years need more than today's contribution (otherwise B already covers it).
-    if (cC && cC.c > cur) options.push(mk('assessment_and_contribution', 'Assessment for the first-year gap, then a higher contribution', { first: cur, later: cC.c, oneTime: cC.a },
-      `${cC.a ? `Collect ${usdText(cC.a)} once to cover ${planYear}` : `No assessment needed in ${planYear}`}, then contribute ${usdText(cC.c)} a year from ${planYear + 1} (now ${usdText(cur)}).`));
+    if (cC && cC.c > cur) options.push(mk('assessment_and_contribution', optionTitle({ first: cur, later: cC.c, oneTime: cC.a }, cur, planYear), { first: cur, later: cC.c, oneTime: cC.a },
+      cC.a ? `Collect ${usdText(cC.a)} once to cover ${planYear}, then contribute ${usdText(cC.c)} a year from ${planYear + 1} (now ${usdText(cur)}).`
+        : `Keep ${usdText(cur)} in ${planYear}, then contribute ${usdText(cC.c)} a year from ${planYear + 1}. No assessment is needed.`));
 
     // D. Defer first-year work that is due only by the calendar (condition good or fair, no inspection), then as C.
     const deferYears = o.deferYears ?? 2;
@@ -298,7 +319,7 @@ export function reservePlan(cs: Component[], s: ReserveSettings, planYear: numbe
     if (eligible.length) {
       const deferrals = Object.fromEntries(eligible.map((c) => [c.id, deferYears]));
       const cD = combo(deferrals);
-      if (cD) options.push(mk('deferral', `Defer calendar-only work ${deferYears} years, plus funding`, { first: cur, later: cD.c, oneTime: cD.a, deferrals },
+      if (cD) options.push(mk('deferral', optionTitle({ first: cur, later: cD.c, oneTime: cD.a, deferYears }, cur, planYear), { first: cur, later: cD.c, oneTime: cD.a, deferrals },
         `Defer ${eligible.map((c) => c.name).join(' and ')} to ${planYear + deferYears}${cD.a ? `, collect ${usdText(cD.a)} once` : ''}, and contribute ${usdText(cD.c)} a year from ${planYear + 1}. Only work whose condition is good or fair and that no inspection has called for is deferred; get a condition check before relying on it.`));
     }
   }
@@ -592,7 +613,38 @@ export function firstScheduledPayment(rows: YearRow[], timing: MonthTiming = {})
   return null;
 }
 
-export type AssessmentTiming = { collect: string; first: FirstPayment | null; beforeFirst: boolean | null; text: string };
+/**
+ * The first payment as the month-by-month model charges it: a payment whose month isn't known is charged
+ * in January (the cautious case), so it can come before the first payment whose month IS known.
+ * modeled: what the model pays first (assumed: its month is a January assumption).
+ * confirmed: the first payment with a known month (a quote date or the club's notes), if any.
+ */
+export function firstPayments(rows: YearRow[], timing: MonthTiming = {}): { modeled: (FirstPayment & { assumed: boolean }) | null; confirmed: FirstPayment | null } {
+  const pm = timing.paymentMonths ?? {};
+  for (const r of rows) {
+    if (!r.spends.length) continue;
+    let confirmed: FirstPayment | null = null, unknown: FirstPayment | null = null;
+    for (const x of r.spends) {
+      const isQuote = x.basis.startsWith('Contractor quote');
+      const when = x.pay !== undefined ? x.pay : isQuote && 'quote' in pm ? pm.quote : x.componentId ? pm[x.componentId] : null;
+      const month = when && when.year === r.year ? when.month : null;
+      if (month == null) { if (!unknown) unknown = { name: x.name, year: r.year, month: null, label: String(r.year) }; continue; }
+      if (!confirmed || month < confirmed.month!) confirmed = { name: x.name, year: r.year, month, label: `${MONTHS[month - 1]} ${r.year}` };
+    }
+    // An unknown month is modeled in January, so it comes first unless the known payment is in January too.
+    const modeled = unknown && (!confirmed || confirmed.month! > 1)
+      ? { ...unknown, month: 1, label: `January ${r.year}`, assumed: true }
+      : confirmed ? { ...confirmed, assumed: false } : null;
+    return { modeled, confirmed };
+  }
+  return { modeled: null, confirmed: null };
+}
+
+export type AssessmentTiming = {
+  collect: string; first: FirstPayment | null; beforeFirst: boolean | null; text: string;
+  /** Set when the first payment the model charges is an assumed-month one ahead of the first confirmed month. */
+  modeled?: FirstPayment & { assumed: boolean };
+};
 
 /**
  * "Collect it in January 2027; the first scheduled payment is Court resurfacing in March 2028."
@@ -604,6 +656,17 @@ export function assessmentTiming(rows: YearRow[], timing: MonthTiming = {}): Ass
   const aMonth = Math.min(12, Math.max(1, Math.round(timing.assessmentMonth ?? 1)));
   const collect = `${MONTHS[aMonth - 1]} ${planYear}`;
   const first = firstScheduledPayment(rows, timing);
+  // A payment with an assumed month (modeled in January) ahead of the first confirmed month: name both,
+  // so "the first payment" can't mean two different things on one page.
+  const fp = firstPayments(rows, timing);
+  if (first && fp.modeled?.assumed && fp.confirmed) {
+    const mo = fp.modeled, c = fp.confirmed;
+    const tail = `First confirmed payment month: ${c.label}, ${c.name}`;
+    const head = mo.year > planYear ? `ahead of the first modeled payment, ${mo.name} in ${mo.label} (month assumed)`
+      : aMonth === 1 ? `in the same month as the first modeled payment, ${mo.name} in ${mo.label} (month assumed)`
+      : `after the first modeled payment, ${mo.name} in ${mo.label} (month assumed), so that payment comes out of cash before the assessment arrives`;
+    return { collect, first: c, modeled: mo, beforeFirst: mo.year > planYear || aMonth === 1 ? true : null, text: `in ${collect}, ${head}. ${tail}` };
+  }
   if (!first) return { collect, first, beforeFirst: null, text: `in ${collect}. No project is scheduled in the projection` };
   if (first.year > planYear) return { collect, first, beforeFirst: true, text: `in ${collect}, ahead of the first scheduled payment, ${first.name} in ${first.label}` };
   if (first.month == null) return { collect, first, beforeFirst: aMonth === 1 ? true : null, text: `in ${collect}. The first scheduled payment, ${first.name}, is due in ${first.year} but its month is not known, so January is assumed${aMonth === 1 ? '' : ' and the assessment may arrive after it'}` };

@@ -4,7 +4,7 @@ import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { SAMPLE_LABEL } from '@/lib/boardroom/demo/sample';
 import { overlayAssignments, visibleToVisitor } from '@/lib/boardroom/demo/visible';
 import { groupInForce, replacedChain, type Dec } from '@/lib/boardroom/inForce';
-import { buildManifest, classifyVotes, EXPORT_SCHEMA_VERSION, motionRecords, redactSampleAudit } from '@/lib/boardroom/exportRecord';
+import { annotatePeople, buildManifest, classifyVotes, EXPORT_SCHEMA_VERSION, motionRecords, redactSampleAudit, rosterHistory, samplePeopleToKeep } from '@/lib/boardroom/exportRecord';
 
 /**
  * "Your board's records are yours. Export anytime." Everything the club has put into Boardroom, as one
@@ -32,7 +32,9 @@ const CHILDREN: [string, string, string][] = [
 
 /** What each part of the file holds, so a successor (or their lawyer) can read it without ClubMode. */
 const GUIDE: Record<string, string> = {
-  people: 'Everyone who has been on the board, the GM and committee members.', roles: 'Who held which office or seat, with term start and end dates.',
+  people: 'Everyone who has ever held a role: current and former directors, officers, the GM and committee members. former: true means every term has ended; access: \'none\' means the person has no access to Boardroom today (being in the record grants nothing). current_roles, terms_held, first_term_start and last_term_end summarize their roles.',
+  roles: 'Every office, seat and committee role anyone has held, with term start and end dates, expired terms included. A role was held on a date when term_start <= date and (term_end is empty or term_end >= date).',
+  board_roster_history: 'Derived, for successors: the historical roster. One row per term ever held, oldest first, each marked current, ended or future, with the person\'s name. To establish who served on the board at a past meeting, take the director rows held on that date (term_start <= date <= term_end) and compare them with that meeting\'s attendance and minutes.',
   documents: 'Governing documents (bylaws, rules, policies).', doc_versions: 'Every version of each governing document, with the full text and adoption dates.',
   sections: 'Each document version split into numbered sections.', rules: 'Voting, quorum and approval rules the board verified, with the exact quoted text.',
   meetings: 'Board meetings.', agenda_items: 'Agenda items for each meeting.', attendance: 'Who was present at each meeting.',
@@ -48,7 +50,7 @@ const GUIDE: Record<string, string> = {
   fin_periods: 'Financial reporting periods.', fin_lines: 'Financial statement lines for each period.', briefs: 'Treasurer’s Briefs.',
   components: 'Reserve study components.', reserve_settings: 'Reserve balance, floor and contribution settings.', objectives: 'Strategic plan objectives.',
   attachments: 'Board packet papers (bids, recommendations, funding plans).',
-  audit: 'Audit trail of changes made in Boardroom: who did what, when. On a sample board, guest visitors are shown as "demo visitor (removed)" and their emails are removed.',
+  audit: 'Audit trail of changes made in Boardroom: who did what, when. Ordered by created_at, then seq: seq is a sequence number assigned as each entry is written, so entries with the same timestamp keep the order they happened in. On a sample board, guest visitors are shown as "demo visitor (removed)" and their emails are removed.',
 };
 
 function csv(rows: any[]): string {
@@ -70,17 +72,20 @@ export async function GET(req: Request) {
   for (const t of TABLES) {
     const rows: unknown[] = [];
     for (let from = 0; ; from += 1000) {
-      const { data, error } = await db.from(t).select('*').eq('org_id', s.org.id).range(from, from + 999);
+      // The audit trail in a deterministic order: by time, then by seq (the order entries were written) for ties.
+      const q = db.from(t).select('*').eq('org_id', s.org.id);
+      const { data, error } = await (t === 'br_audit' ? q.order('created_at', { ascending: true }).order('seq', { ascending: true }) : q).range(from, from + 999);
       if (error) { out[`${t}_error`] = error.message; break; }
       rows.push(...(data ?? []));
       if ((data ?? []).length < 1000) break;
     }
     out[t.replace(/^br_/, '')] = rows;
   }
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' });
   if (s.org.is_demo) {
-    const personas = ((out.people as any[]) ?? []).filter((p) => p.is_demo_persona);
-    const ids = new Set(personas.map((p) => p.id));
-    out.people = personas;
+    // The sample's personas and its former directors (their terms are history); never guest visitors.
+    const ids = samplePeopleToKeep(((out.people as any[]) ?? []), ((out.roles as any[]) ?? []), today);
+    out.people = ((out.people as any[]) ?? []).filter((p) => ids.has(p.id));
     out.roles = ((out.roles as any[]) ?? []).filter((r) => ids.has(r.person_id));
     // The audit trail stays in the file; guest visitors' identities don't.
     out.audit = redactSampleAudit((out.audit as any[]) ?? [], ids);
@@ -101,6 +106,9 @@ export async function GET(req: Request) {
     if (out.audit) out.audit = (out.audit as any[]).filter((a) => !hidden.has(a.target));
   }
   out.people = ((out.people as any[]) ?? []).map(({ cal_token, ...p }) => p);
+  // The historical roster: former directors flagged (former: true, access: 'none') and every term listed, so the file alone shows who served when.
+  out.people = annotatePeople((out.people as any[]), ((out.roles as any[]) ?? []), today);
+  out.board_roster_history = rosterHistory((out.people as any[]), ((out.roles as any[]) ?? []), today);
   for (const [t, key, parent] of CHILDREN) {
     const ids = ((out[parent] as any[]) ?? []).map((r) => r.id);
     const rows: unknown[] = [];
@@ -127,8 +135,9 @@ export async function GET(req: Request) {
     notes: [
       `Schema version ${EXPORT_SCHEMA_VERSION}. Every collection is listed with its row count; an *_error key means that collection could not be read.`,
       'Secret ballots are stored without any link between voters (ballot_turnout) and choices (ballots).',
+      'The roster is historical: people and roles include former directors and every expired term (former: true, access: none), and board_roster_history lists every term in date order, so the file alone establishes who served at any past meeting.',
       ...(s.can.restricted ? [] : ['Executive-session items and anything attached to them are left out for this account.']),
-      ...(s.org.is_demo ? ['Sample board: fictional club. Guest visitor accounts are left out of people and roles, and removed from the audit trail.'] : []),
+      ...(s.org.is_demo ? ['Sample board: fictional club. Its former directors are included; guest visitor accounts are left out of people and roles, and removed from the audit trail.'] : []),
     ],
   });
 

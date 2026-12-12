@@ -150,7 +150,7 @@ describe('Problem 3: borrowing and the operating-line exception (§6.2(c))', () 
     expect(p.borrowing!.result).toBe('conflict');
     expect(p.status).toBe('discrepancy');
     expect(decisionOf(p).decider).toBe('review');
-    expect(p.discrepancies![0].message).toMatch(/^The motion says “Draw \$90,000 on the existing operating line of credit for ordinary payroll, with no other balance\.” Your answer to “How much is already outstanding on the line\?” says \$50,000\./);
+    expect(p.discrepancies![0].message).toBe('The motion says nothing is already outstanding (“Draw $90,000 on the existing operating line of credit for ordinary payroll, with no other balance”). The borrowing field says $50,000. This changes who can approve the draw. Correct one before proceeding.');
   });
   test('capital borrowing stays with the members', () => {
     for (const w of ['Approve resurfacing for $121,200, financed by a five-year bank loan.', 'Authorize the treasurer to draw $121,200 on a line of credit to pay for resurfacing.', 'Draw $60,000 on the existing operating line of credit to resurface Courts 1–4.']) {

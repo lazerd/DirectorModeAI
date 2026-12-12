@@ -67,7 +67,7 @@ export function AssistantPreview({ host, readiness = null, context = 'sample' }:
   const doneText = doneLabels.map(inSentence);
   const item = (o: { key: string; line: string; ownerName: string | null }) => {
     if (o.key === 'gm_recommendation') return <><b>{o.ownerName ?? 'The GM'} (GM):</b> attach a written recommendation. The May 14, 2026 motion (carried 7–2) asked for one “before the contract is awarded.” That vote approved getting bids, not the contract.</>;
-    if (o.key === 'funding_plan') return <><b>{o.ownerName ?? 'The treasurer'} (treasurer):</b> attach a funding plan. Paying $121,200 from reserves leaves $148,800, which is $1,200 below the $150,000 floor the board set on September 19, 2023.</>;
+    if (o.key === 'funding_plan') return <><b>{o.ownerName ?? 'The treasurer'} (treasurer):</b> attach a funding plan for the $150,000 reserve floor the board set on September 19, 2023. Paid today, $121,200 from reserves leaves $148,800: $1,200 below the floor. On the March 2027 schedule the motion actually uses, contributions keep arriving until the payment, so cash is lowest right after it at $178,525: $28,525 above the floor. The plan should confirm that date, and cover the $1,200 if the contractor is paid sooner.</>;
     return <>{o.line}</>;
   };
   return (
@@ -81,7 +81,7 @@ export function AssistantPreview({ host, readiness = null, context = 'sample' }:
             What does the board need before it can award the court resurfacing contract on December 15? Are the three bids in the packet?
           </p>
           <details className={`group text-sm ${dark ? 'text-[#B4B4B4]' : 'text-[#6B6A66]'}`}>
-            <summary className="inline-flex min-h-[32px] cursor-pointer list-none items-center gap-1.5 [&::-webkit-details-marker]:hidden">
+            <summary className="inline-flex min-h-[44px] cursor-pointer list-none items-center gap-1.5 [&::-webkit-details-marker]:hidden">
               <span aria-hidden className="transition-transform group-open:rotate-90">›</span> Consulted {TOOLS.length} club records
             </summary>
             <ul className="mt-1 space-y-0.5 pl-4">
@@ -100,7 +100,8 @@ export function AssistantPreview({ host, readiness = null, context = 'sample' }:
                 {doneLabels.length > 0 && <p>Already attached: {doneText.join(', ')}.</p>}
               </>
             ) : (
-              <p><b>Nothing is missing</b> (the packet’s readiness check). {doneLabels.length ? `${doneText.join(', ').replace(/, ([^,]*)$/, ' and $1').replace(/^the /, 'The ')} ${doneLabels.length === 1 ? 'is' : 'are'} attached, so the packet is complete.` : 'Everything the record asks for is in place.'} The decision itself is still the board’s, by vote on December 15.</p>
+              // Only this motion's papers are complete: other agenda items (the dues proposal) still have open work.
+              <p><b>All supporting papers for the court resurfacing motion are attached.</b>{doneLabels.length ? ` (${doneText.join(', ').replace(/, ([^,]*)$/, ' and $1')}.)` : ''} The board still needs to vote, on December 15.</p>
             )}
             <div className={`rounded-lg px-3 py-2 text-[13px] ${dark ? 'bg-[#2A2A2A] text-[#B4B4B4]' : 'bg-white text-[#5C5A55] ring-1 ring-[#E4DDD0]'}`}>
               <p className="font-semibold">Sources from Boardroom</p>

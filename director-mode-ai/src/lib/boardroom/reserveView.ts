@@ -34,6 +34,8 @@ export type ComparisonRow = {
   lowestCash: number | null;
   lowestWhen: string;
   approval: string;
+  /** The rule behind a member approval, e.g. "Sections 3.4 and 6.2". Null when the board decides. */
+  approvalCite: string | null;
   status: OptionStatus;
   statusText: string;
 };
@@ -42,6 +44,21 @@ export type ComparisonRow = {
 export function approvalShort(note: string | null | undefined): string {
   if (!note) return 'Check the bylaws';
   return /^Member approval required/i.test(note) ? 'Members' : 'Board';
+}
+
+/** The section reference in a rule note: "… approve assessments (Sections 3.4 and 6.2)." → "Sections 3.4 and 6.2". */
+export function approvalCite(note: string | null | undefined): string | null {
+  const m = note ? /\(((?:Sections?|Art(?:icle|\.)|§)[^()]*)\)\.?\s*$/.exec(note) : null;
+  return m ? m[1] : null;
+}
+
+/**
+ * Who approves an option, from what it contains: an assessment follows the club's assessment rule
+ * (often the members); contributions and deferrals alone are the board's.
+ */
+export function optionApproval(o: Pick<PlanOption, 'oneTime'>, assessmentNote: string | null): { approval: string; cite: string | null } {
+  if (o.oneTime > 0) return { approval: approvalShort(assessmentNote), cite: approvalCite(assessmentNote) };
+  return { approval: 'Board', cite: null };
 }
 
 /** "Year-end only" is the important case: every year end holds, but cash dips below the floor during the year. */
@@ -61,9 +78,10 @@ function memberCost(o: PlanOption, plan: ReservePlan): string {
   const parts: string[] = [];
   if (o.oneTime > 0) parts.push(o.oneTimePerUnit != null ? `${usdText(o.oneTimePerUnit)} once per membership` : `${usdText(o.oneTime)} once`);
   const raise = o.laterContribution - plan.currentContribution;
-  if (raise > 0) parts.push(o.increasePerUnitPerYear != null ? `+${usdText(o.increasePerUnitPerYear)} a year per membership` : `+${usdText(raise)} a year`);
+  // The sign lives in the word "more", never as a leading "+", so joining parts can't produce "+ +$75".
+  if (raise > 0) parts.push(o.increasePerUnitPerYear != null ? `${usdText(o.increasePerUnitPerYear)} more a year per membership` : `${usdText(raise)} more a year`);
   if (o.firstYearContribution > plan.currentContribution && o.firstYearContribution !== o.laterContribution) parts.push(`${usdText(o.firstYearContribution)} in ${plan.planYear}`);
-  return parts.length ? parts.join(' + ') : 'No change';
+  return parts.length ? parts.join(', then ') : 'No change';
 }
 
 /**
@@ -73,17 +91,14 @@ function memberCost(o: PlanOption, plan: ReservePlan): string {
  */
 export function fundingComparison(plan: ReservePlan, monthly: (rows: YearRow[]) => MonthlyCheck, approval: { assessment: string | null; borrowing: string | null }): ComparisonRow[] {
   const statusText = (s: OptionStatus, m: MonthlyCheck) => s === 'within' ? 'Within floor' : s === 'below' ? 'Below floor' : `Year-end only: below floor in ${m.below.length} month${m.below.length === 1 ? '' : 's'}`;
-  const row = (id: string, option: string, cost: string, rows: YearRow[], yearEndPasses: boolean, appr: string): ComparisonRow => {
+  const row = (id: string, option: string, cost: string, rows: YearRow[], yearEndPasses: boolean, appr: { approval: string; cite: string | null }): ComparisonRow => {
     const m = monthly(rows);
     const lo = lowestOf(rows, m);
     const status = optionStatus(yearEndPasses, m.passes);
-    return { id, option, memberCost: cost, lowestCash: lo.cents, lowestWhen: lo.when, approval: appr, status, statusText: statusText(status, m) };
+    return { id, option, memberCost: cost, lowestCash: lo.cents, lowestWhen: lo.when, approval: appr.approval, approvalCite: appr.cite, status, statusText: statusText(status, m) };
   };
-  const out = [row('current', 'Keep the current plan', 'No change', plan.baseline.rows, plan.baseline.check.passes, 'Board')];
-  for (const o of plan.options) {
-    const appr = o.oneTime > 0 ? approvalShort(approval.assessment) : 'Board';
-    out.push(row(o.id, o.title, memberCost(o, plan), o.rows, o.check.passes, appr));
-  }
+  const out = [row('current', 'Keep the current plan', 'No change', plan.baseline.rows, plan.baseline.check.passes, { approval: 'Board', cite: null })];
+  for (const o of plan.options) out.push(row(o.id, o.title, memberCost(o, plan), o.rows, o.check.passes, optionApproval(o, approval.assessment)));
   return out;
 }
 

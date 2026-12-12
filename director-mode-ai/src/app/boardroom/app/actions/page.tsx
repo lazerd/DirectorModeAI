@@ -3,7 +3,8 @@ import { activeRole, getSession, todayISO } from '@/lib/boardroom/access';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { PageHead, fmtDate, linkCls, usd } from '@/components/boardroom/kit';
 import { ActionEditor, ActionStatus, AssignmentsTable, ScrollToItem, type AssignmentRow, type FilterKey } from '@/components/boardroom/ActionsClient';
-import { AttachForAssignment } from '@/components/boardroom/AttachMissing';
+import { AttachForAssignment, ResetSample } from '@/components/boardroom/AttachMissing';
+import { sampleHint } from '@/lib/boardroom/demo/hint';
 import { assignmentsForVisitor } from '@/lib/boardroom/demo/visitor';
 import { DEMO_PAPERS, PAPER_FOR_ASSIGNMENT, kindForAssignment, visibleToVisitor } from '@/lib/boardroom/demo/visible';
 
@@ -60,7 +61,10 @@ export default async function Actions({ searchParams }: { searchParams?: { item?
     if (mode === 'none' || mode === 'demo_hint') return null;
     return <AttachForAssignment motionId={a.motion_id} sourceKey={a.source_key} kind={kindForAssignment(a.source_key)!} motionTitle={motionOf.get(a.motion_id) ?? ''} mode={mode} ownerName={a.br_people?.name ?? null} compact={compact} />;
   };
-  const hintOwners = Array.from(new Set(items.filter((a) => attachMode(a) === 'demo_hint' && DEMO_PAPERS[a.source_key] && a.br_people?.name).map((a) => a.br_people.name as string)));
+  // Sample club: one line that speaks to whoever is acting (their own missing paper, else whom to switch to, else reset).
+  const hint = s.org.is_demo ? sampleHint(s.person.id, items.filter((a) => DEMO_PAPERS[a.source_key] && liveMotion.has(a.motion_id))
+    .map((a) => ({ ownerId: a.owner_id, ownerName: a.br_people?.name ?? null, done: a.status === 'completed', sourceKey: a.source_key }))) : null;
+  const canReset = !!s.demoVisitor && !s.demoVisitor.startsWith('u:');
 
   const rows: AssignmentRow[] = items.map((a) => {
     const done = a.status === 'completed';
@@ -127,10 +131,11 @@ export default async function Actions({ searchParams }: { searchParams?: { item?
     <div className="space-y-6">
       <PageHead eyebrow="Follow-through" title="Assignments">{canAdd && <ActionEditor people={P} />}</PageHead>
       {focusRow && <ScrollToItem id={focusRow.id} />}
-      {hintOwners.length > 0 && (
-        <p className="rounded-lg border border-[#E3D2B0] bg-[#FBF7EE] px-4 py-3 text-[14px] text-[#5C5A55]">
-          <span className="font-semibold text-[#7A5C2E]">Sample club.</span> To attach a missing paper, switch to {hintOwners.join(' or ')} at the top of the page, then open the assignment and watch it close.
-        </p>
+      {hint && (
+        <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-[#E3D2B0] bg-[#FBF7EE] px-4 py-3 text-[15px] text-[#3F3D39]">
+          <p><span className="font-semibold text-[#7A5C2E]">Sample club.</span> {hint.text}</p>
+          {hint.reset && canReset && <ResetSample className="inline-flex min-h-[44px] items-center text-[#7A5C2E]" />}
+        </div>
       )}
       <AssignmentsTable rows={rows} focus={focusRow?.id ?? null} initial={initial} />
     </div>

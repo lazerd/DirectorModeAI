@@ -48,7 +48,25 @@ export default async function Capital() {
 
       <Card title={`Components (${comps.length})`} action={canEdit ? <ComponentEditor c={null} /> : null}>
         <p className="mb-4 text-sm leading-relaxed text-[#55534E]">“Past rated life” means the install year plus the expected life has passed. That’s a calendar estimate, not proof the work is needed now: a component can outlast its rating, or fail early. Only an inspection (entered as “years left”) confirms it. The projection schedules past-life items in {cap.planYear} until someone records a condition check.</p>
-        <div className="overflow-x-auto">
+        {/* Phones: one card per component instead of a sideways-scrolling table. */}
+        <ul className="divide-y divide-[#EFE9DE] rounded-lg border border-[#EFE9DE] sm:hidden">
+          {comps.map((c: any) => {
+            const left = remainingLife(c, cap.year); const ds = dueStatus(c, cap.year);
+            return (
+              <li key={c.id} className="space-y-2 px-4 py-3">
+                <div className="flex items-start justify-between gap-3">
+                  <p className="min-w-0 font-semibold">{c.name}</p>
+                  <p className="shrink-0 font-semibold tabular-nums">{usd(c.cost_cents)}</p>
+                </div>
+                <p className="text-[13px] text-[#6B675F]">{c.category}{c.cost_source ? ` · ${c.cost_source}` : ''}{c.cost_year ? ` · ${c.cost_year} dollars` : ''}</p>
+                <div className="flex flex-wrap items-center gap-2"><Badge tone={DUE_TONE[ds]}>{DUE_LABEL[ds]}</Badge><Badge tone={c.condition === 'critical' || c.condition === 'poor' ? 'red' : c.condition === 'fair' ? 'amber' : 'green'}>{c.condition}</Badge></div>
+                <p className="text-sm tabular-nums text-[#3F3D39]">Installed {c.install_year} · {c.useful_life}-year life · {c.remaining_life_override != null ? `${left} years left (inspected)` : `${left} years left`}</p>
+                {canEdit && <ComponentEditor c={c} />}
+              </li>
+            );
+          })}
+        </ul>
+        <div className="hidden overflow-x-auto sm:block">
           <table className="w-full min-w-[720px] text-[15px]">
             <thead className="text-left text-[13px] text-[#55534E]"><tr><th className="py-2">Component</th><th>Installed</th><th>Life</th><th>Years left</th><th>Status</th><th>Condition</th><th className="text-right">Replacement cost</th><th></th></tr></thead>
             <tbody>

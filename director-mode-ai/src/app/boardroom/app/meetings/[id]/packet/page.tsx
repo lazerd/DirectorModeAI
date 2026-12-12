@@ -4,13 +4,14 @@ import type { ReactNode } from 'react';
 import { activeRole, getSession, votingDirectors } from '@/lib/boardroom/access';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { orgRules, preflightFor, readinessFor, reserveScheduleFor } from '@/lib/boardroom/motions';
-import { decisionOf, readinessLine, shortRef, type ReadinessItem, type VoteStep } from '@/lib/boardroom/preflight';
+import { decisionOf, shortRef, type ReadinessItem, type VoteStep } from '@/lib/boardroom/preflight';
 import { fundingScenario } from '@/lib/boardroom/reserve';
 import { quorumRequired } from '@/lib/boardroom/rules';
-import { AGENDA_KIND, ATTACHMENT_KIND, bidsRequired, paperTitle, dateInTitle, matchMotions, relatedDecisions } from '@/lib/boardroom/packet';
+import { AGENDA_KIND, ATTACHMENT_KIND, addWork, bidsRequired, openWork, paperTitle, dateInTitle, matchMotions, relatedDecisions, workSummary, workTags, workTotal, type OpenWork } from '@/lib/boardroom/packet';
 import { sourceSentence } from '@/lib/boardroom/inForce';
 import { Badge, fmtDate, fmtDateTime, linkCls, usd } from '@/components/boardroom/kit';
 import { AttachPaper, PrintButton, RemovePaper } from '@/components/boardroom/PacketClient';
+import { ReadinessPanel } from '@/components/boardroom/PreflightPanel';
 import { visibleToVisitor } from '@/lib/boardroom/demo/visible';
 
 export const dynamic = 'force-dynamic';
@@ -155,20 +156,21 @@ export default async function Packet({ params }: { params: { id: string } }) {
   // Presentation: the meeting summary line, agenda jump targets, the table of contents and print furniture.
   const showMinutes = !execMeeting && (minutesItems.length > 0 || forApproval.length > 0);
   const showBrief = !execMeeting && finance;
-  const missingOf = (r: any) => (r?.items ?? []).filter((x: ReadinessItem) => x.state === 'missing' || x.state === 'not_confirmed') as ReadinessItem[];
-  const readinessById = new Map(decisionItems.map((x) => [x.a.id, x.m ? missingOf(x.readiness).length : null]));
-  const outstandingDocs = decisionItems.reduce((n, x) => n + missingOf(x.readiness).filter((i) => i.kind !== 'warning').length, 0);
+  // Open work counted by kind (papers, unfinished wording, deadline conflicts, unverified rules), so the
+  // summary and each item's tags agree: "1 outstanding document · 1 deadline conflict", "Draft incomplete".
+  const workById = new Map<string, OpenWork | null>(decisionItems.map((x) => [x.a.id, x.m ? openWork(x.readiness?.items) : null]));
+  const packetWork = decisionItems.reduce((w, x) => addWork(w, openWork(x.readiness?.items)), openWork([]));
   const discussionCount = openItems.filter((a) => a.kind === 'discussion').length;
   const briefItem = openItems.find((a) => /treasurer|financ/i.test(a.title));
   const targetOf = (a: any): string | null => decisionIds.has(a.id) && !execMeeting ? `item-${a.id}` : showMinutes && minutesItems.includes(a) ? 'minutes' : showBrief && a === briefItem ? 'brief' : null;
   const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-  const summaryLine = [plural(visibleItems.length, 'agenda item'), plural(decisionItems.length, 'decision'), discussionCount ? plural(discussionCount, 'discussion') : null, outstandingDocs ? plural(outstandingDocs, 'outstanding document') : decisionItems.length ? 'All documents in' : null].filter(Boolean).join(' · ');
+  const summaryLine = [plural(visibleItems.length, 'agenda item'), plural(decisionItems.length, 'decision'), discussionCount ? plural(discussionCount, 'discussion') : null, ...(workTotal(packetWork) ? workSummary(packetWork) : decisionItems.length ? ['All documents in'] : [])].filter(Boolean).join(' · ');
   const toc = [
     { id: 'agenda', label: 'Agenda' },
     ...(showMinutes ? [{ id: 'minutes', label: 'Minutes up for approval', n: minutesItems[0] ? num.get(minutesItems[0].id) : undefined }] : []),
     ...(showBrief ? [{ id: 'brief', label: 'Treasurer’s Brief', n: briefItem ? num.get(briefItem.id) : undefined }] : []),
-    ...(!execMeeting ? decisionItems.map((x) => ({ id: `item-${x.a.id}`, label: x.a.title as string, n: num.get(x.a.id), missing: readinessById.get(x.a.id) })) : []),
-  ] as { id: string; label: string; n?: number; missing?: number | null }[];
+    ...(!execMeeting ? decisionItems.map((x) => ({ id: `item-${x.a.id}`, label: x.a.title as string, n: num.get(x.a.id), work: workById.get(x.a.id) })) : []),
+  ] as { id: string; label: string; n?: number; work?: OpenWork | null }[];
   const preparedAt = new Date();
   const version = `Prepared ${fmtDateTime(preparedAt.toISOString())}, version ${preparedAt.toLocaleString('sv-SE', { timeZone: 'America/Los_Angeles' }).slice(0, 16).replace(/[-: ]/g, '').replace(/^(\d{8})/, '$1-')}`;
 
@@ -208,7 +210,7 @@ export default async function Packet({ params }: { params: { id: string } }) {
         <ol className="divide-y divide-[#EFE9DE]">
           {visibleItems.map((a) => {
             const target = a.restricted ? null : targetOf(a);
-            const miss = readinessById.get(a.id);
+            const work = workById.get(a.id);
             return (
               <li key={a.id} className="flex gap-3 py-3 sm:gap-4">
                 <span className="w-7 shrink-0 font-br-serif text-lg font-semibold tabular-nums text-[#7A5C2E]">{num.get(a.id)}</span>
@@ -223,7 +225,7 @@ export default async function Packet({ params }: { params: { id: string } }) {
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                         <p className="text-base font-semibold">{target ? <a href={`#${target}`} className="underline decoration-[#D8BE8C] underline-offset-4 hover:decoration-[#7A5C2E] print:no-underline">{a.title}</a> : a.title}</p>
                         {/* Readiness right in the agenda, for decision items. */}
-                        {miss != null && !execMeeting && (miss > 0 ? <Badge tone="red">{miss} missing</Badge> : <Badge status="ready" />)}
+                        {work && !execMeeting && <WorkBadges w={work} />}
                       </div>
                       <p className="text-sm text-[#6B675F]">{AGENDA_KIND[a.kind] ?? a.kind}{a.presenter ? `, presented by ${a.presenter}` : ''}</p>
                       {a.body && <p className="mt-1 text-[15px] text-[#55534E]">{a.body}</p>}
@@ -275,9 +277,8 @@ export default async function Packet({ params }: { params: { id: string } }) {
       {!execMeeting && decisionItems.map(({ a, m, papers: ps, pf, related, readiness, money, priorStep, bidsWanted }) => {
         const outstanding = readiness?.items.filter((x) => x.state === 'missing' || x.state === 'not_confirmed') ?? [];
         const next = outstanding.find((x) => x.owner);
-        const checks = readiness?.items.filter((x) => x.state !== 'info') ?? [];
         return (
-          <Section key={a.id} id={`item-${a.id}`} kicker={<span className="flex flex-wrap items-center gap-x-3 gap-y-1">{`Item ${num.get(a.id)}, ${(AGENDA_KIND[a.kind] ?? a.kind).toLowerCase()}`}{readiness && (outstanding.length ? <Badge tone="red">{outstanding.length} missing</Badge> : <Badge status="ready" />)}</span>} title={a.title}>
+          <Section key={a.id} id={`item-${a.id}`} kicker={<span className="flex flex-wrap items-center gap-x-3 gap-y-1">{`Item ${num.get(a.id)}, ${(AGENDA_KIND[a.kind] ?? a.kind).toLowerCase()}`}{readiness && <WorkBadges w={openWork(readiness.items)} />}</span>} title={a.title}>
             {!m ? (
               <p className="rounded-lg border border-dashed border-[#DCD4C5] px-4 py-3 text-sm text-[#6B675F]">No motion has been written for this item yet. Until there is one, the board can discuss it but has nothing exact to vote on.</p>
             ) : (
@@ -311,8 +312,9 @@ export default async function Packet({ params }: { params: { id: string } }) {
                     {pf.steps?.length > 0 && !(pf.votes ?? []).some((v: VoteStep) => v.body === 'members') && <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-[#55534E]">{pf.steps.map((x: string) => <li key={x}>{x}</li>)}</ul>}
                   </div>
                   <div className="pk-keep rounded-lg border border-[#EFE9DE] p-4">
-                    <div className="flex flex-wrap items-center gap-2"><H3>Ready to decide?</H3>{readiness && (outstanding.length ? <Pill tone="red">{outstanding.length} missing</Pill> : <Pill tone="green">Ready</Pill>)}</div>
-                    <ul className="mt-2 space-y-2 text-sm">{checks.map((x) => <ReadyRow key={x.key} x={x} />)}</ul>
+                    <H3>Ready to decide?</H3>
+                    {/* The motion page's readiness panel: missing requirements first, completed ones after. */}
+                    {readiness && <div className="mt-2"><ReadinessPanel r={readiness} /></div>}
                     {next && <p className="mt-3 text-sm"><b>Next step:</b> {next.ownerName ?? next.owner} to {next.todo ?? `bring the ${next.label.charAt(0).toLowerCase() + next.label.slice(1)}`}{next.due ? ` by ${fmtDate(next.due)}` : ''}.</p>}
                   </div>
                 </div>
@@ -402,16 +404,16 @@ export default async function Packet({ params }: { params: { id: string } }) {
 
       {/* Sticky contents on desktop, for packets with more than a couple of sections. */}
       {toc.length >= 3 && (
-        <nav aria-label="Packet contents" className="pk-toc hidden lg:block">
-          <div className="sticky top-8 rounded-xl border border-[#E4DDD0] bg-white p-4">
+        <nav aria-label="Packet contents" className="pk-toc hidden lg:sticky lg:top-8 lg:block lg:max-h-[calc(100vh-4rem)] lg:self-start lg:overflow-y-auto">
+          <div className="rounded-xl border border-[#E4DDD0] bg-white p-4">
             <p className="font-br-serif text-base font-semibold">Contents</p>
             <ol className="mt-2 space-y-0.5 text-sm">
               {toc.map((t) => (
                 <li key={t.id}>
-                  <a href={`#${t.id}`} className="flex min-h-[36px] items-start gap-2 rounded-md px-2 py-1.5 text-[#0B1B2B] hover:bg-[#F7F4EE]">
+                  <a href={`#${t.id}`} className="flex min-h-[44px] items-start gap-2 rounded-md px-2 py-2.5 text-[#0B1B2B] hover:bg-[#F7F4EE]">
                     {t.n != null && <span className="w-5 shrink-0 tabular-nums text-[#7A5C2E]">{t.n}</span>}
                     <span className="min-w-0 flex-1 leading-snug">{t.label}</span>
-                    {t.missing != null && t.missing > 0 && <span className="mt-0.5 inline-flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded-full bg-[#F8E6E1] px-1.5 text-[13px] font-semibold text-[#8E3A28]" aria-label={`${t.missing} missing`}>{t.missing}</span>}
+                    {t.work && workTotal(t.work) > 0 && <span className="mt-0.5 inline-flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded-full bg-[#F8E6E1] px-1.5 text-[13px] font-semibold text-[#8E3A28]" title={workTags(t.work).join(' · ')} aria-label={workTags(t.work).join(', ')}>{workTotal(t.work)}</span>}
                   </a>
                 </li>
               ))}
@@ -424,18 +426,11 @@ export default async function Packet({ params }: { params: { id: string } }) {
   );
 }
 
-/** Done: green check. Missing: red, with the owner and due date from the linked assignment. */
-function ReadyRow({ x }: { x: ReadinessItem }) {
-  const done = x.state === 'met';
-  return (
-    <li className="flex gap-2">
-      <span aria-hidden className={`mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[13px] font-bold text-white ${done ? 'bg-[#2F5D45]' : 'bg-[#A24936]'}`}>{done ? '✓' : '!'}</span>
-      <span>
-        <span className={`font-semibold ${done ? 'text-[#2F5D45]' : 'text-[#8E3A28]'}`}>{readinessLine(x)}</span>
-        {x.detail && <span className="block text-[#6B675F]">{x.detail}</span>}
-      </span>
-    </li>
-  );
+/** An item's open work as tags ("Draft incomplete", "Deadline conflict"), or Ready when there's none. */
+function WorkBadges({ w }: { w: OpenWork }) {
+  const tags = workTags(w);
+  if (!tags.length) return <Badge status="ready" />;
+  return <>{tags.map((t) => <Badge key={t} tone={/deadline/i.test(t) ? 'amber' : 'red'}>{t}</Badge>)}</>;
 }
 
 /** One vote, in full: who votes, quorum, what it's counted against, abstentions, votes needed. */

@@ -1,7 +1,7 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { act } from './ui';
 import { BORROWING_QUESTIONS, type BorrowingCheck, type BorrowingFacts } from '@/lib/boardroom/borrowing';
 
@@ -20,6 +20,24 @@ export default function BorrowingQuestions({ check, value, onChange, motionId, e
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const cur = value ?? f;
+  const id = useId();
+  // The dollar fields as typed. Each change is sent after a short pause (not when the field loses focus), so
+  // the panel's discrepancies and authority recalculate while the proposer types.
+  const [typed, setTyped] = useState<Record<'outstanding_cents' | 'after_cents', string>>({ outstanding_cents: usd(cur.outstanding_cents), after_cents: usd(cur.after_cents) });
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latest = useRef(cur);
+  latest.current = cur;
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
+  function typeMoney(k: 'outstanding_cents' | 'after_cents', raw: string) {
+    setTyped((t) => ({ ...t, [k]: raw }));
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => {
+      const v = raw.replace(/[$,\s]/g, '');
+      const c = v === '' ? null : Math.round(Number(v) * 100);
+      if (v !== '' && !Number.isFinite(c)) return;
+      if (c !== (latest.current[k] ?? null)) set({ ...latest.current, [k]: c });
+    }, motionId ? 500 : 250);
+  }
 
   async function set(next: BorrowingFacts) {
     setF(next);
@@ -45,7 +63,7 @@ export default function BorrowingQuestions({ check, value, onChange, motionId, e
             {editable && (
               <div className="mt-1 flex gap-2">
                 {(['yes', 'no'] as const).map((v) => (
-                  <button key={v} type="button" disabled={busy} onClick={() => set({ ...cur, [k]: cur[k] === v ? null : v })}
+                  <button key={v} type="button" disabled={busy} aria-pressed={cur[k] === v} aria-label={`${BORROWING_QUESTIONS[k]} ${v === 'yes' ? 'Yes' : 'No'}`} onClick={() => set({ ...cur, [k]: cur[k] === v ? null : v })}
                     className={`${btn} ${cur[k] === v ? 'bg-[#2A3340] text-white ring-[#2A3340]' : 'bg-white text-[#2A3340] ring-[#D9D1C2]'}`}>{v === 'yes' ? 'Yes' : 'No'}</button>
                 ))}
               </div>
@@ -54,12 +72,12 @@ export default function BorrowingQuestions({ check, value, onChange, motionId, e
         ))}
         {(['outstanding_cents', 'after_cents'] as const).map((k) => (
           <li key={k} className="text-[13px]">
-            <p>{BORROWING_QUESTIONS[k]}</p>
-            {said(k) && <p className="mt-0.5 text-[13px] text-[#6B675F]">The motion says: “{said(k)}.”</p>}
+            <label htmlFor={`${id}-${k}`}>{BORROWING_QUESTIONS[k]}</label>
+            {said(k) && <p className="mt-0.5 text-[13px] text-[#6B675F]">{check.facts[k].from === 'ai' ? `${said(k)}.` : `The motion says: “${said(k)}.”`}</p>}
             {k === 'after_cents' && check.facts.after_cents.from === 'computed' && check.facts.after_cents.value != null && <p className="mt-0.5 text-[13px] text-[#6B675F]">From the figures above: {`$${(check.facts.after_cents.value / 100).toLocaleString('en-US')}`}.</p>}
             {editable && (
-              <input inputMode="decimal" disabled={busy} defaultValue={usd(cur[k])} placeholder="$"
-                onBlur={(e) => { const v = e.target.value.replace(/[$,\s]/g, ''); const c = v === '' ? null : Math.round(Number(v) * 100); if (v !== '' && !Number.isFinite(c)) return; if (c !== (cur[k] ?? null)) set({ ...cur, [k]: c }); }}
+              <input id={`${id}-${k}`} inputMode="decimal" value={typed[k]} placeholder="$" aria-label={k === 'outstanding_cents' ? 'Balance already outstanding on the line, in dollars' : 'Balance outstanding after this draw, in dollars'}
+                onChange={(e) => typeMoney(k, e.target.value)}
                 className="mt-1 min-h-[44px] w-40 rounded-md border border-[#D9D1C2] px-3 py-2 text-base sm:min-h-[36px] sm:text-sm" />
             )}
           </li>
