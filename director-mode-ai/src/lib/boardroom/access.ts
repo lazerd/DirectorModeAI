@@ -4,6 +4,14 @@ import { createClient } from '@/lib/supabase/server';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { isPlatformOwnerEmail } from '@/lib/platformOwner';
 import { DEMO_VISITOR_COOKIE, SHARED_DEMO_EMAIL } from './demo/sample';
+import { headers } from 'next/headers';
+import { operatorKind, roleSurvivesRemoval, type OperatorKind } from './security';
+import { OPERATOR_REASON_COOKIE, recordOperatorAccess } from './operatorLog';
+
+/** Set by the middleware on every Boardroom request (the path only), for the operator-access log. */
+export const BR_PATH_HEADER = 'x-br-path';
+/** The one API path an operator may call before giving a reason: the route that records the reason. */
+export const OPERATOR_REASON_PATH = '/api/boardroom/operator-reason';
 
 /**
  * Who is this, which board are they on, and what may they see?
@@ -42,14 +50,17 @@ export type Session = {
   can: {
     vote: boolean; manage: boolean; finance: boolean; restricted: boolean; secretary: boolean; treasurer: boolean; gm: boolean; owner: boolean;
   };
+  /** Real clubs only: set when this is ClubMode's own access (security.ts operatorKind). reason is null until given. */
+  operator?: { kind: OperatorKind; reason: string | null } | null;
 };
 
 import { activeRole, capabilities, pickBoard, todayISO } from './boundary';
 export { activeRole, capabilities, todayISO };
 
-async function rolesFor(personId: string): Promise<Role[]> {
+/** Today's roles. A role ended by "Remove access now" (access_removed_on) stops counting at once, not tomorrow. */
+async function rolesFor(personId: string, removedOn?: string | null): Promise<Role[]> {
   const { data } = await getSupabaseAdmin().from('br_roles').select('role, voting, committee, term_start, term_end').eq('person_id', personId);
-  return ((data ?? []) as Role[]).filter((r) => activeRole(r));
+  return ((data ?? []) as Role[]).filter((r) => activeRole(r) && roleSurvivesRemoval(r, removedOn));
 }
 
 export async function currentUser(): Promise<{ id: string; email: string } | null> {
@@ -66,11 +77,11 @@ export async function getSession(): Promise<Session | null> {
   const db = getSupabaseAdmin();
   const owner = isPlatformOwnerEmail(user.email);
 
-  const { data: people } = await db.from('br_people').select('id, org_id, name, email, is_demo_persona').ilike('email', user.email);
+  const { data: people } = await db.from('br_people').select('id, org_id, name, email, is_demo_persona, access_removed_on').ilike('email', user.email);
   const memberships: { person: Person; orgId: string; roles: Role[] }[] = [];
   for (const p of people ?? []) {
-    const roles = await rolesFor(p.id);
-    if (roles.length) memberships.push({ person: p, orgId: p.org_id, roles });
+    const roles = await rolesFor(p.id, (p as any).access_removed_on);
+    if (roles.length) memberships.push({ person: { id: p.id, name: p.name, email: p.email, is_demo_persona: p.is_demo_persona }, orgId: p.org_id, roles });
   }
   let orgIds = memberships.map((m) => m.orgId);
   if (owner) {
@@ -105,7 +116,21 @@ export async function getSession(): Promise<Session | null> {
   // A guest on a demo board sees everything read-only, but never real executive-session material.
   const can = capabilities(roles, owner && !actingAs);
   const demoVisitor = org.is_demo && !owner ? (jar.get(DEMO_VISITOR_COOKIE)?.value || `u:${user.id}`) : null;
-  return { userId: user.id, email: user.email, org, person, realPerson, demoVisitor, roles, actingAs, orgs: orgs.map(({ id, name, slug }) => ({ id, name, slug })), can };
+
+  // ClubMode's own access to a real club is logged (br_operator_access), after a reason is given.
+  const kind = operatorKind({ isOwnerEmail: owner, isDemo: org.is_demo, hasSeat: !!mine, roles });
+  let operator: Session['operator'] = null;
+  if (kind) {
+    const reason = jar.get(OPERATOR_REASON_COOKIE(org.id))?.value ? decodeURIComponent(jar.get(OPERATOR_REASON_COOKIE(org.id))!.value) : null;
+    operator = { kind, reason };
+    const path = (await headers()).get(BR_PATH_HEADER);
+    const api = !!path?.startsWith('/api/');
+    // No reason yet: pages show the reason prompt (layout.tsx) and render nothing else; API calls are refused,
+    // except the one that records the reason.
+    if (!reason && api && path !== OPERATOR_REASON_PATH) return null;
+    if (reason) await recordOperatorAccess({ orgId: org.id, email: user.email, kind, path, reason });
+  }
+  return { userId: user.id, email: user.email, org, person, realPerson, demoVisitor, roles, actingAs, orgs: orgs.map(({ id, name, slug }) => ({ id, name, slug })), can, operator };
 }
 
 export async function audit(s: Session, action: string, target?: string, detail?: Record<string, unknown>) {
@@ -118,9 +143,13 @@ export async function audit(s: Session, action: string, target?: string, detail?
 /** Voting directors currently in office (the denominator for "entire board"). */
 export async function votingDirectors(orgId: string, day = todayISO()) {
   const db = getSupabaseAdmin();
-  const { data } = await db.from('br_roles').select('person_id, term_start, term_end, voting, br_people!inner(id, name, email, is_demo_persona)').eq('org_id', orgId).eq('voting', true);
+  const { data } = await db.from('br_roles').select('person_id, term_start, term_end, voting, br_people!inner(id, name, email, is_demo_persona, access_removed_on)').eq('org_id', orgId).eq('voting', true);
   const map = new Map<string, Person>();
-  for (const r of (data ?? []) as any[]) if (activeRole(r, day)) map.set(r.person_id, r.br_people);
+  for (const r of (data ?? []) as any[]) {
+    if (!activeRole(r, day) || !roleSurvivesRemoval(r, r.br_people?.access_removed_on)) continue;
+    const { access_removed_on: _x, ...p } = r.br_people;
+    map.set(r.person_id, p);
+  }
   return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
 }
 
@@ -133,9 +162,12 @@ export async function sessionForEmail(emailRaw: string, orgHint?: string | null)
   const email = emailRaw.trim().toLowerCase();
   const db = getSupabaseAdmin();
   const owner = isPlatformOwnerEmail(email);
-  const { data: people } = await db.from('br_people').select('id, org_id, name, email, is_demo_persona').ilike('email', email);
+  const { data: people } = await db.from('br_people').select('id, org_id, name, email, is_demo_persona, access_removed_on').ilike('email', email);
   const ids = (people ?? []).map((p) => p.id);
-  const { data: roleRows } = ids.length ? await db.from('br_roles').select('person_id, role, voting, committee, term_start, term_end').in('person_id', ids) : { data: [] as any[] };
+  const { data: roleRows0 } = ids.length ? await db.from('br_roles').select('person_id, role, voting, committee, term_start, term_end').in('person_id', ids) : { data: [] as any[] };
+  // "Remove access now" takes effect on the connector's next call, not at midnight.
+  const removed = new Map((people ?? []).map((p: any) => [p.id, p.access_removed_on as string | null]));
+  const roleRows = (roleRows0 ?? []).filter((r: any) => roleSurvivesRemoval(r, removed.get(r.person_id)));
   const seatOrgIds = Array.from(new Set((people ?? []).map((p) => p.org_id)));
   let demoIds: string[] = [];
   if (owner) { const { data: demos } = await db.from('br_orgs').select('id').eq('is_demo', true); demoIds = (demos ?? []).map((d) => d.id); }
@@ -155,5 +187,7 @@ export async function sessionForEmail(emailRaw: string, orgHint?: string | null)
   const person: Person = mine ? { id: mine.person.id, name: mine.person.name, email: mine.person.email, is_demo_persona: mine.person.is_demo_persona } : { id: '', name: email, email, is_demo_persona: false };
   const roles: Role[] = (mine?.roles as Role[]) ?? [{ role: 'admin', voting: false, committee: null, term_start: '2000-01-01', term_end: null }];
   const can = capabilities(roles, owner && !mine);
-  return { userId: '', email, org, person, realPerson: mine ? person : null, roles, actingAs: false, orgs: orgs.map(({ id, name, slug }) => ({ id, name, slug })), can };
+  // The connector can't show a reason prompt: its calls are logged with the tool name and no reason (mcp.ts).
+  const kind = operatorKind({ isOwnerEmail: owner, isDemo: org.is_demo, hasSeat: !!mine, roles });
+  return { userId: '', email, org, person, realPerson: mine ? person : null, roles, actingAs: false, orgs: orgs.map(({ id, name, slug }) => ({ id, name, slug })), can, operator: kind ? { kind, reason: null } : null };
 }

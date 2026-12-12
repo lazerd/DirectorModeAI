@@ -5,6 +5,7 @@ import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { Badge, Card, Empty, PageHead, T, fmtDate, linkCls } from '@/components/boardroom/kit';
 import { CommitteeTool, OnboardingBrief, PersonAdd, PersonStatus, PollCreate, RoleMenu } from '@/components/boardroom/PeopleClient';
 import { OFFICER_ROLES, rosterCheck, termRulesFrom } from '@/lib/boardroom/terms';
+import { roleSurvivesRemoval } from '@/lib/boardroom/security';
 
 export const dynamic = 'force-dynamic';
 
@@ -36,10 +37,10 @@ export default async function People({ searchParams }: { searchParams?: { tab?: 
   if (!s) return null;
   const tab: TabKey = (TABS.find((t) => t.key === searchParams?.tab)?.key ?? 'board') as TabKey;
   const db = getSupabaseAdmin();
-  const { data: people } = await db.from('br_people').select('id, name, email, is_demo_persona, invited_at, joined_at, mcp_connected_at, mcp_client, br_roles(id, role, committee, voting, term_start, term_end)').eq('org_id', s.org.id).order('name');
+  const { data: people } = await db.from('br_people').select('id, name, email, is_demo_persona, invited_at, joined_at, mcp_connected_at, mcp_client, access_removed_on, br_roles(id, role, committee, voting, term_start, term_end)').eq('org_id', s.org.id).order('name');
   // Demo-board guests are prospects trying the product: never list them to each other.
   const visibleRoles = (p: any) => (p.br_roles ?? []).filter((r: any) => r.role !== 'guest' || s.can.owner);
-  const rows = (people ?? []).map((p: any) => ({ ...p, active: visibleRoles(p).filter((r: any) => activeRole(r)), past: visibleRoles(p).filter((r: any) => !activeRole(r)) }));
+  const rows = (people ?? []).map((p: any) => ({ ...p, active: visibleRoles(p).filter((r: any) => activeRole(r) && roleSurvivesRemoval(r, p.access_removed_on)), past: visibleRoles(p).filter((r: any) => !(activeRole(r) && roleSurvivesRemoval(r, p.access_removed_on))) }));
   const current = rows.filter((p) => p.active.length).sort((a, b) => rank(a.active) - rank(b.active) || a.name.localeCompare(b.name));
   const former = rows.filter((p) => !p.active.length && p.past.length);
   // Terms check: does the roster match the club's own term rules (staggered director terms, one-year officers)?

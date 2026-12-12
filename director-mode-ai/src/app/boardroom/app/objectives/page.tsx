@@ -13,7 +13,7 @@ export default async function Objectives() {
   if (!s) return null;
   const db = getSupabaseAdmin();
   const [{ data: rows }, { data: people }] = await Promise.all([
-    db.from('br_objectives').select('*, br_people(name)').eq('org_id', s.org.id).order('target_date', { nullsFirst: false }),
+    db.from('br_objectives').select('*, br_people(name), br_meetings(id, title, starts_at), br_motions(id, title, status, restricted)').eq('org_id', s.org.id).order('target_date', { nullsFirst: false }),
     db.from('br_people').select('id, name, br_roles(role, term_start, term_end)').eq('org_id', s.org.id).order('name'),
   ]);
   // The owner picker lists only people serving now: directors whose terms ended (and demo guests) aren't offered.
@@ -55,7 +55,15 @@ export default async function Objectives() {
                           <p className="flex flex-wrap items-center gap-2 text-base font-semibold">{o.title}<Badge tone={OBJ[o.status]?.tone}>{OBJ[o.status]?.label ?? st.label}</Badge>{late && <Badge status="overdue">Past target</Badge>}</p>
                           {o.measure && <p className="mt-1 text-sm text-[#55534E]">Done when: {o.measure}</p>}
                           <p className="mt-0.5 text-[13px] text-[#6B675F]">{o.br_people?.name ?? 'No owner'}{o.committee ? ` · ${o.committee} committee` : ''} · target {fmtDate(o.target_date)} · updated {fmtDate(String(o.updated_at).slice(0, 10))}</p>
+                          {o.blocker && o.status !== 'done' && <p className="mt-2 text-[15px] text-[#7A4F00]"><span className="font-semibold">Current blocker:</span> {o.blocker}</p>}
                           {o.update_note && <p className="mt-1 text-[15px]">{o.update_note}</p>}
+                          {(o.br_meetings || (o.br_motions && (!o.br_motions.restricted || s.can.restricted))) && (
+                            <p className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[13px]">
+                              <span className="text-[#6B675F]">Related decision:</span>
+                              {o.br_meetings && <a className="font-semibold text-[#7A5C2E] underline underline-offset-2" href={`/boardroom/app/meetings/${o.br_meetings.id}`}>{o.br_meetings.title}, {fmtDate(o.br_meetings.starts_at)}</a>}
+                              {o.br_motions && (!o.br_motions.restricted || s.can.restricted) && <a className="font-semibold text-[#7A5C2E] underline underline-offset-2" href={`/boardroom/app/motions/${o.br_motions.id}`}>Motion: {o.br_motions.title}</a>}
+                            </p>
+                          )}
                         </div>
                         <div className="flex w-full shrink-0 items-center gap-2 sm:w-40" aria-label={`${o.pct}% complete`}>
                           <div className="h-2 flex-1 overflow-hidden rounded-full bg-[#EFE9DE]"><div className={`h-full ${st.dot}`} style={{ width: `${o.pct}%` }} /></div>

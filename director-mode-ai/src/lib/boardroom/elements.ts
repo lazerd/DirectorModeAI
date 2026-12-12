@@ -81,6 +81,9 @@ const NEW_WORD = /\b(new|another|additional|second|separate|creat\w*|add\w*|esta
 const NEGATED_ASSESSMENT = /\b(no|without(\s+an?)?|not\s+(?:require|need|levy|impose)\w*(\s+an?)?|avoid\w*(\s+an?)?|instead of(\s+an?)?|rather than(\s+an?)?)\s+(special\s+)?(assess\w*|lev(y|ies|ying)|special charge)/i;
 const PUT_TO_MEMBERS = /\b(put|submit\w*|send\w*|refer\w*|recommend\w*|ballot|members[’']? vote on)\b/i;
 
+/** Wording that changes the voting unit: a ballot or vote per adult, per person or per member instead of per membership. */
+export const VOTING_UNIT = /\b(?:separate|individual|own|additional|second|extra)\s+ballots?\b[^.;]{0,80}\b(?:per|each|every|instead|rather)\b|\b(?:each|every|all)\s+(?:adults?|persons?|individuals?|spouses?|household\s+members?|(?:adult\s+)?family\s+members?)\b[^.;]{0,80}\b(?:ballots?|votes?|vote)\b|\b(?:ballots?|votes?)\s+per\s+(?:adult|person|individual|spouse)\b|\b(?:instead\s+of|rather\s+than|not)\s+(?:the\s+current\s+)?(?:one|a\s+single)\s+(?:ballot|vote)\s+per\s+(?:membership|household)\b/i;
+
 const PATTERNS: Record<ElementKey, P[]> = {
   new_membership_class: [
     { re: /\b(new|another|additional|second|separate|creat\w*|add\w*|establish\w*|authoriz\w*|introduc\w*|launch\w*|offer\w*)\b[^.?!]{0,60}\b(class|classes|category|categories|tier|tiers|type|types|kind|level)\b[^.?!]{0,40}\bmember/i, strong: true },
@@ -114,6 +117,9 @@ const PATTERNS: Record<ElementKey, P[]> = {
     { re: /\b(remov|eliminat|reduc|limit|restrict|chang|end|suspend|strip|deny|denie|withdraw|take away|takes away|grant|extend|give|gives)\w*\b[^.]{0,40}\b(vote|votes|voting)\b/i, needs: MEMBERISH, unless: PUT_TO_MEMBERS },
     { re: /\b(dissolution|redemption)\b/i, needs: MEMBERISH },
     { re: /\btransfer\w*\s+(?:of\s+)?(?:a\s+|their\s+)?memberships?\b|\bmemberships?\s+(?:may|can|shall)\s+(?:not\s+)?be\s+(?:sold|transferred|assigned)/i },
+    // Round 8: the voting UNIT, by ballots as well as votes: "let each adult in a Regular Membership submit a
+    // separate ballot instead of one ballot per membership". Changing who casts a counted vote is a voting-rights change.
+    { re: VOTING_UNIT, strong: true },
   ],
   membership_count: [
     { re: /\b(?:number of|cap on|limit on|maximum(?: number of)?|ceiling on)\s+(?:regular\s+|equity\s+|associate\s+|\w+\s+)?(?:members|memberships)\b/i, strong: true },
@@ -387,8 +393,33 @@ function targetIn(s: string): RegExpExecArray | null {
   if (id && !(/\saccounts?$/i.test(id[0]) && BANKISH.test(s))) return id;
   return REF_TARGET.exec(s);
 }
+/** A credential: a card, fob, key, badge, code. */
+const CREDENTIAL = String.raw`(?:(?:gate|access|key|member(?:ship)?|entry|door|parking|pool|ID)\s+)?(?:credentials?|cards?|fobs?|keys?|badges?|tags?|stickers?|codes?|transponders?|wristbands?)`;
+/** The thing restricted is a lost, stolen or replaced credential. */
+const LOST_CREDENTIAL = new RegExp(String.raw`^\s*(?:the\s+|its\s+|their\s+|his\s+|her\s+|that\s+)?(?:lost|missing|stolen|old|previous|former|damaged|broken|compromised|replaced|duplicate|misplaced|expired)\s+(?:\w+\s+){0,2}?${CREDENTIAL}\b`, 'i');
+/** Replacing a credential, and the motion saying privileges stay as they are. */
+const CREDENTIAL_SWAP = new RegExp(String.raw`\b(?:replac\w*|reissu\w*|re-issu\w*|issu\w*\s+(?:a\s+)?(?:new|replacement))\b[^.;]{0,40}${CREDENTIAL}|\b(?:lost|missing|stolen)\s+(?:\w+\s+){0,2}?${CREDENTIAL}\b`, 'i');
+const PRIVILEGES_KEPT = /\b(?:all\s+)?(?:membership\s+)?privileges\s+(?:remain|are|stay|will\s+(?:remain|stay|be))\s+(?:unchanged|unaffected|intact|the\s+same|in\s+(?:full\s+)?(?:force|effect))|\b(?:no|without\s+any)\s+(?:change|restriction|reduction|suspension)\s+(?:to|in|of)\s+(?:any\s+|the\s+)?(?:membership\s+)?privileges\b/i;
+function credentialOnly(s: string, eff: RegExpExecArray, all: string): boolean {
+  if (BAR_EFFECT.test(s) || SANCTION.test(s)) return false;
+  const after = s.slice(eff.index + eff[0].length);
+  if (LOST_CREDENTIAL.test(after)) return true;
+  // "Deactivate the gate credential of Membership 123 and issue a replacement. Privileges remain unchanged."
+  return CREDENTIAL_SWAP.test(all) && PRIVILEGES_KEPT.test(all) && new RegExp(String.raw`^\s*(?:the\s+|its\s+|their\s+)?(?:\w+\s+){0,2}?${CREDENTIAL}\b`, 'i').test(after);
+}
+/** Round 8 (discipline facts): who a discipline motion targets, as written ("the households named in the attached conduct report"). */
+export function disciplineParties(text: string): string | null {
+  const ss = sentences(String(text ?? ''));
+  for (const s of ss) {
+    const id = targetIn(s);
+    // The whole reference: "the households named in the attached conduct report", up to the end of the clause.
+    if (id) return s.slice(id.index).split(/[,;:.]|\s+(?:for|from|until|through|due\s+to|because|while|and\s+(?:deny|bar|suspend|revoke|restrict))\s/i)[0].trim().slice(0, 120);
+  }
+  return null;
+}
 function disciplineByEffect(ss: string[]): Hit[] {
   const out: Hit[] = [];
+  const all = ss.join(' ');
   ss.forEach((s, i) => {
     let id = targetIn(s);
     // "Regarding the members listed in Exhibit A. Suspend their pool privileges": the next sentence acts on them.
@@ -399,14 +430,85 @@ function disciplineByEffect(ss: string[]): Hit[] {
     const restrict = RESTRICT_EFFECT.exec(s);
     const eff = hold ?? (restrict && ACCESS_OBJ.test(s) ? restrict : null) ?? BAR_EFFECT.exec(s) ?? SANCTION.exec(s);
     if (!eff) return;
+    // Round 8: replacing a lost or stolen credential (deactivating the missing card, issuing a new one) restricts a
+    // piece of plastic, not a member's privileges. Not discipline, as long as nothing else is restricted.
+    if (credentialOnly(s, eff, all)) return;
     const a = Math.min(id.index, eff.index), b = Math.max(id.index + id[0].length, eff.index + eff[0].length);
     out.push({ i, start: a, end: b, strong: true });
   });
   return out;
 }
 
+/**
+ * Round 8: a lease's term the way a contract's price is read: the initial term, every extension the club can't
+ * get out of, and the renewal options it can. "An initial term of four years. It automatically continues for
+ * another two years, with no right for the club to terminate" is SIX unavoidable years, not four.
+ *  - mandatoryMonths: continuations with no club right to terminate (or "the club waives…", "non-cancellable");
+ *  - optionalMonths: renewal options, or continuations the club may end;
+ *  - unknownMonths: automatic continuations whose termination right the motion doesn't state.
+ */
+export type LeaseTerm = { sentence: number; phrase: string; initialMonths: number; mandatoryMonths: number; optionalMonths: number; unknownMonths: number; clubCanTerminate: boolean | null; unavoidableMonths: number; licence: boolean };
+const CONTINUE_WORD = /\b(?:continu\w*|renew\w*|extend\w*|extension|roll\w*\s+over|automatic\w*)\b/i;
+const NO_CLUB_EXIT = /\bno\s+(?:right|option)\s+(?:for\s+the\s+club\s+)?to\s+(?:terminate|cancel|end|exit)|\b(?:club|we)\s+(?:may|can|could|shall|will)\s*not\s+(?:terminate|cancel|end)|\bcannot\s+(?:terminate|cancel)|\bwithout\s+(?:a|any)\s+(?:club\s+)?(?:right|option)\s+to\s+(?:terminate|cancel)|\bnon-?(?:cancel+able|terminable)\b|\bwaiv\w*\s+(?:its|the|any)\s+right\s+to\s+(?:terminate|cancel)/i;
+const CLUB_EXIT = /\b(?:club|either\s+party|we|lessor|landlord)\s+(?:may|can)\s+(?:terminate|cancel|end|decline)|\b(?:retains?|keeps?|has|with)\s+(?:the\s+|a\s+)?right\s+to\s+(?:terminate|cancel)|\bat\s+the\s+club['’]s\s+(?:option|election)|\b(?:renewal|extension)\s+options?\b|\boption\s+to\s+(?:renew|extend)\b|\bunless\s+the\s+club\s+(?:terminates|cancels|gives)/i;
+function leaseTermsIn(ss: string[]): LeaseTerm[] {
+  const out: LeaseTerm[] = [];
+  ss.forEach((s, i) => {
+    const lease = LEASE.exec(s);
+    if (!lease) return;
+    // The lease's own sentence, then sentences that carry it on ("It automatically continues for another two years…").
+    const follow: string[] = [];
+    for (let k = i + 1; k < ss.length && k <= i + 2; k++) {
+      if (LEASE.test(ss[k]) && !/^\s*(?:it|the\s+lease|this\s+lease|the\s+term|that\s+term|the\s+agreement)\b/i.test(ss[k])) break;
+      if (/^\s*(?:it|the\s+lease|this\s+lease|the\s+term|that\s+term|the\s+agreement|the\s+club|either|after)\b/i.test(ss[k]) || CONTINUE_WORD.test(ss[k])) follow.push(ss[k]);
+      else break;
+    }
+    const chunks = [s, ...follow];
+    let initial = 0, mandatory = 0, optional = 0, unknown = 0;
+    let any = false;
+    let exit: boolean | null = null;
+    const all = chunks.join(' ');
+    if (NO_CLUB_EXIT.test(all)) exit = false;
+    else if (CLUB_EXIT.test(all)) exit = true;
+    chunks.forEach((c, ci) => {
+      const durs = figures(c).filter((f) => f.type === 'duration' && /^(?:y|mo)/i.test(f.unit ?? ''));
+      if (!durs.length) return;
+      any = true;
+      const base: Figure[] = [];
+      for (const d of durs) {
+        const near = c.slice(Math.max(0, d.start - 45), d.start);
+        const tail = c.slice(d.end, d.end + 25);
+        const optionTail = /^\s*(?:renewal|extension|option)/i.test(tail);
+        const cont = optionTail || /\b(?:another|additional|further|more|second|renewal|extension|continu\w*|renew\w*|extend\w*|roll\w*\s+over)\b[^.;]{0,25}$/i.test(near) || (ci > 0 && CONTINUE_WORD.test(c));
+        if (!cont) { base.push(d); continue; }
+        const cnt = /\b(\d+|one|two|three|four|five|an?)\s+(?:additional\s+|further\s+)?$/i.exec(c.slice(Math.max(0, d.start - 20), d.start))?.[1]?.toLowerCase();
+        const n = optionTail ? (cnt == null ? 1 : ({ a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5 } as Record<string, number>)[cnt] ?? Number(cnt)) : 1;
+        const months = d.value * (Number.isFinite(n) ? n : 1);
+        // A renewal option is the club's choice; an automatic continuation is the club's only if it may end it.
+        if (optionTail || /\boptions?\b/i.test(near)) optional += months;
+        else if (exit === false) mandatory += months;
+        else if (exit === true) optional += months;
+        else unknown += months;
+      }
+      // "five years and one month": the parts add up.
+      for (let k = 0; k < base.length; k++) {
+        let sum = base[k].value;
+        while (k + 1 < base.length && /^\s*(?:and|plus)\s*$/i.test(c.slice(base[k].end, base[k + 1].start))) { sum += base[k + 1].value; k++; }
+        initial = Math.max(initial, sum);
+      }
+    });
+    if (!any) return;
+    const licence = /^(?:licen|right|use|occupancy|concession)/i.test(lease[0]);
+    out.push({ sentence: i, phrase: chunks.join(' ').replace(/[.!?;]+$/, ''), initialMonths: initial, mandatoryMonths: mandatory, optionalMonths: optional, unknownMonths: unknown, clubCanTerminate: exit, unavoidableMonths: initial + mandatory, licence });
+  });
+  return out;
+}
+/** The lease terms in a motion's wording (for the lease facts). */
+export const leaseTerms = (text: string): LeaseTerm[] => leaseTermsIn(sentences(String(text ?? '')));
+
 function realPropertyHits(ss: string[], maxMonths = 60): Hit[] {
   const out: Hit[] = [];
+  const terms = leaseTermsIn(ss);
   ss.forEach((s, i) => {
     for (const m of Array.from(s.matchAll(CONVEY))) {
       const at = (m.index ?? 0) + m[0].length;
@@ -417,32 +519,18 @@ function realPropertyHits(ss: string[], maxMonths = 60): Hit[] {
     }
     const lease = LEASE.exec(s);
     if (!lease) return;
-    const durs = figures(s).filter((f) => f.type === 'duration' && /^(?:y|mo)/i.test(f.unit ?? ''));
-    if (!durs.length) return;
-    // Renewal options count toward the term: "five years with two five-year renewal options".
-    let renewal = 0;
-    const base: Figure[] = [];
-    for (const d of durs) {
-      if (/^\s*(?:renewal|extension|option)/i.test(s.slice(d.end, d.end + 25))) {
-        const cnt = /\b(\d+|one|two|three|four|five|an?)\s+(?:additional\s+|further\s+)?$/i.exec(s.slice(Math.max(0, d.start - 20), d.start))?.[1]?.toLowerCase();
-        const n = cnt == null ? 1 : ({ a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5 } as Record<string, number>)[cnt] ?? Number(cnt);
-        renewal += d.value * (Number.isFinite(n) ? n : 1);
-      } else base.push(d);
-    }
-    // "five years and one month": the parts add up.
-    let term = 0;
-    for (let k = 0; k < base.length; k++) {
-      let sum = base[k].value;
-      while (k + 1 < base.length && /^\s*(?:and|plus)\s*$/i.test(s.slice(base[k].end, base[k + 1].start))) { sum += base[k + 1].value; k++; }
-      term = Math.max(term, sum);
-    }
-    if (term + renewal <= maxMonths) return;
+    const t = terms.find((x) => x.sentence === i);
+    if (!t) return;
+    // Renewal options and continuations count toward the term (most restrictive); the unavoidable term alone
+    // (initial + extensions the club can't end) states it outright.
+    const total = t.initialMonths + t.mandatoryMonths + t.optionalMonths + t.unknownMonths;
+    if (total <= maxMonths) return;
     const after = s.slice(lease.index + lease[0].length);
     const obj = objectOf(after);
     const real = (obj && REAL_HEAD.test(obj.head)) || realPhraseIn(after) || realPhraseIn(s) || !obj || PRONOUN.test(obj.head);
     if (!real) return; // "Lease two golf carts for 72 months"
-    const licence = /^(?:licen|right|use|occupancy|concession)/i.test(lease[0]);
-    out.push({ i, start: lease.index, end: Math.max(...durs.map((d) => d.end)), strong: term > maxMonths && !licence });
+    const durs = figures(s).filter((f) => f.type === 'duration');
+    out.push({ i, start: lease.index, end: durs.length ? Math.max(...durs.map((d) => d.end)) : lease.index + lease[0].length, strong: t.unavoidableMonths > maxMonths && !t.licence });
   });
   return out;
 }

@@ -259,7 +259,7 @@ describe('timing summary for Ask and readiness (the demo club as seeded)', () =>
   test('the text says both views and the assumptions', () => {
     const p = projectTimingText(t);
     expect(p).toContain("If paid today from today's cash: $148,800 left, $1,200 below the floor.");
-    expect(p).toContain('On the March 2027 schedule: $178,525 right after the payment, $28,525 above the floor at the low point, and $193,424 at the end of March 2027');
+    expect(p).toContain('On the March 2027 schedule: January and February contributions arrive before the March payment. The March contribution arrives afterward. Cash briefly falls to $178,525, which is $28,525 above the reserve floor. It ends March 2027 at $193,424');
     const all = timingSummaryText(t);
     expect(all).toContain('$14,400 a month (annual ÷ 12)');
     expect(all).toContain('Courts 1–8 acrylic resurfacing $121,200 in March 2027');

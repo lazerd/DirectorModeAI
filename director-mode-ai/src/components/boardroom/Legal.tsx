@@ -17,6 +17,7 @@ export function LegalPage({ title, intro, children }: { title: string; intro: Re
           </Link>
           <nav className="flex gap-5 text-sm text-white/75">
             <Link href="/boardroom/privacy" className="hover:text-white">Privacy</Link>
+            <Link href="/boardroom/security" className="hover:text-white">Security</Link>
             <Link href="/boardroom/terms" className="hover:text-white">Terms</Link>
           </nav>
         </div>

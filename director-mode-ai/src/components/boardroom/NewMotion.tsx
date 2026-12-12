@@ -48,9 +48,15 @@ export default function NewMotion({ meetings, canRestricted }: { meetings: { id:
     if (answer === 'clear') delete n[key]; else n[key] = { basis: motionSubject(f.title, f.body) };
     return n;
   });
-  const elementBody = { elements: answers, ai_elements: aiFresh?.elements ?? [], ai_for: aiFresh?.for ?? null, ai_numbers: aiFresh?.numbers ?? null, borrowing, category_source: catSource, figures };
-  // When Classify reads a different figure than one already entered, the entry is kept and the difference shown.
-  const [aiNote, setAiNote] = useState<string | null>(null);
+  // Round 8: material facts entered where the wording is open, and the groups confirmed (each for the exact
+  // facts shown: the server keeps a confirmation only if its recomputed signature matches).
+  const [factValues, setFactValues] = useState<Record<string, Record<string, any>>>({});
+  const [factConf, setFactConf] = useState<Record<string, { sig: string }>>({});
+  const onFacts = (kind: string, ch: { confirm?: string | null; values?: Record<string, any> }) => {
+    if (ch.values !== undefined) setFactValues((x) => ({ ...x, [kind]: ch.values! }));
+    setFactConf((x) => { const n = { ...x }; if (ch.confirm) n[kind] = { sig: ch.confirm }; else delete n[kind]; return n; });
+  };
+  const elementBody = { elements: answers, ai_elements: aiFresh?.elements ?? [], ai_for: aiFresh?.for ?? null, ai_numbers: aiFresh?.numbers ?? null, borrowing, category_source: catSource, figures, fact_values: factValues, facts: factConf };
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const set = (k: string, v: any) => setF((x) => ({ ...x, [k]: v }));
@@ -65,7 +71,7 @@ export default function NewMotion({ meetings, canRestricted }: { meetings: { id:
     const t = setTimeout(() => { act('motion_preflight', { ...f, ...elementBody }).then(setPf).catch(() => setPf(null)); }, 350);
     return () => clearTimeout(t);
     // The wording matters too (it suggests material elements), and so do the proposer's answers.
-  }, [open, f.category, f.amount, f.dues_pct, f.method, f.title, f.body, JSON.stringify(answers), JSON.stringify(figures), JSON.stringify(borrowing), JSON.stringify(catSource), aiFresh?.for, aiFresh?.elements.join(','), JSON.stringify(aiFresh?.numbers ?? null)]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open, f.category, f.amount, f.dues_pct, f.method, f.title, f.body, JSON.stringify(answers), JSON.stringify(figures), JSON.stringify(factValues), JSON.stringify(factConf), JSON.stringify(borrowing), JSON.stringify(catSource), aiFresh?.for, aiFresh?.elements.join(','), JSON.stringify(aiFresh?.numbers ?? null)]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The kind Classify chose no longer has its wording: put back the kind chosen before, and say why.
   useEffect(() => {
@@ -81,12 +87,9 @@ export default function NewMotion({ meetings, canRestricted }: { meetings: { id:
     setBusy('suggest'); setError(null);
     try {
       const r = await act('motion_suggest', { title: f.title, body: f.body });
-      // Classify fills empty fields only. A figure the proposer entered is never overwritten: if the AI read a
-      // different one, both stay visible and the preflight shows any conflict with the wording.
-      const diffs: string[] = [];
-      if (r.amount_dollars != null && f.amount.trim() && Number(f.amount.replace(/[$,]/g, '')) !== Number(r.amount_dollars)) diffs.push(`an amount of $${Number(r.amount_dollars).toLocaleString('en-US')}`);
-      if (r.dues_pct != null && f.dues_pct.trim() && Number(f.dues_pct) !== Number(r.dues_pct)) diffs.push(`a ${r.dues_pct}% dues change`);
-      setAiNote(diffs.length ? `Classify read ${diffs.join(' and ')} in the wording. Your entry was kept; correct whichever is wrong.` : null);
+      // Classify fills empty fields only. A figure the proposer entered is never overwritten. Whether what the AI
+      // read disagrees is decided in ONE place, the server's preflight (round 8): a real disagreement shows there
+      // as "Needs review" and keeps authority from being confirmed; no separate note here can contradict it.
       // A kind Classify changes is recorded as the AI's, with the wording that triggered it and the kind it replaced.
       const aiKind = CATEGORIES.some(([k]) => k === r.category) ? r.category : f.category;
       if (aiKind !== f.category) { setCatSource({ by: 'ai', category: aiKind, prev: f.category, prev_by: catSource.by, evidence: Array.isArray(r.kind_evidence) ? r.kind_evidence : [], basis: r.basis ?? motionSubject(f.title, f.body) }); setKindNote(null); }
@@ -117,7 +120,6 @@ export default function NewMotion({ meetings, canRestricted }: { meetings: { id:
             <Button kind="secondary" onClick={suggest} busy={busy === 'suggest'} disabled={(!f.title && !f.body) || locked || f.restricted}>Classify with AI</Button>
             {hint && <span className="text-[13px] text-[#5C5A55]">{hint}</span>}
           </div>
-          {aiNote && <p className="rounded-lg bg-[#FBF0D9] px-3 py-2 text-[13px] text-[#8A5A00]">{aiNote}</p>}
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="How the board votes"><select className={inputCls} value={f.method} onChange={(e) => set('method', e.target.value)}>{METHODS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>
             <Field label="Amount ($)"><input className={inputCls} value={f.amount} onChange={(e) => set('amount', e.target.value)} placeholder="121200" inputMode="decimal" /></Field>
@@ -131,7 +133,7 @@ export default function NewMotion({ meetings, canRestricted }: { meetings: { id:
         </div>
         <div className="lg:col-span-2">
           <p className="mb-2 text-[13px] font-semibold text-[#6B675F]">Who decides this</p>
-          {pf ? <PreflightPanel pf={pf} onAnswer={onAnswer} onFigure={onFigure} borrowing={borrowing} onBorrowing={setBorrowing} /> : <p className="text-sm text-[#6B675F]">Checking the bylaws…</p>}
+          {pf ? <PreflightPanel pf={pf} onAnswer={onAnswer} onFigure={onFigure} onFacts={onFacts as any} factValues={factValues} borrowing={borrowing} onBorrowing={setBorrowing} /> : <p className="text-sm text-[#6B675F]">Checking the bylaws…</p>}
         </div>
       </div>
     </Card>

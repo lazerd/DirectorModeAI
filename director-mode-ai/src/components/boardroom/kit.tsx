@@ -123,7 +123,7 @@ export const STATUS: Record<string, { label: string; tone: Tone }> = {
   carried: { label: 'Carried', tone: 'green' },
   completed: { label: 'Completed', tone: 'green' },
   verified: { label: 'Verified', tone: 'green' },
-  eligible: { label: 'Authority clear', tone: 'green' },
+  eligible: { label: 'Authority confirmed', tone: 'green' },
   defeated: { label: 'Defeated', tone: 'gray' },
   failed: { label: 'Defeated', tone: 'gray' },
   rescinded: { label: 'Rescinded', tone: 'gray' },

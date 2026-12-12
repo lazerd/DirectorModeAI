@@ -4,6 +4,7 @@ import { CONFIRM_ELEMENTS, decisionOf, readinessLine, shortRef, type AuthoritySu
 import ElementsConfirm, { type ElementAnswerFn } from './ElementsConfirm';
 import BorrowingQuestions from './BorrowingQuestions';
 import FigureConfirm, { type FigureAnswerFn } from './FigureConfirm';
+import FactsPanel, { type FactAnswerFn } from './FactsPanel';
 import type { BorrowingFacts } from '@/lib/boardroom/borrowing';
 
 /** One vote, in full and in the same words everywhere: who votes, quorum, denominator, abstentions, votes needed. */
@@ -25,7 +26,7 @@ export function VoteStepBlock({ v }: { v: VoteStep }) {
 
 /** Authority labels. Never a bare "eligible": authority is one question, readiness is another. */
 export const PF_STATUS_LABEL: Record<string, string> = {
-  eligible: 'Authority clear', additional_requirements: 'Needs information', conflicting_rules: 'Provisions disagree', review_required: 'Needs review',
+  eligible: 'Authority confirmed', additional_requirements: 'Needs information', conflicting_rules: 'Provisions disagree', review_required: 'Needs review',
   confirm_elements: 'Confirm these before authority is final', discrepancy: 'Needs review',
 };
 const PF_TONE: Record<string, string> = { eligible: 'green', additional_requirements: 'amber', conflicting_rules: 'red', review_required: 'amber', confirm_elements: 'amber', discrepancy: 'red' };
@@ -34,7 +35,7 @@ const PF_TONE: Record<string, string> = { eligible: 'green', additional_requirem
  * Who decides, from the one preflight record. `onAnswer` (propose form) or `motionId` + `canAnswer`
  * (saved motion) let the proposer confirm the material elements the answer rests on.
  */
-export default function PreflightPanel({ pf, onAnswer, onFigure, motionId, canAnswer = false, canAccept = false, borrowing, onBorrowing }: { pf: any; onAnswer?: ElementAnswerFn; onFigure?: FigureAnswerFn; motionId?: string; canAnswer?: boolean; canAccept?: boolean; borrowing?: BorrowingFacts; onBorrowing?: (f: BorrowingFacts) => void }) {
+export default function PreflightPanel({ pf, onAnswer, onFigure, onFacts, factValues, motionId, canAnswer = false, canAccept = false, borrowing, onBorrowing }: { pf: any; onAnswer?: ElementAnswerFn; onFigure?: FigureAnswerFn; onFacts?: FactAnswerFn; factValues?: Record<string, Record<string, any>>; motionId?: string; canAnswer?: boolean; canAccept?: boolean; borrowing?: BorrowingFacts; onBorrowing?: (f: BorrowingFacts) => void }) {
   // Who decides comes first, from the one authority record (the subject is tested before any threshold).
   const d = decisionOf(pf);
   const members = d.decider === 'members' || d.decider === 'members_maybe';
@@ -48,15 +49,24 @@ export default function PreflightPanel({ pf, onAnswer, onFigure, motionId, canAn
     <div className="space-y-3 rounded-xl border border-[#E4DDD0] bg-[#FBF9F5] p-4 text-sm">
       <div className="flex items-center justify-between gap-2">
         <p className={`font-br-serif text-base font-semibold ${members ? 'text-[#8E3A28]' : ''}`}>{d.headline}</p>
-        <Badge tone={PF_TONE[pf.status] ?? STATUS_TONE[pf.status]}>{PF_STATUS_LABEL[pf.status] ?? label(pf.status)}</Badge>
+        {/* Round 8: the three states ("Likely decision maker: …", "Needs review", "Authority confirmed") when known. */}
+        {pf.authority ? <Badge tone={pf.authority.tone}>{pf.authority.label}</Badge> : <Badge tone={PF_TONE[pf.status] ?? STATUS_TONE[pf.status]}>{PF_STATUS_LABEL[pf.status] ?? label(pf.status)}</Badge>}
       </div>
       {d.reason && <p className={`rounded-md px-2.5 py-1.5 text-[13px] ${members ? 'bg-[#FBF1EE] text-[#8E3A28]' : 'bg-white text-[#5C5A55] ring-1 ring-[#EFE9DE]'}`}>{d.reason}</p>}
       {topDisc.length > 0 && (
         <div className="rounded-md border border-[#EBCFC6] bg-[#FBF1EE] p-2.5">
-          <p className="text-[13px] font-semibold text-[#8E3A28]">Needs review: these must agree before authority is clear</p>
+          <p className="text-[13px] font-semibold text-[#8E3A28]">Needs review: these must agree before authority can be confirmed</p>
           <ul className="mt-1 space-y-1 text-[13px] text-[#8E3A28]">{topDisc.map((x, i) => <li key={i}>{x.message}</li>)}</ul>
         </div>
       )}
+      {(() => {
+        // A recorded review still outstanding (or anything else Needs review rests on) not said elsewhere on the panel.
+        if (pf.authority?.state !== 'needs_review') return null;
+        const shown = new Set<string>([...(d.reason ? [d.reason] : []), ...disc.map((x) => x.message), ...(pf.facts ?? []).flatMap((g: any) => [...g.unknown, ...g.disputes])]);
+        const rest = pf.authority.reasons.filter((r: string) => !shown.has(r) && r !== d.headline);
+        return rest.length > 0 && <ul className="space-y-1">{rest.map((r: string, i: number) => <li key={i} className="rounded-md bg-[#FBF1EE] px-2.5 py-1.5 text-[13px] text-[#8E3A28]">{r}</li>)}</ul>;
+      })()}
+      {pf.facts?.length > 0 && <FactsPanel facts={pf.facts} onAnswer={onFacts} motionId={motionId} editable={!!onFacts || canAnswer} values={factValues ?? {}} />}
       {pf.proposals?.length > 0 && <FigureConfirm proposals={pf.proposals} onAnswer={onFigure} motionId={motionId} editable={!!onFigure || canAnswer} />}
       {pf.kind?.reverted && pf.kind.message && <p role="status" className="rounded-md bg-[#FBF0D9] px-2.5 py-1.5 text-[13px] text-[#8A5A00]">{pf.kind.message}</p>}
       {d.provisional && <p className="text-[13px] text-[#8A5A00]">Not final: this counts the suggested elements below until they are confirmed.</p>}

@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { getSession } from '@/lib/boardroom/access';
 import { setupSteps } from '@/lib/boardroom/onboarding';
+import { setupProgress } from '@/lib/boardroom/setupProgress';
 import { Badge, btnCls, linkCls, PageHead } from '@/components/boardroom/kit';
 
 export const dynamic = 'force-dynamic';
@@ -11,14 +12,13 @@ export default async function Setup() {
   if (!s) return null;
   const all = await setupSteps(s);
   const steps = all.filter((x) => x.who === 'everyone' || s.can.manage);
-  // Optional steps (connecting your own AI) never count as unfinished: the count and "in order" cover required steps only.
-  const required = steps.filter((x) => !x.optional);
+  // Optional steps (connecting your own AI) never count as unfinished, and a step that can't apply (the
+  // sample's invitations to fictional people) isn't counted either: the count and "in order" cover the rest.
+  const { counted: required, done, ready, next } = setupProgress(steps);
   const optional = steps.filter((x) => x.optional);
-  const done = required.filter((x) => x.done).length;
-  const ready = done === required.length;
-  const next = required.find((x) => !x.done);
+  const na = steps.filter((x) => x.notApplicable && !x.optional);
   const offerConnect = optional.some((x) => !x.done);
-  const ordered = [...required, ...optional];
+  const ordered = [...required, ...na, ...optional];
   return (
     <div className="space-y-6">
       <PageHead title={!ready ? 'Set up your Boardroom' : required.length ? 'Your Boardroom is set up' : 'You’re ready to go'} />
@@ -30,13 +30,13 @@ export default async function Setup() {
         {ordered.map((x, i) => (
           <li key={x.key} className={`flex flex-wrap items-center justify-between gap-4 rounded-xl border p-4 sm:p-6 ${x === next ? 'border-[#B08D57] bg-white shadow-sm' : 'border-[#E4DDD0] bg-white/60'}`}>
             <div className="flex min-w-0 gap-4">
-              <span aria-hidden className={`grid h-8 w-8 shrink-0 place-items-center rounded-full text-sm font-semibold tabular-nums ${x.done ? 'bg-[#2F5D45] text-white' : 'bg-[#F3EFE7] text-[#55534E]'}`}>{x.done ? '✓' : x.optional ? '+' : i + 1}</span>
+              <span aria-hidden className={`grid h-8 w-8 shrink-0 place-items-center rounded-full text-sm font-semibold tabular-nums ${x.done ? 'bg-[#2F5D45] text-white' : 'bg-[#F3EFE7] text-[#55534E]'}`}>{x.done ? '✓' : x.notApplicable ? '–' : x.optional ? '+' : i + 1}</span>
               <div className="min-w-0">
-                <p className={`flex flex-wrap items-center gap-2 text-base font-semibold ${x.done ? 'text-[#55534E]' : ''}`}>{x.title}{x.done ? <Badge status="completed" /> : x.optional ? <Badge tone="gray">Optional</Badge> : null}</p>
+                <p className={`flex flex-wrap items-center gap-2 text-base font-semibold ${x.done ? 'text-[#55534E]' : ''}`}>{x.title}{x.done ? <Badge status="completed" /> : x.notApplicable ? <Badge tone="gray">Not applicable</Badge> : x.optional ? <Badge tone="gray">Optional</Badge> : null}</p>
                 <p className="mt-0.5 text-sm text-[#55534E]">{x.detail}</p>
               </div>
             </div>
-            <Link href={x.href} className={btnCls(x.done ? 'link' : x === next || (ready && x.optional) ? 'primary' : 'secondary')}>{x.done ? 'Open' : x.cta}</Link>
+            <Link href={x.href} className={btnCls(x.done || x.notApplicable ? 'link' : x === next || (ready && x.optional) ? 'primary' : 'secondary')}>{x.done ? 'Open' : x.cta}</Link>
           </li>
         ))}
       </ol>

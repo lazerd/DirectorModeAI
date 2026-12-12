@@ -83,6 +83,17 @@ export default function Landing() {
         <p className="mt-10 max-w-2xl text-lg text-[#4A4842]">It also works inside ChatGPT and Claude, so directors can ask about the club from the AI they already use. The AI can read, but it can never vote.</p>
       </section>
 
+      <section id="security" className="border-t border-[#E4DDD0]">
+        <div className="mx-auto max-w-6xl px-6 py-20">
+          <h2 className="max-w-2xl font-br-serif text-4xl font-semibold leading-tight">Your club controls who sees what.</h2>
+          <div className="mt-6 max-w-3xl space-y-4 text-lg leading-relaxed text-[#4A4842]">
+            <p>Invite your directors and GM by email. Each person sees what their role allows, and a director’s access expires automatically when their term ends.</p>
+            <p>Executive-session records, draft minutes and individual votes are kept out of Boardroom’s AI tools, and executive-session records are kept out of board packets. Your club can export its complete record at any time.</p>
+          </div>
+          <p className="mt-6"><Link href="/boardroom/security" className="text-lg font-semibold text-[#7A5C2E] underline-offset-2 hover:underline">See how we protect your club’s information →</Link></p>
+        </div>
+      </section>
+
       <section id="pricing" className="border-y border-[#E4DDD0] bg-white">
         <div className="mx-auto max-w-6xl px-6 py-20 text-center">
           <h2 className="font-br-serif text-4xl font-semibold">One price for the whole board</h2>
@@ -105,7 +116,7 @@ export default function Landing() {
       </section>
 
       <footer className="border-t border-[#E4DDD0] py-10 text-center text-xs text-[#7A766C]">
-        <p>ClubMode Boardroom · <Link href="/" className="underline">clubmode.ai</Link> · <Link href="/boardroom/privacy" className="underline">Privacy</Link> · <Link href="/boardroom/terms" className="underline">Terms</Link></p>
+        <p>ClubMode Boardroom · <Link href="/" className="underline">clubmode.ai</Link> · <Link href="/boardroom/privacy" className="underline">Privacy</Link> · <Link href="/boardroom/security" className="underline">Security</Link> · <Link href="/boardroom/terms" className="underline">Terms</Link></p>
         <p className="mt-2">Boardroom provides governance tools and information, not legal, tax or accounting advice.</p>
       </footer>
     </div>

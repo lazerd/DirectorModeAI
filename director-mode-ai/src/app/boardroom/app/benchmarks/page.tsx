@@ -55,12 +55,13 @@ export default async function Benchmarks({ searchParams: sp }: { searchParams: {
       {!mine.length && (
         <Card title={typed ? 'Your figures (not saved)' : 'No public 990 for this club'}>
           <p className="mb-3 text-sm text-[#5C5A55]">{s.org.ein ? `We couldn’t find a Form 990 for EIN ${s.org.ein}.` : 'This club has no EIN on file, or files as a taxable club, so there’s no public 990 to read.'} Type last year’s figures from your audited statements to see where the club sits. Only revenue is required; add total expenses (including depreciation, as a 990 reports them) to get the surplus comparison. Nothing you type is stored.</p>
-          <form className="grid gap-2 sm:grid-cols-7">
+          <form className="grid gap-x-3 gap-y-3 sm:grid-cols-3 lg:grid-cols-6">
             <input type="hidden" name="type" value={type} /><input type="hidden" name="band" value={band} /><input type="hidden" name="area" value={area} /><input type="hidden" name="recent" value={recent} />
             {([['rev', 'Total revenue'], ['exp', 'Total expenses (incl. depreciation)'], ['pay', 'Salaries + payroll tax'], ['debt', 'Secured debt'], ['assets', 'Total assets'], ['liab', 'Total liabilities']] as const).map(([k, l]) => (
-              <label key={k} className="text-[13px] text-[#6B675F]">{l}<input name={k} defaultValue={(searchParams as any)[k] ?? ''} inputMode="numeric" placeholder="$" className="mt-1 w-full rounded-lg border border-[#D9D1C2] bg-white px-2 py-1.5 text-sm" /></label>
+              // Labels that wrap to two lines push nothing out of line: the label text takes the free space and every input sits on the same baseline.
+              <label key={k} className="flex h-full flex-col text-[13px] leading-snug text-[#6B675F]"><span className="flex flex-1 items-end pb-1">{l}</span><input name={k} defaultValue={(searchParams as any)[k] ?? ''} inputMode="numeric" placeholder="$" className="min-h-[44px] w-full rounded-lg border border-[#D9D1C2] bg-white px-2 py-1.5 text-base tabular-nums" /></label>
             ))}
-            <button className="self-end inline-flex min-h-[44px] items-center rounded-lg bg-[#0B1B2B] px-4 text-[15px] font-semibold text-white hover:bg-[#1A2F45]">Compare</button>
+            <div className="sm:col-span-3 lg:col-span-6"><button className="inline-flex min-h-[44px] items-center rounded-lg bg-[#0B1B2B] px-4 text-[15px] font-semibold text-white hover:bg-[#1A2F45]">Compare my figures</button></div>
           </form>
         </Card>
       )}
@@ -72,7 +73,7 @@ export default async function Benchmarks({ searchParams: sp }: { searchParams: {
             <select name="recent" defaultValue={recent} className="rounded-lg border border-[#D9D1C2] bg-white px-3 py-2 text-sm"><option value="3">Latest return {recentFrom(3)} or later</option><option value="5">Latest return {recentFrom(5)} or later</option><option value="all">Any year on file</option></select>
             <select name="area" defaultValue={area} className="rounded-lg border border-[#D9D1C2] bg-white px-3 py-2 text-sm"><option value="all">Nationwide</option>{myRegion && <option value="region">{myRegion} only</option>}{(club?.state ?? s.org.state) && <option value="state">{club?.state ?? s.org.state} only</option>}</select>
             {typed && (['rev', 'exp', 'pay', 'debt', 'assets', 'liab'] as const).map((k) => (searchParams as any)[k] ? <input key={k} type="hidden" name={k} value={(searchParams as any)[k]} /> : null)}
-            <button className="inline-flex min-h-[44px] items-center rounded-lg bg-[#0B1B2B] px-4 text-[15px] font-semibold text-white hover:bg-[#1A2F45]">Compare</button>
+            <button className="inline-flex min-h-[44px] items-center rounded-lg border border-[#0B1B2B] bg-white px-4 text-[15px] font-semibold text-[#0B1B2B] hover:bg-[#F3EFE7]">Update peer group</button>
           </form>
           <div className="space-y-1 text-sm">
             <p><b>{club.name}</b>, {typed ? 'figures you entered' : <>tax year {club.tax_year} (<a className="underline" href={ownLink!.url} target="_blank" rel="noreferrer">{ownLink!.exact ? 'the return used' : 'filings'}</a>)</>} · compared against <b>{r.unique}</b> unique peer clubs{states ? ` in ${area === 'state' ? states[0] : `the ${myRegion}`}` : ''}</p>

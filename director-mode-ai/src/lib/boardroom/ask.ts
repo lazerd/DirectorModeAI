@@ -2,6 +2,7 @@ import 'server-only';
 import { historicalNote } from './provenance';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { claude } from './ai';
+import { builtInAiBlockedMessage } from './aiPolicy';
 import { allSections, rosterNames, searchMinutes, searchSections } from './knowledge';
 import { verifyQuotes } from './quotes';
 import { VERBATIM_PROMPT_RULE, unavailableSource } from './verbatim';
@@ -10,7 +11,7 @@ import { lawNotes } from './law';
 import { CAT } from './usfrc';
 import { capitalSnapshot } from './brief';
 import { isOverdue, remainingLife, planText } from './reserve';
-import { reserveTimingText } from './reserveTiming';
+import { optionVerdicts, reserveTimingText } from './reserveTiming';
 import { votingDirectors, todayISO } from './access';
 import { orgRules, preflightFor, readinessFor, tallyFor } from './motions';
 import { borrowingScenarios } from './borrowing';
@@ -22,7 +23,7 @@ import { currentInsights, dedupeAgainst, packetText, parseAskReply, readableFall
 import { computeMetrics, type Line } from './finance';
 import { ROLE_LABEL } from './access';
 import {
-  aiSafeText, VOTES_PROMPT_RULE, aiViewer, asksAboutRestricted, attachmentForAi, bestExcerpt, channelOpen, fmtDay, plainSectionLabel, plainTally, retrieveForAi, scrubInternal,
+  aiSafeText, VOTES_PROMPT_RULE, dropVotesNote, votesNoteMaterial, aiViewer, asksAboutRestricted, attachmentForAi, bestExcerpt, channelOpen, fmtDay, plainSectionLabel, plainTally, retrieveForAi, scrubInternal,
   RESTRICTED_NOTICE, RESTRICTED_REPLY, type AiChannel, type AiViewer, type DecisionRow, type Retrieved,
 } from './boundary';
 
@@ -203,7 +204,7 @@ export async function gatherSources(s: Session, question: string, opts: { channe
       sources.push({ id: `S${sources.length + 1}`, kind: 'finance', label: 'Capital plan and reserves', text: `Capital reserve: reserve cash ${$(st.reserve_cents)}; already committed ${$(st.committed_cents)}; available after commitments ${$(st.reserve_cents - st.committed_cents)}; board reserve floor ${$(st.floor_cents)}; annual capital contribution ${$(st.annual_contribution_cents)}; membership units ${st.member_units}; construction inflation ${st.inflation_pct}%; interest ${st.interest_pct}%.
 Percent funded: ${cap.percentFunded != null ? Math.round(cap.percentFunded * 100) + '%' : 'n/a'}. Components past their rated useful life (elapsed life, not inspections): ${$(cap.deferred)}. First year the reserve falls below the floor: ${cap.firstShort ?? 'not within 30 years'}.
 Reserve plan (same projection as the Capital & Reserves page; every option below was verified by rerunning it):
-${cap.plan ? planText(cap.plan) : ''}
+${cap.plan ? planText(cap.plan, optionVerdicts(cap.plan, st, cap.components as any)) : ''}
 Components:
 ${comps}
 Projected replacements (inflated):
@@ -304,6 +305,9 @@ function restrictedAnswer(): AskAnswer {
 }
 
 export async function askTheClub(s: Session, question: string, channel: 'portal' | 'mcp' = 'portal'): Promise<AskAnswer> {
+  // "Records only" clubs send nothing to an AI provider (aiPolicy.ts). Checked before any retrieval.
+  const aiOff = builtInAiBlockedMessage(s.org);
+  if (aiOff) throw new Error(aiOff);
   const { sources, got } = await gatherSources(s, question, { channel: channel === 'mcp' ? 'connector' : 'native' });
   const log = (a: AskAnswer) => getSupabaseAdmin().from('br_ask_log').insert({ org_id: s.org.id, person_id: s.person.id || null, demo_visitor: s.demoVisitor ?? null, channel, question, answer: { answer: a.answer, headline: a.headline, why: a.why, next_step: a.next_step, detail: a.detail, conflict: a.conflict, rule_resolved: a.rule_resolved, status: a.status, citations: a.citations, warnings: a.warnings }, cost_micro: a.costMicro });
   if (got.blocked) { const a = restrictedAnswer(); await log(a); return a; }
@@ -374,7 +378,10 @@ QUESTION: ${question}`;
   // Asked for the contents of a source Ask can't read (draft minutes): the restriction leads, and any
   // other record is offered separately instead of being quoted in its place.
   const un = unavailableSource(question);
-  const shaped = un ? { headline: un.headline, why: un.why, next_step: un.offer, detail: '', status: 'not_found' as const } : { headline, why, next_step, detail, status };
+  // "Individual voting choices are unavailable to Ask" only when that restriction changes the answer:
+  // the question asks who voted which way (or why), or a quoted passage had individual votes removed.
+  const nv = (x: string) => (votesNoteMaterial(question, ok.map((c) => c.quote)) ? x : dropVotesNote(x));
+  const shaped = un ? { headline: un.headline, why: un.why, next_step: un.offer, detail: '', status: 'not_found' as const } : { headline: nv(headline) || headline, why: nv(why), next_step, detail: nv(detail), status };
   const answer = [shaped.headline, shaped.why, shaped.detail, !un && conflict ? `Provisions conflict: ${conflict}` : '', shaped.next_step ? `Next step: ${shaped.next_step}` : ''].filter(Boolean).join('\n\n');
   const out: AskAnswer = { answer, ...shaped, conflict: un ? '' : conflict, rule_resolved: un ? true : rule_resolved, citations: un ? [] : citations, warnings, costMicro };
   await log(out);

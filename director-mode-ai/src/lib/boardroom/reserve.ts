@@ -55,7 +55,7 @@ export function dueStatus(c: Component, year: number): DueStatus {
 
 export const DUE_LABEL: Record<DueStatus, string> = {
   inspected_due: 'Inspection says replace now',
-  past_life_poor: 'Past rated life, condition poor',
+  past_life_poor: 'Past rated life · Poor condition',
   past_life: 'Past rated life (not inspected)',
   due_soon: 'Due within 2 years',
   ok: 'On schedule',
@@ -339,7 +339,7 @@ export function reservePlan(cs: Component[], s: ReserveSettings, planYear: numbe
 }
 
 /** Plain-text summary of a plan, for the AI connector and Ask the Club. Same figures as the page. */
-export function planText(p: ReservePlan): string {
+export function planText(p: ReservePlan, verdicts: Record<string, string> = {}): string {
   const b = p.baseline;
   const y1 = b.rows[0];
   const lines = [
@@ -348,7 +348,8 @@ export function planText(p: ReservePlan): string {
     b.check.passes ? `At the current contribution every year through ${p.planYear + p.years - 1} stays at or above the floor (lowest ${usdText(b.check.minBalance ?? 0)} in ${b.check.worstYear}).`
       : `At the current contribution the reserve first falls below the floor in ${b.check.firstShort}; the worst year is ${b.check.worstYear} at ${usdText(b.check.minBalance ?? 0)}, ${usdText(b.check.gap)} below the floor. Next 5 years: lowest ${usdText(b.fiveYear.minBalance ?? 0)} in ${b.fiveYear.worstYear}.`,
     p.firstYearGap > 0 ? `${p.planYear} alone is ${usdText(p.firstYearGap)} short of the floor, so that money has to exist in ${p.planYear} (a contribution raise collected that year, an assessment, or deferring work).` : '',
-    ...p.options.map((x) => `Option, ${x.title}: ${x.summary} Verified by rerunning the projection: ${x.check.passes ? `every year stays at or above the floor (lowest ${usdText(x.check.minBalance ?? 0)} in ${x.check.worstYear})` : 'still falls short'}.`),
+    // With the page's comparison result (optionVerdicts) when given, so Ask says what the page says; the annual check alone otherwise.
+    ...p.options.map((x) => `Option, ${x.title}: ${x.summary} ${verdicts[x.id] ? `Result, as on the Capital & Reserves page: ${verdicts[x.id]}` : `Annual check (year ends only; the month-by-month check is on the Capital & Reserves page): ${x.check.passes ? `every year stays at or above the floor (lowest ${usdText(x.check.minBalance ?? 0)} in ${x.check.worstYear})` : 'still falls short'}.`}`),
   ];
   return lines.filter(Boolean).join('\n');
 }
@@ -563,6 +564,25 @@ export function projectTiming(cs: Component[], s: ReserveSettings, planYear: num
 
 const vsFloorText = (v: number) => (v >= 0 ? `${usdText(v)} above the floor` : `${usdText(-v)} below the floor`);
 
+/**
+ * Which contributions arrive before a payment and which after, spelled out so the order can't be misread:
+ * "January and February contributions arrive before the March payment. The March contribution arrives afterward."
+ * Contributions start in January of the plan year; the payment month's own contribution always comes after it.
+ */
+export function contributionOrderText(planYear: number, pay: YearMonth): string {
+  const name = MONTHS[pay.month - 1];
+  const after = `The ${name} contribution arrives afterward.`;
+  const listMonths = (ms: number[]) => (ms.length === 1 ? MONTHS[ms[0] - 1] : ms.length === 2 ? `${MONTHS[ms[0] - 1]} and ${MONTHS[ms[1] - 1]}` : `${MONTHS[ms[0] - 1]} through ${MONTHS[ms[ms.length - 1] - 1]}`);
+  if (pay.year < planYear) return '';
+  if (pay.year === planYear) {
+    if (pay.month === 1) return `No contribution arrives before the January payment. ${after}`;
+    const ms = Array.from({ length: pay.month - 1 }, (_, i) => i + 1);
+    return `${ms.length === 1 ? 'The ' : ''}${listMonths(ms)} contribution${ms.length === 1 ? ' arrives' : 's arrive'} before the ${name} payment. ${after}`;
+  }
+  const prev = pay.month === 1 ? `December ${pay.year - 1}` : `${MONTHS[pay.month - 2]} ${pay.year}`;
+  return `Contributions from January ${planYear} through ${prev} arrive before the ${name} ${pay.year} payment. ${after}`;
+}
+
 /** "If paid today … On the March 2027 schedule …": the two views of one project, in one sentence each. */
 export function projectTimingText(t: TimingSummary): string {
   const p = t.project;
@@ -570,7 +590,12 @@ export function projectTimingText(t: TimingSummary): string {
   const today = `If paid today from today's cash: ${usdText(p.today.after)} left, ${vsFloorText(p.today.vsFloor)}.`;
   if (p.scheduled) {
     const sc = p.scheduled;
-    return `${today} On the ${sc.label} schedule${sc.known ? '' : ' (month not known, so January is assumed)'}: ${usdText(sc.low)} right after the payment, ${vsFloorText(sc.vsFloor)} at the low point, and ${usdText(sc.monthEnd)} at the end of ${sc.label} once that month's contribution and interest arrive.`;
+    const [mName, yText] = sc.label.split(' ');
+    const month = MONTHS.indexOf(mName as (typeof MONTHS)[number]) + 1;
+    const order = month > 0 ? contributionOrderText(t.planYear, { year: Number(yText), month }) : '';
+    const v = sc.vsFloor;
+    const fall = `Cash briefly falls to ${usdText(sc.low)}, which is ${usdText(Math.abs(v))} ${v >= 0 ? 'above' : 'below'} the reserve floor.`;
+    return `${today} On the ${sc.label} schedule${sc.known ? '' : ' (month not known, so January is assumed)'}: ${order ? `${order} ` : ''}${fall} It ends ${sc.label} at ${usdText(sc.monthEnd)} once that month's contribution and interest arrive.`;
   }
   return `${today}${p.laterYear ? ` It is scheduled in ${p.laterYear}, after the 24-month window; see the year-end table.` : ''}`;
 }

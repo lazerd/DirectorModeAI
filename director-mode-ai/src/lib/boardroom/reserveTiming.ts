@@ -9,9 +9,21 @@
  *    tested at that month's low point: right after the payment, before that month's contribution.
  */
 import {
-  guessQuoteComponent, knownPaymentMonths, parseMonthYear, projectTiming, projectTimingText, timingSummary, timingSummaryText,
-  type Component, type ReserveSettings, type TimingSummary, type YearRow,
+  guessQuoteComponent, knownPaymentMonths, monthlyProjection, parseMonthYear, projectTiming, projectTimingText, timingSummary, timingSummaryText,
+  type Component, type ReservePlan, type ReserveSettings, type TimingSummary, type YearRow,
 } from './reserve';
+import { fundingComparison } from './reserveView';
+
+/**
+ * Each funding option's result in full sentences, keyed by option id: the same comparison the Capital &
+ * Reserves page builds (fundingComparison, with the club's known payment months and a January assessment,
+ * the page's defaults), so Ask and the connector describe an option exactly as the page does.
+ */
+export function optionVerdicts(plan: ReservePlan, settings: ReserveSettings, components: CapForTiming['components']): Record<string, string> {
+  const timing = { assessmentMonth: 1, paymentMonths: knownPaymentMonths(components) };
+  const rows = fundingComparison(plan, (r: YearRow[]) => monthlyProjection(r, settings, plan.startCash, timing), { assessment: null, borrowing: null });
+  return Object.fromEntries(rows.map((r) => [r.id, r.verdict]));
+}
 
 export type CapForTiming = {
   components: (Component & { cost_source?: string | null; notes?: string | null })[];

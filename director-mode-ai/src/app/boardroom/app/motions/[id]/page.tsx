@@ -76,7 +76,8 @@ export default async function MotionPage({ params }: { params: { id: string } })
   const yesBare = perPresent && qNeed && qNeed !== inOffice ? requiredYes(tr!, inOffice, qNeed, zero) : null;
   const unsettled = authority.boardRole === 'recommends' || authority.boardRole === 'unsettled';
   const decisionDate = live ? (meeting ? meeting.starts_at : consent ? m.closes_at : null) : (m.decided_at ?? meeting?.starts_at ?? null);
-  const authorityNeedsLook = pf.status !== 'eligible';
+  // Round 8: only "Authority confirmed" (every material fact confirmed, nothing disputed) counts as settled.
+  const authorityNeedsLook = pf.authority ? pf.authority.state !== 'confirmed' : pf.status !== 'eligible';
 
   return (
     <div className="space-y-6">
@@ -220,7 +221,7 @@ export default async function MotionPage({ params }: { params: { id: string } })
               )]))} />
             </Card>
           )}
-          <Card title="Who decides" action={authorityNeedsLook ? <Badge tone={pf.status === 'conflicting_rules' || pf.status === 'discrepancy' ? 'red' : 'amber'}>{PF_STATUS_LABEL[pf.status] ?? sentence(label(pf.status))}</Badge> : undefined}>
+          <Card title="Who decides" action={pf.authority ? <Badge tone={pf.authority.tone}>{pf.authority.label}</Badge> : authorityNeedsLook ? <Badge tone={pf.status === 'conflicting_rules' || pf.status === 'discrepancy' ? 'red' : 'amber'}>{PF_STATUS_LABEL[pf.status] ?? sentence(label(pf.status))}</Badge> : undefined}>
             <FactTable rows={[
               { label: 'Decision maker', value: authority.decider, tone: unsettled ? 'red' : undefined },
               ...(qNeed ? [{ label: 'Quorum', value: `${qNeed} of ${inOffice}` }] : authority.quorum ? [{ label: 'Quorum', value: authority.quorum }] : []),
@@ -234,7 +235,7 @@ export default async function MotionPage({ params }: { params: { id: string } })
             {perPresent && <p className="mt-3 text-[13px] text-[#6B675F]">Abstentions count against it.</p>}
             <Disclosure className="mt-3 border-t border-[#EFE9DE] pt-1" open={authorityNeedsLook} summary={authorityNeedsLook ? 'Review governing provisions' : 'View governing provisions'}>
               {authority.reason && <p className="mb-3 text-sm text-[#55534E]">{authority.reason}</p>}
-              <PreflightPanel pf={pf} motionId={live ? m.id : undefined} canAnswer={live && (s.can.manage || m.created_by === s.person.id)} canAccept={live && s.can.manage && m.created_by !== s.person.id && m.params?.elements_confirmed_by !== s.person.id} />
+              <PreflightPanel pf={pf} factValues={m.params?.fact_values ?? {}} motionId={live ? m.id : undefined} canAnswer={live && (s.can.manage || m.created_by === s.person.id)} canAccept={live && s.can.manage && m.created_by !== s.person.id && m.params?.elements_confirmed_by !== s.person.id} />
             </Disclosure>
           </Card>
           {m.result && (

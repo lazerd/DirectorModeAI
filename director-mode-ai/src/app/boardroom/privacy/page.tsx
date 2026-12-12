@@ -32,7 +32,7 @@ export default function BoardroomPrivacy() {
         <ul>
           <li>Board members’ names, email addresses, offices and term dates, added by the club.</li>
           <li>The club’s governing documents, meeting records, motions, votes, decisions, assignments, financial statements and reserve figures.</li>
-          <li>Questions directors ask in Boardroom, and the answers, so the board can see what was asked and how it was answered.</li>
+          <li>Questions people ask in Ask the Club, and the answers. Each person’s questions are shown only in their own Ask history: other directors, officers and administrators can’t see them in Boardroom, and they aren’t part of the club’s export. We keep them to run and support the service.</li>
           <li>An audit trail of who did what and when.</li>
           <li>Basic technical data needed to keep people signed in and the service secure.</li>
         </ul>
@@ -40,7 +40,7 @@ export default function BoardroomPrivacy() {
       </LegalSection>
 
       <LegalSection title="Who can see what">
-        <p>Access follows each person’s role and term. Directors see board records; finance pages go to roles the club allows; executive-session material is limited to directors entitled to see it. A secret ballot records that someone voted separately from how they voted, so no one, including us, can link the two.</p>
+        <p>Access follows each person’s role and term. Directors see board records; finance pages go to roles the club allows; executive-session material is limited to directors entitled to see it. In a digital secret ballot, Boardroom stores who returned a ballot in one table and the choices in another, with no voter, time or other field connecting them. Boardroom shows only the totals, and the export keeps the two apart. No screen, report or export links a director to a choice. Because we operate the database, we can’t promise that no technical trace (such as the order rows were written) could ever be analyzed, so clubs that need a fully anonymous count can use a paper ballot, where Boardroom records only the totals and who counted them.</p>
       </LegalSection>
 
       <LegalSection id="ai" title="What is sent to AI services">
@@ -61,6 +61,7 @@ export default function BoardroomPrivacy() {
       </LegalSection>
 
       <LegalSection title="Security">
+        <p>The <Link href="/boardroom/security" className="underline">Boardroom security page</Link> explains in more detail who can see a club’s records, what goes to AI providers, ClubMode’s own access, and current limitations.</p>
         <ul>
           <li>Information travels over encrypted connections (HTTPS).</li>
           <li>Stored data is encrypted at rest by our database and hosting providers, and the database is backed up by Supabase.</li>
@@ -72,7 +73,7 @@ export default function BoardroomPrivacy() {
 
       <LegalSection id="export" title="Export, cancellation and deletion">
         <p>The president, the secretary or an administrator can download the club’s complete record at any time: bylaws and every version, rules, decisions and what replaced them, minutes, motions with every version and result, attendance, assignments, financials, reserves, people and terms, and the audit trail.</p>
-        <p>If a club cancels, its records stay available for export for 90 days. After that we delete them from the live service, and they age out of backups on the provider’s normal schedule. A club can ask us to delete sooner, in writing from an officer of record.</p>
+        <p>If a club cancels, its records stay available for export for at least 90 days. Deletion is done by hand today: an officer of record asks in writing, we delete the club’s records from the live service, and copies age out of backups on the hosting provider’s normal schedule. We haven’t yet published a full retention and deletion schedule.</p>
       </LegalSection>
 
       <LegalSection id="succession" title="When a board changes">

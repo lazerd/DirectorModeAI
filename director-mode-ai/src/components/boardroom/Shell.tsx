@@ -5,7 +5,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useId, useState } from 'react';
 import { act } from './ui';
 
-type NavItem = { href: string; label: string; icon: string; finance?: boolean };
+type NavItem = { href: string; label: string; icon: string; finance?: boolean; security?: boolean };
 
 /** Four groups instead of a flat list of twelve, so a volunteer director can find their way on day one. */
 const GROUPS: { label: string; items: NavItem[] }[] = [
@@ -31,6 +31,7 @@ const GROUPS: { label: string; items: NavItem[] }[] = [
     { href: '/boardroom/app/people', label: 'Board & onboarding', icon: 'M16 11a4 4 0 10-8 0 4 4 0 008 0zM4 21a8 8 0 0116 0' },
     { href: '/boardroom/app/setup', label: 'Setup', icon: 'M12 15a3 3 0 100-6 3 3 0 000 6zM12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6L7 7m10 10l1.4 1.4M5.6 18.4L7 17M17 7l1.4-1.4' },
     { href: '/boardroom/app/connect', label: 'Connect AI', icon: 'M10 14a4 4 0 005.66 0l3-3a4 4 0 00-5.66-5.66l-1 1M14 10a4 4 0 00-5.66 0l-3 3a4 4 0 005.66 5.66l1-1' },
+    { href: '/boardroom/app/security', label: 'Security & access', icon: 'M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6zM9 12l2 2 4-4', security: true },
   ] },
 ];
 
@@ -53,9 +54,9 @@ function Icon({ d, size = 20 }: { d: string; size?: number }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d={d} /></svg>;
 }
 
-export function BoardNav({ finance, mobile, person, role }: { finance: boolean; mobile?: boolean; person?: string; role?: string }) {
+export function BoardNav({ finance, security = false, mobile, person, role }: { finance: boolean; security?: boolean; mobile?: boolean; person?: string; role?: string }) {
   const path = usePathname() ?? '';
-  const groups = GROUPS.map((g) => ({ ...g, items: g.items.filter((n) => !n.finance || finance) })).filter((g) => g.items.length);
+  const groups = GROUPS.map((g) => ({ ...g, items: g.items.filter((n) => (!n.finance || finance) && (!n.security || security)) })).filter((g) => g.items.length);
   const all = groups.flatMap((g) => g.items);
   const current = activeHref(path, all.map((n) => n.href));
   const [open, setOpen] = useState(false);
@@ -106,7 +107,7 @@ export function BoardNav({ finance, mobile, person, role }: { finance: boolean; 
             <div className="mt-5 border-t border-white/10 px-3 pt-4 text-sm">
               <p className="font-semibold">{person}</p>
               {role && <p className="text-white/65">{role}</p>}
-              <p className="mt-2 text-white/65"><Link href="/boardroom/privacy" className="inline-block py-2 hover:underline">Privacy</Link> · <Link href="/boardroom/terms" className="inline-block py-2 hover:underline">Terms</Link></p>
+              <p className="mt-2 text-white/65"><Link href="/boardroom/privacy" className="inline-block py-2 hover:underline">Privacy</Link> · <Link href="/boardroom/security" className="inline-block py-2 hover:underline">Security</Link> · <Link href="/boardroom/terms" className="inline-block py-2 hover:underline">Terms</Link></p>
             </div>
           )}
         </div>
@@ -119,7 +120,9 @@ export function BoardNav({ finance, mobile, person, role }: { finance: boolean; 
               const ask = i === 2;
               return (
                 <li key={t.href}>
-                  <Link href={t.href} aria-current={on ? 'page' : undefined} className={`flex h-full min-w-[44px] flex-col items-center justify-center gap-0.5 text-[13px] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#D8BE8C] ${on ? 'font-semibold text-white' : 'text-white/70'}`}>
+                  <Link href={t.href} aria-current={on ? 'page' : undefined} className={`relative flex h-full min-w-[44px] flex-col items-center justify-center gap-0.5 text-[13px] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#D8BE8C] ${on ? 'font-semibold text-white' : 'text-white/70'}`}>
+                    {/* Where you are: a short gold bar above the active tab, separate from Ask's always-gold circle. */}
+                    {on && <span aria-hidden className="absolute left-1/2 top-0 h-[3px] w-8 -translate-x-1/2 rounded-b-full bg-[#D8BE8C]" />}
                     {ask ? (
                       <span className={`flex h-9 w-9 items-center justify-center rounded-full ${on ? 'bg-[#D8BE8C]' : 'bg-[#B08D57]'} text-[#0B1B2B]`}><Icon d={t.icon} size={18} /></span>
                     ) : (
@@ -131,7 +134,8 @@ export function BoardNav({ finance, mobile, person, role }: { finance: boolean; 
               );
             })}
             <li>
-              <button type="button" aria-expanded={open} aria-controls={`${menuId}-menu`} onClick={() => setOpen(!open)} className={`flex h-full w-full min-w-[44px] flex-col items-center justify-center gap-0.5 text-[13px] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#D8BE8C] ${open || tab === 'more' ? 'font-semibold text-white' : 'text-white/70'}`}>
+              <button type="button" aria-expanded={open} aria-controls={`${menuId}-menu`} onClick={() => setOpen(!open)} className={`relative flex h-full w-full min-w-[44px] flex-col items-center justify-center gap-0.5 text-[13px] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#D8BE8C] ${open || tab === 'more' ? 'font-semibold text-white' : 'text-white/70'}`}>
+                {(open || tab === 'more') && <span aria-hidden className="absolute left-1/2 top-0 h-[3px] w-8 -translate-x-1/2 rounded-b-full bg-[#D8BE8C]" />}
                 <span className={`flex h-7 items-center ${open || tab === 'more' ? 'text-[#D8BE8C]' : ''}`}><Icon d={open ? 'M6 6l12 12M18 6L6 18' : 'M4 7h16M4 12h16M4 17h16'} /></span>
                 {open ? 'Close' : 'More'}
               </button>

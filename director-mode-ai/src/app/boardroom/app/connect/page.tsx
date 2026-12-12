@@ -2,7 +2,8 @@ import { headers } from 'next/headers';
 import { getSession } from '@/lib/boardroom/access';
 import { Card, PageHead, T, linkCls } from '@/components/boardroom/kit';
 import { CopyUrl } from '@/components/boardroom/CopyUrl';
-import { ConnectStatus, ConnectorSetting, ConversationSwitch } from '@/components/boardroom/ConnectStatus';
+import { ConnectStatus, ConversationSwitch } from '@/components/boardroom/ConnectStatus';
+import { aiPolicy, describePolicy } from '@/lib/boardroom/aiPolicy';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { connectorMode } from '@/lib/boardroom/boundary';
 import { AssistantPreview, SetupSteps, type Host, type PreviewReadiness } from '@/components/boardroom/AssistantPreview';
@@ -55,7 +56,9 @@ export default async function Connect() {
   const email = s.realPerson?.email ?? s.email;
   const preview = demo && !off ? await previewReadiness(s.org.id) : null;
   const club = s.org.name.replace(' (Sample)', '');
-  const finance = mode === 'governance_finance';
+  const policy = aiPolicy(s.org);
+  const pc = policy.personal;
+  const officer = s.can.manage || s.can.gm;
   const Step = ({ n, children }: { n: number; children: React.ReactNode }) => (
     <li className="flex gap-3"><span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#0B1B2B] text-sm font-semibold text-white">{n}</span><span className="pt-0.5">{children}</span></li>
   );
@@ -69,11 +72,13 @@ export default async function Connect() {
     ? <span className="inline-flex h-10 items-center rounded-lg bg-[#212121] px-3.5 text-[17px] font-semibold tracking-tight text-white">ChatGPT</span>
     : <span className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-[#F0EEE6] px-3.5 font-br-serif text-[18px] font-semibold text-[#1F1E1D] ring-1 ring-[#E4DDD0]"><span aria-hidden className="text-[#C2603F]">✻</span>Claude</span>;
 
+  // What this club lets personal assistants read (aiPolicy.ts), so the table matches what the connector enforces.
+  const shared = (on: boolean, note: string | null = null) => (on ? note : 'Not shared under your club’s setting');
   const can = [
-    { what: 'Bylaws and policies', note: null },
-    { what: 'Approved minutes', note: null },
-    { what: 'Decisions and tallies', note: 'Counts only' },
-    { what: 'Approved financials', note: finance ? 'Roles that see financials' : 'Not under your club’s current setting' },
+    { what: 'Bylaws and approved rules', note: shared(pc.bylaws) },
+    { what: 'Approved minutes', note: shared(pc.minutes) },
+    { what: 'Decisions and tallies', note: shared(pc.decisions, 'Counts only') },
+    { what: 'Approved financials', note: pc.fin_summaries || pc.fin_detailed ? `${pc.fin_detailed ? 'Summaries and statements' : 'Summaries only'}, for roles that see financials` : 'Not shared under your club’s setting' },
   ];
   const never = ['Executive sessions', 'Draft minutes', 'Individual voting choices', 'Unapproved financials'];
 
@@ -87,9 +92,39 @@ export default async function Connect() {
       {off ? (
         <Card title="Your club keeps its records inside Boardroom">
           <p className="text-[#5C5A55]">{s.org.name} has chosen not to share board records with personal AI assistants. Please use <a href="/boardroom/app/ask" className={link}>Ask the Club</a> inside Boardroom instead.</p>
+          {officer && <p className="mt-3 text-[#5C5A55]">As {s.can.manage ? 'an officer' : 'the GM'}, you can turn personal assistants on, and choose what they may read, under <a href="/boardroom/app/security#ai" className={link}>Security &amp; access</a>.</p>}
         </Card>
       ) : (
         <>
+          {/* Three paths, so a director knows before starting whether they can do this alone. */}
+          <section aria-labelledby="paths-h">
+            <h2 id="paths-h" className={T.section}>Which of these is you?</h2>
+            <ol className="mt-3 grid gap-4 md:grid-cols-3">
+              <li className="flex flex-col rounded-xl border border-[#E4DDD0] bg-white p-5">
+                <p className="text-[13px] font-semibold text-[#7A5C2E]">Path 1</p>
+                <h3 className="mt-1 text-[17px] font-semibold text-[#0B1B2B]">Connect my personal account</h3>
+                <p className="mt-2 flex-1 text-[15px] text-[#5C5A55]">You pay for ChatGPT or Claude yourself (Claude Free, Pro or Max; a personal ChatGPT plan that offers custom MCP servers). You add Boardroom on your own in a few minutes.</p>
+                <p className="mt-3 flex flex-wrap gap-x-4 text-[15px] font-semibold"><a href="#setup-claude" className={link}>Claude steps</a><a href="#setup-chatgpt" className={link}>ChatGPT steps</a></p>
+              </li>
+              <li className="flex flex-col rounded-xl border border-[#E4DDD0] bg-white p-5">
+                <p className="text-[13px] font-semibold text-[#7A5C2E]">Path 2</p>
+                <h3 className="mt-1 text-[17px] font-semibold text-[#0B1B2B]">Ask my organization’s administrator</h3>
+                <p className="mt-2 text-[15px] text-[#5C5A55]">Your ChatGPT or Claude comes through work, so someone else controls connectors:</p>
+                <ul className="mt-2 flex-1 list-disc space-y-1.5 pl-5 text-[15px] text-[#5C5A55]">
+                  <li><b>ChatGPT Business or Enterprise:</b> a workspace owner or admin decides whether members may add custom connectors, and may need to add and publish Boardroom for the workspace first.</li>
+                  <li><b>Claude Team or Enterprise:</b> an organization owner adds it under <b>Organization settings → Connectors</b>. You then click <b>Connect</b> and sign in with your own email.</li>
+                </ul>
+                <p className="mt-3 text-[14px] text-[#6B675F]">{demo ? 'On your own club, send them the Boardroom address from this page.' : 'Send them the address under “First, copy this address” below. You still sign in as yourself.'}</p>
+              </li>
+              <li className="flex flex-col rounded-xl border border-[#E4DDD0] bg-white p-5">
+                <p className="text-[13px] font-semibold text-[#7A5C2E]">Path 3</p>
+                <h3 className="mt-1 text-[17px] font-semibold text-[#0B1B2B]">Use Ask the Club here</h3>
+                <p className="mt-2 flex-1 text-[15px] text-[#5C5A55]">No outside account and no setup. Ask the same questions inside Boardroom and get the same quoted, checked answers.</p>
+                <p className="mt-3 text-[15px] font-semibold"><a href="/boardroom/app/ask" className={link}>Open Ask the Club</a></p>
+              </li>
+            </ol>
+          </section>
+
           <section aria-label="Choose your assistant" className="grid gap-6 md:grid-cols-2">
             {PROVIDERS.map((p) => (
               <div key={p.key} className="flex flex-col rounded-xl border border-[#E4DDD0] bg-white p-6">
@@ -196,8 +231,9 @@ export default async function Connect() {
         </ul>
       </Card>
 
-      <Card title="Club setting: how much may personal AI read?">
-        <ConnectorSetting initial={mode} canEdit={s.can.manage} demo={demo} />
+      <Card title="Club setting: what may personal AI read?">
+        <p className="text-[#3F3D39]"><b>{describePolicy(policy)}.</b></p>
+        <p className="mt-2 text-[14px] text-[#6B675F]">{officer ? <>Change it under <a href="/boardroom/app/security#ai" className={link}>Security &amp; access</a>.</> : 'The president, secretary or GM chooses this for the club.'} Whatever the setting, executive-session records, draft minutes, unapproved financials and how anyone voted are never shared with any AI.</p>
       </Card>
 
       <p className="border-t border-[#E4DDD0] pt-5 text-[15px] text-[#5C5A55]">Connecting is optional. Boardroom works fully without an outside assistant, and <a href="/boardroom/app/ask" className={link}>Ask the Club</a> answers the same questions right here.</p>

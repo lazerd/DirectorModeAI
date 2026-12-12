@@ -42,7 +42,8 @@ export default async function Governance({ searchParams }: { searchParams: { s?:
             <div className="max-h-[560px] space-y-3 overflow-y-auto pr-1">
               {[...groups.entries()].map(([g, xs]) => (
                 <div key={g}>
-                  <p className="text-[13px] font-semibold text-[#7A5C2E]">{g}</p>
+                  {/* A group that is just one section of the same name (the Preamble) gets one heading, not two. */}
+                  {!(xs.length === 1 && xs[0].heading.trim().toLowerCase() === g.trim().toLowerCase()) && <p className="text-[13px] font-semibold text-[#7A5C2E]">{g}</p>}
                   <ul>{xs.map((x) => <li key={x.id}><a href={`?s=${x.id}${q ? `&q=${encodeURIComponent(q)}` : ''}`} className={`flex min-h-[44px] items-center rounded-md px-2 py-1.5 text-[15px] lg:min-h-[36px] ${sel?.id === x.id ? 'bg-[#F3EAD9] font-semibold' : 'hover:bg-[#FBF9F5]'}`}>{x.heading}</a></li>)}</ul>
                 </div>
               ))}

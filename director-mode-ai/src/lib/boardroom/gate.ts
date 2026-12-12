@@ -8,6 +8,7 @@
 import { cleanAi, cleanAnswers, cleanCategorySource, motionSubject, wordingKey } from './elements';
 import { cleanAiNumbers, cleanFigureConfirmations } from './numbers';
 import { cleanBorrowing } from './borrowing';
+import { cleanFactConfirmations, cleanFactValues } from './facts';
 import { transitionBlockers, type Category, type Preflight, type PreflightInput } from './preflight';
 import type { Method } from './rules';
 
@@ -40,8 +41,20 @@ const WHAT: Record<Transition, string> = {
   record_floor: 'this vote is recorded (propose it as a motion and resolve these first)', close: 'a binding result is recorded', connector: 'relying on who decides',
 };
 
+/**
+ * Round 8: every step past a draft requires "Authority confirmed": no unresolved interpretation (transitionBlockers),
+ * every applicable material fact confirmed by a person for exactly what is shown, no Classify disagreement, and
+ * any required review recorded. "Likely decision maker" and "Needs review" both keep the motion where it is.
+ */
+export function authorityBlockers(pf: Pick<Preflight, 'route' | 'decision'> & Partial<Preflight>, motion: { status?: string | null; restricted?: boolean | null } | null): string[] {
+  const out = transitionBlockers(pf, motion);
+  const a = pf.authority;
+  if (a && a.state !== 'confirmed') for (const r of a.reasons.length ? a.reasons : [a.label]) if (!out.includes(r)) out.push(r);
+  return out;
+}
+
 export function gateTransition(t: Transition, pf: Pick<Preflight, 'route' | 'decision'> & Partial<Preflight>, motion: { status?: string | null; restricted?: boolean | null } | null): GateResult {
-  const blockers = transitionBlockers(pf, motion);
+  const blockers = authorityBlockers(pf, motion);
   if (!blockers.length) return { ok: true, outcome: 'proceed', blockers, message: null };
   const message = `Resolve this before ${WHAT[t]}: ${blockers.join(' ')}`;
   if (t === 'save') return { ok: true, outcome: 'draft_only', blockers, message };
@@ -58,7 +71,7 @@ export type StoredMotion = { category: string; amount_cents: number | null; para
  * The preflight input for a motion as stored. The AI's elements and figures count only if they were read
  * for this exact wording; a confirmed figure reading counts only for the wording it was confirmed on
  * (runPreflight checks the basis); answers are cleaned. Fields a client might add (a stored preflight, a
- * status, "authority clear") are never read.
+ * status, "authority confirmed") are never read.
  */
 export function preflightInputFromMotion(m: StoredMotion, ctx: MotionContext): PreflightInput {
   const fresh = !!m.params?.ai_for && m.params.ai_for === wordingKey(m.title, m.body);
@@ -69,5 +82,14 @@ export function preflightInputFromMotion(m: StoredMotion, ctx: MotionContext): P
     aiElements: fresh ? cleanAi(m.params.ai_elements) : null, directorNames: ctx.directorNames, borrowing: cleanBorrowing(m.params?.borrowing),
     categorySource: cleanCategorySource(m.params?.category_source), aiNumbers: fresh ? cleanAiNumbers(m.params?.ai_numbers) : null,
     figures: cleanFigureConfirmations(m.params?.figures),
+    factValues: cleanFactValues(m.params?.fact_values), factConfirmations: cleanFactConfirmations(m.params?.facts),
+    legalReviewDone: legalReviewOnFile(m.params?.legal_review),
   };
+}
+
+/** A recorded legal review with every item filled in (motions.ts recordLegalReview refuses an incomplete one). */
+function legalReviewOnFile(r: any): boolean {
+  if (!r || typeof r !== 'object' || !r.notes || typeof r.notes !== 'object') return false;
+  const v = Object.values(r.notes as Record<string, unknown>);
+  return v.length > 0 && v.every((x) => typeof x === 'string' && x.trim().length > 0);
 }

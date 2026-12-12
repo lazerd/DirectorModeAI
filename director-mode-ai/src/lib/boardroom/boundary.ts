@@ -14,6 +14,8 @@
  * otherwise shareable text (approved minutes, decision excerpts, papers) are taken out by aiSafeText.
  */
 
+import { legacyConnectorMode } from './aiPolicy';
+
 /* ---------------- people and roles ---------------- */
 
 export type RoleLike = { role: string; voting: boolean; committee?: string | null; term_start: string; term_end: string | null };
@@ -69,11 +71,12 @@ export const CONNECTOR_MODES: { key: ConnectorMode; title: string; detail: strin
   { key: 'governance_finance', title: 'Personal AI: governance and approved financial summaries', detail: 'Everything above, plus the treasurer-approved Treasurer’s Brief, capital plan and peer benchmarks, for people whose role can see financials.' },
 ];
 
-/** The club's choice. Real clubs start with governance records only; the demo club shows everything. */
+/**
+ * The club's choice, derived from its AI permissions (aiPolicy.ts). Real clubs start with personal assistants
+ * OFF (12/12/26 security build); the demo club shows them working. "Records only" closes the connector too.
+ */
 export function connectorMode(org: { is_demo?: boolean; settings?: Record<string, any> | null }): ConnectorMode {
-  const v = org.settings?.ai_connector;
-  if (v === 'boardroom_only' || v === 'governance' || v === 'governance_finance') return v;
-  return org.is_demo ? 'governance_finance' : 'governance';
+  return legacyConnectorMode(org);
 }
 
 export type AiViewer = { orgId: string; can: Pick<Caps, 'finance' | 'restricted'>; channel: AiChannel; mode: ConnectorMode };
@@ -151,7 +154,27 @@ export function redactForAi(body: string): string {
  * voter's stated reasons do not. This is deterministic: it doesn't depend on the model behaving.
  */
 export const VOTES_REDACTED = 'Individual voting choices are not available to Boardroom’s AI';
-export const VOTES_PROMPT_RULE = 'Individual voting choices (who voted yes, no or abstained, roll calls, who dissented and why) are never in your sources and must never be stated or guessed. Give the recorded count only, for example "by a vote of 7–1", and say: "Individual voting choices are unavailable to Ask." Passages about individual votes were removed before you saw the record, so never say the minutes or records contain no reasons, names or details about a vote: say those details are unavailable to Ask.';
+export const VOTES_PROMPT_RULE = 'Individual voting choices (who voted yes, no or abstained, roll calls, who dissented and why) are never in your sources and must never be stated or guessed. Give the recorded count only, for example "by a vote of 7–1". Only when the question asks who voted which way, how a named director voted, or why someone dissented, or when a passage you quote shows that individual votes were removed, also say: "Individual voting choices are unavailable to Ask." Otherwise leave that sentence out. Passages about individual votes were removed before you saw the record, so never say the minutes or records contain no reasons, names or details about a vote: say those details are unavailable to Ask.';
+
+/** The sentence Ask adds when individual votes were withheld from it. */
+export const VOTES_NOTE = 'Individual voting choices are unavailable to Ask.';
+const VOTES_NOTE_RE = /\s*Individual voting choices are (?:unavailable|not available) (?:to Ask|through this connector|to Boardroom’s AI)\.?/g;
+/** A question about who voted which way, or why: the restriction on individual votes is part of the answer. */
+const ASKS_ABOUT_VOTERS_RE = /\b(?:who\s+(?:voted|opposed|dissented|abstained|objected|supported|was\s+(?:against|opposed|in\s+favou?r))|how\s+(?:did\s+)?(?:each|every|the\s+(?:directors|board\s+members)|(?!the\s+(?:board|club|members)\b|members\b)[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\s+vote\b|which\s+directors?\b[^?]*\b(?:vot|oppos|dissent|abstain|support)|roll[\s-]?call|individual\s+vot|\bvot(?:e|ed|ing)\s+(?:no|yes|nay|aye|against|in\s+favou?r)\b|names?\s+of\s+(?:the\s+)?(?:directors|voters|dissenters)|dissent\w*|(?:why|reason\w*)\b[^?]*\b(?:voted|opposed|against|dissent\w*|abstain\w*|the\s+no\s+votes?))/i;
+
+/**
+ * Does withholding individual votes materially affect this answer? Yes when the question asks who voted
+ * which way (or why), or when a quoted passage carries the redaction marker. A request to quote a passage
+ * that never named anyone's vote doesn't need the explanation.
+ */
+export function votesNoteMaterial(question: string, quotes: string[] = []): boolean {
+  return ASKS_ABOUT_VOTERS_RE.test(question) || quotes.some((q) => q.includes(VOTES_REDACTED));
+}
+
+/** Drops the "unavailable to Ask" sentence from a piece of an answer, tidying the spacing it leaves. */
+export function dropVotesNote(text: string): string {
+  return text.replace(VOTES_NOTE_RE, '').replace(/[ \t]{2,}/g, ' ').trim();
+}
 
 const NUMW = '(?:\\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|zero|no)';
 const TALLY_WORD = '(?:in\\s+favou?r|opposed|against|abstaining|abstained|abstentions?|recused|recusals?|yes|no|ayes?|nays?|yeas?|for|votes?\\s+(?:for|against|in\\s+favou?r))';

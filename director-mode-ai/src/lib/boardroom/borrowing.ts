@@ -45,6 +45,9 @@ export type BorrowingCheck = {
   reasons: string[];
   /** Wording vs answers, each stated in full. */
   conflicts: string[];
+  /** Round 8: the draw itself and the fees added to the principal; amount_cents (peak new principal) is their sum. */
+  draw_cents?: number | null;
+  financed_fees_cents?: number;
 };
 
 /** The exception a borrowing rule carries: explicit params, or read from the verified quote ("except under an operating line of credit … ($100,000) outstanding"). */
@@ -118,7 +121,18 @@ export type TextBorrowing = {
   unplaced: string[];
   /** Every figure the wording gives for each balance: two different ones is a conflict in the wording itself. */
   all: { outstanding_cents: number[]; after_cents: number[] };
+  /**
+   * Round 8: fees the lender adds to the principal ("a $1,000 arrangement fee added to the loan principal"). They
+   * are borrowed too, so they count toward what is outstanding. A fee paid separately is not.
+   */
+  financed: { cents: number; said: string }[];
 };
+/** A lender's fee, charge or cost. */
+const FEE_WORD = /\b(?:fees?|charges?|costs?|points?|premiums?|commissions?)\b/i;
+/** Added to what is borrowed: "added to the loan principal", "rolled into the loan", "financed", "capitalized". */
+const FINANCED = /\b(?:add\w*|roll\w*|financ\w*|capitali[sz]\w*|includ\w*|built|wrapp\w*|fold\w*)\b[^.;]{0,60}\b(?:principal|loan|balance|amount\s+(?:borrowed|drawn|outstanding|financed)|the\s+(?:line|draw|advance))\b|\b(?:principal|loan\s+balance)\b[^.;]{0,30}\b(?:includ\w*|plus)\b|\bnot\s+(?:be\s+)?paid\s+separately\b/i;
+/** Paid on its own, not borrowed. */
+const PAID_SEPARATELY = /\b(?<!not\s(?:be\s)?)(?:paid|payable)\s+(?:separately|in\s+cash|up\s*front|at\s+closing\s+from|from\s+(?:operating|club|reserve))|\bnot\s+(?:be\s+)?(?:added|financed|rolled|capitali[sz]ed)\b/i;
 
 /**
  * What the wording itself says about the four facts. Only sentences about borrowing or a balance owed count.
@@ -131,6 +145,7 @@ export function borrowingFactsFromText(text: string): TextBorrowing {
   let amount: number | null = null;
   const draws: { cents: number; s: string }[] = [];
   const unplaced: string[] = [];
+  const financed: { cents: number; said: string }[] = [];
   const strip = (x: string) => x.replace(/[.!?;]+$/, '');
   const add = (k: 'outstanding_cents' | 'after_cents', v: number, s: string) => {
     if (!all[k].includes(v)) all[k].push(v);
@@ -149,6 +164,11 @@ export function borrowingFactsFromText(text: string): TextBorrowing {
     }
     if (ZERO_BALANCE.test(s) && (LINE.test(s) || BORROW_WORDS.test(s) || !OTHER_BALANCE.test(s))) add('outstanding_cents', 0, s);
     for (const m of moneyInText(s)) {
+      // A fee the lender adds to the principal is borrowed with the draw; one paid separately is neither.
+      if (FEE_WORD.test(s.slice(m.end ?? 0, (m.end ?? 0) + 40)) && !m.role) {
+        if (FINANCED.test(s) && !PAID_SEPARATELY.test(s)) { financed.push({ cents: m.cents, said: strip(s) }); continue; }
+        if (PAID_SEPARATELY.test(s)) continue;
+      }
       if (m.role === 'outstanding') add('outstanding_cents', m.cents, s);
       else if (m.role === 'after') add('after_cents', m.cents, s);
       else if (!m.perUnit && (DRAW_VERB.test(s) || ((LINE.test(s) || BORROW_WORDS.test(s)) && !BALANCE_VERB.test(s)))) draws.push({ cents: m.cents, s });
@@ -158,7 +178,7 @@ export function borrowingFactsFromText(text: string): TextBorrowing {
   // Several draws named ("now and another … in March", "a second draw of"): all of them count toward what is outstanding at any time.
   const several = draws.length > 1 && draws.some((d) => DRAW_VERB.test(d.s) && MORE_DRAWS.test(d.s));
   amount = draws.length ? (several ? draws.reduce((a, d) => a + d.cents, 0) : draws[0].cents) : null;
-  return { facts, said, amount_cents: amount, draws: several ? draws.map((d) => d.cents) : [], all, unplaced };
+  return { facts, said, amount_cents: amount, draws: several ? draws.map((d) => d.cents) : [], all, unplaced, financed };
 }
 
 /** Normalize the borrowing answers sent from a form or stored on a motion. */
@@ -206,10 +226,15 @@ export function borrowingCheck(input: { text: string; amount_cents?: number | nu
   const ans = cleanBorrowing(input.facts);
   const ai = cleanBorrowing(input.ai);
   // The draw: the field, unless the wording names several draws that add up to more (the field is one of them).
-  const amount = input.amount_cents != null && fromText.draws.length > 1 && fromText.draws.includes(input.amount_cents) ? Math.max(input.amount_cents, fromText.amount_cents ?? 0)
+  const drawn = input.amount_cents != null && fromText.draws.length > 1 && fromText.draws.includes(input.amount_cents) ? Math.max(input.amount_cents, fromText.amount_cents ?? 0)
     : input.amount_cents ?? fromText.amount_cents ?? null;
+  // Fees added to the principal are borrowed too: the principal the draw puts outstanding is draw + financed fees
+  // (unless the amount field already includes them).
+  const fees = fromText.financed.reduce((a, f) => a + f.cents, 0);
+  const amount = drawn == null ? (fees || null) : fees && fromText.amount_cents != null && drawn === fromText.amount_cents + fees ? drawn : drawn + fees;
   const conflicts: string[] = [];
   const notes: string[] = [];
+  if (fees && drawn != null) notes.push(`The lender adds ${joinAnd(fromText.financed.map((f) => fmtUsd(f.cents)))} in fees to the principal, so the draw puts ${fmtUsd(amount!)} of principal outstanding (${fmtUsd(amount! - fees)} drawn + ${fmtUsd(fees)} financed fees).`);
   if (fromText.draws.length > 1) notes.push(`The motion names ${fromText.draws.length} draws (${joinAnd(fromText.draws.map(fmtUsd))}); together they are ${fmtUsd(fromText.draws.reduce((a, b) => a + b, 0))} outstanding at once.`);
   const merge = <T extends YesNo>(k: 'existing_line' | 'ordinary', show: (v: T) => string): Fact<T> => {
     const w = (fromText.facts as any)[k] as T | null | undefined;
@@ -287,7 +312,7 @@ export function borrowingCheck(input: { text: string; amount_cents?: number | nu
   if (ordinary.value === 'no') reasons.push(`it is ${yesNoText.ordinary.no}`);
   const isOver = after.value != null ? after.value > ex.cap_cents : amount != null && amount > ex.cap_cents;
   if (isOver) reasons.push(after.value != null ? `it would leave ${fmtUsd(after.value)} outstanding, above the ${cap} limit` : `the ${fmtUsd(amount!)} alone is above the ${cap} limit`);
-  if (isOver && notes.length) reasons.push(notes[0].replace(/\.$/, '').replace(/^The motion names/, 'the motion names'));
+  if (isOver && notes.length) reasons.push(notes[0].replace(/\.$/, '').replace(/^The motion names/, 'the motion names').replace(/^The lender/, 'the lender'));
   const missing: BorrowingQuestion[] = [];
   if (existing.value == null) missing.push('existing_line');
   if (ordinary.value == null) missing.push('ordinary');
@@ -295,7 +320,7 @@ export function borrowingCheck(input: { text: string; amount_cents?: number | nu
 
   const rule6 = `${cite ? `${cite} ` : 'The bylaws '}let${cite ? 's' : ''} the board borrow without the members only under an operating line of credit for ${ex.purpose}, up to ${cap} outstanding at any time.`;
   const facts = { existing_line: existing, ordinary, outstanding_cents: outstanding, after_cents: after };
-  const base = { cap_cents: ex.cap_cents, ref, amount_cents: amount, facts, missing, reasons, conflicts };
+  const base = { cap_cents: ex.cap_cents, ref, amount_cents: amount, facts, missing, reasons, conflicts, draw_cents: drawn, financed_fees_cents: fees };
   if (conflicts.length) return { ...base, result: 'conflict', headline: 'Not settled: the motion and the borrowing answers disagree', message: `${conflicts.join(' ')} ${rule6}` };
   if (reasons.length) {
     return { ...base, result: 'outside', headline: 'Outside the operating-line exception',

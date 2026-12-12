@@ -99,7 +99,20 @@ export function AssignmentsTable({ rows, focus, initial }: { rows: AssignmentRow
 
   return (
     <div>
-      <div role="tablist" aria-label="Show assignments" className="-mx-1 mb-4 flex gap-1 overflow-x-auto px-1 pb-1">
+      {/* Phone: one dropdown, so no chip is cut off at the screen edge. Tablet and up: the chips, wrapping if needed. */}
+      <div className="mb-4 flex items-center gap-2 md:hidden">
+        <label htmlFor="assign-filter" className="text-sm font-semibold text-[#55534E]">Show</label>
+        <select id="assign-filter" value={filter} onChange={(e) => setFilter(e.target.value as FilterKey)}
+          className="min-h-[44px] min-w-0 flex-1 rounded-lg border border-[#CFC6B5] bg-white px-3 text-base font-semibold text-[#0B1B2B] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#B08D57]">
+          {FILTERS.map((f) => <option key={f.key} value={f.key}>{f.label} ({count(f.key)})</option>)}
+        </select>
+        {filter !== 'overdue' && count('overdue') > 0 && (
+          <button type="button" onClick={() => setFilter('overdue')} className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-lg bg-[#F8E6E1] px-3 text-sm font-semibold text-[#8E3A28]">
+            Overdue <span className="tabular-nums">{count('overdue')}</span>
+          </button>
+        )}
+      </div>
+      <div role="tablist" aria-label="Show assignments" className="mb-4 hidden flex-wrap gap-1 md:flex">
         {FILTERS.map((f) => {
           const on = f.key === filter;
           return (
@@ -135,7 +148,7 @@ export function AssignmentsTable({ rows, focus, initial }: { rows: AssignmentRow
                     <span className="col-start-2 row-span-2 row-start-2 self-end justify-self-end md:col-start-5 md:row-span-1 md:row-start-1 md:self-center">
                       {r.action === 'attach' ? <button type="button" className={actionBtn} onClick={() => setOpenId(r.id)} aria-controls={`a-${r.id}-detail`}>Attach</button>
                         : r.action === 'update' && r.update ? r.update
-                        : <button type="button" className={actionBtn} onClick={() => toggle(r.id)} aria-expanded={open}>{open ? 'Close' : 'View'}</button>}
+                        : <button type="button" className={actionBtn} onClick={() => toggle(r.id)} aria-expanded={open}>{open ? 'Collapse' : 'View'}</button>}
                     </span>
                   </div>
                   <div id={`a-${r.id}-detail`} hidden={!open} className="border-t border-[#EFE9DE] px-4 pb-6 pt-4 md:px-6 md:pl-[2.75rem]">

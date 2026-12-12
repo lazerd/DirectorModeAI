@@ -178,10 +178,13 @@ describe.each(['native', 'connector'] as const)('retrieval for %s AI', (channel)
 });
 
 describe('the club decides what personal AI may read', () => {
-  test('defaults: a real club starts at governance records only; the sample club shows everything', () => {
-    expect(connectorMode({ is_demo: false, settings: {} })).toBe('governance');
+  // 12/12/26 security build: personal-assistant connections start OFF for real clubs (aiPolicy.ts).
+  test('defaults: a real club starts with personal assistants off; the sample club shows them working', () => {
+    expect(connectorMode({ is_demo: false, settings: {} })).toBe('boardroom_only');
     expect(connectorMode({ is_demo: true, settings: {} })).toBe('governance_finance');
-    expect(connectorMode({ is_demo: false, settings: { ai_connector: 'nonsense' } })).toBe('governance');
+    expect(connectorMode({ is_demo: false, settings: { ai_connector: 'nonsense' } })).toBe('boardroom_only');
+    // A club that chose under the older single setting keeps its choice.
+    expect(connectorMode({ is_demo: false, settings: { ai_connector: 'governance' } })).toBe('governance');
   });
   test('Boardroom AI only: the connector gets nothing; the in-app Ask still works', () => {
     const c = viewerFor('pres@x.org', 'connector', 'boardroom_only')!.v;

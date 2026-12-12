@@ -111,6 +111,14 @@ export const DEMO_RULES: RuleRow[] = [
     quote: 'The number of Regular Memberships shall not exceed three hundred sixty (360). The number of Associate Memberships shall not exceed forty (40) in any calendar year. Neither limit may be raised without the approval of the members under Section 12.3.',
   },
   {
+    // §5.5: the voting unit (one vote per Regular Membership). Round 8: a counted ballot per adult changes it, a
+    // change to members' voting rights only the members can approve (§12.3(d)); preflight asks first whether each ballot counts on its own.
+    key: 'voting_unit', label: 'Members’ voting unit', route: 'members', status: 'verified',
+    params: { voting_unit: 'membership', member_threshold: 'a majority of the votes cast, with votes cast equal to at least 40% of the Regular Memberships', member_vote: AMEND_MEMBER_VOTE, also_section_refs: [`${A.amend} › Section 12.3 Amendments Requiring Member Approval`] },
+    section_ref: `${A.meetings} › Section 5.5 Voting Rights`,
+    quote: 'Each Regular Membership in good standing is entitled to one vote on each matter submitted to a vote of the members.',
+  },
+  {
     // §12.3: bylaw topics only the members can change, whatever the motion calls itself ("policy", "interpretation").
     key: 'bylaw_member_topics', label: 'Amendments requiring member approval', route: 'members', status: 'verified',
     params: { member_topics: ['a', 'b', 'c', 'd', 'e'], member_threshold: 'a majority of the votes cast, with votes cast equal to at least 40% of the Regular Memberships', member_vote: AMEND_MEMBER_VOTE },

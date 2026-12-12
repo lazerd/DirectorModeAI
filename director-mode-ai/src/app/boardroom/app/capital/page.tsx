@@ -4,7 +4,7 @@ import { capitalSnapshot } from '@/lib/boardroom/brief';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { DUE_LABEL, dueStatus, knownPaymentMonths, parseMonthYear, remainingLife } from '@/lib/boardroom/reserve';
 import { METRIC_REFERENCE } from '@/lib/boardroom/finance';
-import { Badge, Card, PageHead, usd } from '@/components/boardroom/kit';
+import { Badge, Card, Disclosure, PageHead, usd } from '@/components/boardroom/kit';
 import { CapitalPlanner, ComponentEditor, ReserveSettingsForm, type Known } from '@/components/boardroom/CapitalClient';
 import { orgRules } from '@/lib/boardroom/motions';
 import { memberApprovalNote } from '@/lib/boardroom/preflight';
@@ -47,7 +47,12 @@ export default async function Capital() {
       </Card>
 
       <Card title={`Components (${comps.length})`} action={canEdit ? <ComponentEditor c={null} /> : null}>
-        <p className="mb-4 text-sm leading-relaxed text-[#55534E]">“Past rated life” means the install year plus the expected life has passed. That’s a calendar estimate, not proof the work is needed now: a component can outlast its rating, or fail early. Only an inspection (entered as “years left”) confirms it. The projection schedules past-life items in {cap.planYear} until someone records a condition check.</p>
+        <div className="mb-4">
+          <p className="text-sm text-[#55534E]">Rated life is an estimate. Inspection determines actual condition.</p>
+          <Disclosure summary="How useful life works">
+            <p className="max-w-prose text-sm leading-relaxed text-[#55534E]">“Past rated life” means the install year plus the expected life has passed. That’s a calendar estimate, not proof the work is needed now: a component can outlast its rating, or fail early. Only an inspection (entered as “years left”) confirms it. The projection schedules past-life items in {cap.planYear} until someone records a condition check.</p>
+          </Disclosure>
+        </div>
         {/* Phones: one card per component instead of a sideways-scrolling table. */}
         <ul className="divide-y divide-[#EFE9DE] rounded-lg border border-[#EFE9DE] sm:hidden">
           {comps.map((c: any) => {
@@ -59,7 +64,8 @@ export default async function Capital() {
                   <p className="shrink-0 font-semibold tabular-nums">{usd(c.cost_cents)}</p>
                 </div>
                 <p className="text-[13px] text-[#6B675F]">{c.category}{c.cost_source ? ` · ${c.cost_source}` : ''}{c.cost_year ? ` · ${c.cost_year} dollars` : ''}</p>
-                <div className="flex flex-wrap items-center gap-2"><Badge tone={DUE_TONE[ds]}>{DUE_LABEL[ds]}</Badge><Badge tone={c.condition === 'critical' || c.condition === 'poor' ? 'red' : c.condition === 'fair' ? 'amber' : 'green'}>{c.condition}</Badge></div>
+                {/* One factual label when the status already names the condition ("Past rated life · Poor condition"); otherwise status and condition side by side. */}
+                <div className="flex flex-wrap items-center gap-2"><Badge tone={DUE_TONE[ds]}>{DUE_LABEL[ds]}</Badge>{ds !== 'past_life_poor' && <Badge tone={c.condition === 'critical' || c.condition === 'poor' ? 'red' : c.condition === 'fair' ? 'amber' : 'green'}>{`${String(c.condition).charAt(0).toUpperCase()}${String(c.condition).slice(1)} condition`}</Badge>}</div>
                 <p className="text-sm tabular-nums text-[#3F3D39]">Installed {c.install_year} · {c.useful_life}-year life · {c.remaining_life_override != null ? `${left} years left (inspected)` : `${left} years left`}</p>
                 {canEdit && <ComponentEditor c={c} />}
               </li>

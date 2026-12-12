@@ -86,7 +86,12 @@ export function CapitalPlanner({ plan: base, components, defaultQuote, settings,
         <p className="min-w-0 text-sm sm:text-base"><span className="text-[#6B675F]">Showing</span> <b>{scenario}</b></p>
         <div className="flex flex-col items-start gap-1 sm:items-end">
           <Segmented label="Scenario" value={view} onChange={(v) => setView(v as View)} options={[['saved', 'Saved plan'], ['quote', 'With quote', !hasQuote], ['compare', 'Compare', !hasQuote]]} />
-          {!hasQuote && <p className="text-[13px] text-[#6B675F]">Run a quote in question 1 to compare.</p>}
+          {!hasQuote && (
+            <p className="text-[13px] text-[#6B675F]">
+              <a href="#q1" onClick={(e) => { e.preventDefault(); document.getElementById('q1')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); setTimeout(() => document.getElementById('q1-quote')?.focus({ preventScroll: true }), 350); }}
+                className="inline-flex min-h-[44px] items-center font-semibold text-[#7A5C2E] underline underline-offset-2 hover:text-[#0B1B2B] sm:min-h-0">Enter a quote in question 1</a>{' '}to turn on With quote and Compare.
+            </p>
+          )}
         </div>
       </div>
 
@@ -117,12 +122,12 @@ export function CapitalPlanner({ plan: base, components, defaultQuote, settings,
 
       <Chart a={comparing ? base : plan} b={comparing ? plan : null} mA={comparing ? mBase! : m} mB={comparing ? m : null} projectMonth={projectMonth} settings={settings} tag={tag} />
 
-      <section className="rounded-xl border border-[#E4DDD0] bg-white">
+      <section id="q1" className="scroll-mt-28 rounded-xl border border-[#E4DDD0] bg-white lg:scroll-mt-24">
         <Head n={1} title="Can we afford this one project today?" />
         <div className="grid gap-6 p-4 sm:p-6 lg:grid-cols-5">
           <div className="space-y-3 lg:col-span-2">
             <div className="grid grid-cols-2 gap-3">
-              <Field label="Project quote ($)"><input inputMode="decimal" className={inputCls} value={f.quote} onChange={(e) => { const q = e.target.value; const id = guess(components, Math.round(Number(q.replace(/[$,]/g, '')) * 100) || 0) || f.component_id; setF({ ...f, quote: q, component_id: id }); }} /></Field>
+              <Field label="Project quote ($)"><input id="q1-quote" inputMode="decimal" className={inputCls} value={f.quote} onChange={(e) => { const q = e.target.value; const id = guess(components, Math.round(Number(q.replace(/[$,]/g, '')) * 100) || 0) || f.component_id; setF({ ...f, quote: q, component_id: id }); }} /></Field>
               <Field label="Collect over (months)"><input inputMode="numeric" className={inputCls} value={f.months} onChange={(e) => setF({ ...f, months: e.target.value })} /></Field>
             </div>
             <Field label="Is this work already in the plan?" hint="Pick the component it replaces so it is counted once, not twice.">
@@ -346,7 +351,7 @@ function Monthly({ m, plan, scenario, assessmentMonth, setAssessmentMonth }: { m
     <section className="rounded-xl border border-[#E4DDD0] bg-white">
       <Head n={4} title="Does the floor hold month by month?" right={<span className="text-[13px] text-[#6B675F]">{scenario} · next 24 months</span>} />
       <div className="space-y-4 p-4 sm:p-6">
-        <p className="text-sm text-[#55534E]">The reserve policy says the floor applies at all times, and questions 2 and 3 only test year ends. Here the same plan is laid out month by month: contributions arrive as one twelfth of the year each month, each project is paid in its month, and the project is paid before that month’s contribution comes in.</p>
+        <p className="text-sm text-[#55534E]">The reserve policy says the floor applies at all times. Question 2 checks year ends; this checks every month of the next {m.rows.length} for the plan shown, the same monthly check question 3 runs for each way of paying. Contributions arrive as one twelfth of the year each month, each project is paid in its month, and the project is paid before that month’s contribution comes in.</p>
         {lo && (
           <p className={`text-base font-semibold ${m.passes ? 'text-[#2F5D45]' : 'text-[#8E3A28]'}`}>
             {m.passes
@@ -355,7 +360,7 @@ function Monthly({ m, plan, scenario, assessmentMonth, setAssessmentMonth }: { m
           </p>
         )}
         <div className={`rounded-lg border-l-4 px-4 py-3 text-sm ${m.resolved ? 'border-[#5B7B6A] bg-[#EEF4EF]' : 'border-[#C9962E] bg-[#FFFBF2]'}`}>
-          <p className="font-semibold">{m.resolved ? 'Project payment months are known.' : 'Intra-year timing is unresolved.'}</p>
+          <p className="font-semibold">{m.resolved ? 'Project payment months are known.' : 'Some project payment months are assumed.'}</p>
           {m.unresolved.map((u, i) => <p key={i} className="text-[13px] text-[#55534E]">{u}</p>)}
           <p className="text-[13px] text-[#55534E]">Contribution receipt dates are an assumption (annual ÷ 12). Confirm the billing schedule and the contractor’s payment terms before relying on this.</p>
         </div>
@@ -460,7 +465,7 @@ function Options({ plan, monthly, timing, approval, scenario }: { plan: ReserveP
               </div>
             )}
             <h3 className="pt-2 font-br-serif text-lg font-semibold text-[#0B1B2B]">Each option in detail</h3>
-            <div className="grid gap-4 lg:grid-cols-2">{plan.options.map((o) => <OptionCard key={o.id} o={o} plan={plan} m={monthly(o.rows)} timing={timing} approval={approval} />)}</div>
+            <div className="grid gap-4 lg:grid-cols-2">{plan.options.map((o) => <OptionCard key={o.id} o={o} plan={plan} row={rows.find((x) => x.id === o.id)} timing={timing} approval={approval} />)}</div>
           </>
         )}
       </div>
@@ -545,9 +550,12 @@ function ComparisonTable({ rows, floor: floorCents }: { rows: ComparisonRow[]; f
   );
 }
 
-function OptionCard({ o, plan, m, timing, approval }: { o: PlanOption; plan: ReservePlan; m: MonthlyCheck; timing: MonthTiming; approval: Approval }) {
+/**
+ * One way of paying, expanded. Its result is the comparison row's verdict (reserveView optionVerdict): the
+ * same sentences the table's status and Ask are built from, so the card can never contradict them.
+ */
+function OptionCard({ o, plan, row, timing, approval }: { o: PlanOption; plan: ReservePlan; row?: ComparisonRow; timing: MonthTiming; approval: Approval }) {
   const [open, setOpen] = useState(false);
-  const last = plan.planYear + plan.years - 1;
   // The collection month chosen in question 4 against the first project this option actually pays.
   const when = o.oneTime > 0 ? assessmentTiming(o.rows, timing) : null;
   const summary = o.id === 'assessment' ? assessmentOnlySummary(o.oneTime, o.firstYearContribution, o.rows, timing) : o.summary;
@@ -567,18 +575,16 @@ function OptionCard({ o, plan, m, timing, approval }: { o: PlanOption; plan: Res
         {when?.first && <Row k={when.modeled ? 'First confirmed payment month' : 'First payment'} v={`${when.first.label}: ${when.first.name}${!when.modeled && when.beforeFirst === false ? ' (before the assessment arrives)' : ''}`} />}
       </div>
       {o.oneTime > 0 && <p className="mt-2 rounded-md bg-[#FFF8EC] px-3 py-2 text-[13px] text-[#8A5A00]">{approval.assessment ?? ASSESSMENT_FALLBACK}</p>}
-      <p className={`mt-3 rounded-md px-3 py-2 text-[13px] font-semibold ${o.check.passes ? 'bg-[#EEF4EF] text-[#2F5D45]' : 'bg-[#FBF1EE] text-[#8E3A28]'}`}>
-        {o.check.passes ? `Year ends checked: every year ${plan.planYear}–${last} closes at or above ${usd(plan.floor)}. Lowest: ${usd(o.check.minBalance)} in ${o.check.worstYear}.` : `Still short: lowest ${usd(o.check.minBalance)} in ${o.check.worstYear}.`}
-      </p>
-      {m.lowest && (
-        <p className={`mt-2 rounded-md px-3 py-2 text-[13px] ${m.passes ? 'bg-[#EEF4EF] text-[#2F5D45]' : 'bg-[#FBF1EE] text-[#8E3A28]'}`}>
-          <b>Year-end only{m.passes ? '' : ': does not hold during the year'}.</b>{' '}
-          {m.passes
-            ? `Month by month over the next 24 months the lowest point is ${usd(Math.min(m.lowest.low, m.lowest.end))} in ${m.lowest.label}, above the floor.`
-            : `Month by month, cash falls to ${usd(Math.min(m.lowest.low, m.lowest.end))} in ${m.lowest.label}, ${usd(m.floor - Math.min(m.lowest.low, m.lowest.end))} below the floor (${m.below.length} month${m.below.length === 1 ? '' : 's'} below). The policy says at all times, so this option needs the money in hand before the project is paid, or bridge financing.${approval.borrowing?.startsWith('Member approval required') ? ` ${approval.borrowing}` : ''}`}
-          {!m.resolved && ' Intra-year timing is unresolved: see question 4.'}
-        </p>
-      )}
+      {row && (() => {
+        const [lead, ...restSentences] = row.verdict.split(/(?<=\.)\s+/);
+        const tone = row.status === 'within' ? 'bg-[#EEF4EF] text-[#2F5D45]' : row.status === 'year_end_only' ? 'bg-[#FFF8EC] text-[#7A4F00]' : 'bg-[#FBF1EE] text-[#8E3A28]';
+        return (
+          <div className={`mt-3 rounded-md px-3 py-2 text-[13px] ${tone}`}>
+            <p><b>{lead}</b> {restSentences.join(' ')}{row.status === 'year_end_only' && approval.borrowing?.startsWith('Member approval required') ? ` ${approval.borrowing}` : ''}</p>
+            <p className="mt-1 tabular-nums text-[#55534E]">Lowest annual close {usd(row.annualLow)}{row.annualLowYear != null ? ` (${row.annualLowYear})` : ''} · Lowest cash within a month {usd(row.monthLow)}{row.monthLowWhen ? ` (${row.monthLowWhen})` : ''}</p>
+          </div>
+        );
+      })()}
       <button type="button" onClick={() => setOpen(!open)} className="mt-1 min-h-[44px] text-sm font-semibold text-[#7A5C2E] hover:underline">{open ? 'Hide the year-by-year check' : 'Show the year-by-year check'}</button>
       {open && <div className="mt-2"><Recon rows={o.rows} floor={plan.floor} show={plan.years} compact /></div>}
     </div>

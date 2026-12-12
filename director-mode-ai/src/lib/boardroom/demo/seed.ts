@@ -116,6 +116,56 @@ export function pt(date: string, time = '19:00'): string {
   return new Date(guess.getTime() - h * 3600_000).toISOString();
 }
 
+/** Approved minutes on the sample board. Every decision's source_excerpt must quote one of these exactly (seedExcerpts.test.ts). */
+export const DEMO_MINUTES: { date: string; title: string; body: string }[] = [
+  { date: '2022-06-14', title: 'Regular Board Meeting, June 14, 2022', body: `Present: Pat Rivera, Taylor Kim, Riley Chen, Lee Harmon, Jamie Fischer, Quinn Alvarez, Dana Whitfield, Robin Hale, Leslie Grant. Also present: Chris Walker (GM). A quorum was present.
+Court 8 pickleball conversion. Quinn Alvarez moved to convert Court 8 to permanent pickleball use with four pickleball courts. Taylor Kim seconded. Discussion covered tennis court capacity on weekend mornings and noise for neighbors on Briarwood Lane. The motion failed, 3 in favor, 5 opposed, 1 abstaining.
+Pool heater. The GM reported the pool heater was repaired under warranty. No action taken.
+The meeting adjourned at 8:52 pm.` },
+  { date: '2023-09-19', title: 'Regular Board Meeting, September 19, 2023', body: `Present: Pat Rivera, Jordan Lee, Morgan Ellis, Taylor Kim, Riley Chen, Sam Ortiz, Dana Whitfield, Robin Hale. Absent: Leslie Grant. Also present: Chris Walker (GM). A quorum was present.
+Junior program enrollment. Riley Chen moved that nonmembers may enroll in junior tennis and swim programs, limited to 30% of each program's roster, with members given a two-week priority registration window. Jordan Lee seconded. The motion carried, 7 in favor, 1 opposed.
+Reserve floor. Morgan Ellis moved that the club maintain a minimum capital reserve balance of $150,000 at all times, and that no capital project be approved that would take reserves below that floor without a funding plan. Robin Hale seconded. The motion carried unanimously, 8 in favor.
+The meeting adjourned at 9:05 pm.` },
+  // The original record behind each decision in the log (round 7: guest fee, 2025 dues, 2026 budget had none).
+  { date: '2024-10-08', title: 'Regular Board Meeting, October 8, 2024', body: `Present: all nine directors. Also present: Chris Walker (GM). A quorum was present.
+Guest fees. The GM reported guest visits up sharply over the summer. On motion duly made and seconded, the board set the guest fee at $15 per visit, with a limit of 6 visits per guest per season. The motion carried unanimously, 9 in favor.
+The meeting adjourned at 8:35 pm.` },
+  { date: '2024-11-12', title: 'Regular Board Meeting, November 12, 2024', body: `Present: all nine directors. Also present: Chris Walker (GM). A quorum was present.
+2025 dues. On motion duly made and seconded, the board increased annual dues by 4% effective January 1, 2025, to cover payroll and insurance increases. The increase is within the 5% the board may approve without a member vote. The motion carried, 7 in favor, 2 opposed.
+The meeting adjourned at 8:50 pm.` },
+  { date: '2025-11-18', title: 'Regular Board Meeting, November 18, 2025', body: `Present: all nine directors. Also present: Chris Walker (GM). A quorum was present.
+2026 budget. The treasurer presented the 2026 operating budget, with operating revenue of $2,180,000 and operating expenses of $1,960,000. On motion duly made and seconded, the board adopted the 2026 operating budget as presented by the treasurer. The motion carried unanimously, 9 in favor.
+The meeting adjourned at 8:44 pm.` },
+  { date: '2025-02-11', title: 'Regular Board Meeting, February 11, 2025', body: `Present: all nine directors. Also present: Chris Walker (GM). A quorum was present.
+Junior program enrollment. Following member feedback about waitlists, Riley Chen moved to reduce the nonmember cap in junior programs from 30% to 25% of each roster, effective with summer 2025 registration. Sam Ortiz seconded. The motion carried, 8 in favor, 1 opposed.
+Guest fees. The board reviewed the guest fee adopted October 8, 2024 and made no change.
+The meeting adjourned at 8:40 pm.` },
+  { date: '2025-08-12', title: 'Regular Board Meeting, August 12, 2025', body: `Present: Pat Rivera, Jordan Lee, Casey Brooks, Morgan Ellis, Taylor Kim, Riley Chen, Avery Stone. Absent: Sam Ortiz, Drew Patel. A quorum was present.
+GM spending authority. Morgan Ellis moved that the General Manager may approve unbudgeted purchases and contracts up to $7,500 each, reported to the board at its next meeting. Pat Rivera seconded. The motion carried, 7 in favor.
+Court 11 pickleball lines. Taylor Kim moved to add pickleball lines to Court 11 for shared use, with tennis priority before noon on weekends. Jordan Lee seconded. The motion carried, 6 in favor, 1 opposed.
+The meeting adjourned at 8:31 pm.` },
+  { date: '2026-05-14', title: 'Regular Board Meeting, May 14, 2026', body: `Present: all nine directors. Also present: Chris Walker (GM). A quorum was present.
+1. Call to order at 7:02 pm.
+2. Minutes. The minutes of April 9, 2026 were approved as distributed.
+3. GM report. Pool opening is set for May 23. Two lifeguards remain to be hired.
+4. Treasurer's report. Morgan Ellis reported first-quarter results close to budget, with repairs running ahead of plan.
+5. Swim team. The board received the swim team schedule for the summer season. No action taken.
+6. Court resurfacing. Taylor Kim reported that Courts 1–8 are past their resurfacing cycle, with cracking on Courts 3 and 6. Taylor Kim moved that the General Manager obtain three bids for acrylic resurfacing of Courts 1–8 and bring a recommendation to the board before the contract is awarded. Jordan Lee seconded. The motion carried, 7 in favor, 2 opposed. No contract was approved; the contract will come back to the board for a separate vote.
+7. Adjournment at 8:47 pm.` },
+  { date: '2026-03-10', title: 'Regular Board Meeting, March 10, 2026', body: `Present: all nine directors. Also present: Chris Walker (GM). A quorum was present.
+1. Call to order at 7:00 pm.
+2. GM report. Spring tennis clinics are full. The snack bar will reopen April 1.
+3. Executive session. The board went into executive session at 8:10 pm to consider a confidential member matter. Any action taken is recorded in the separate executive-session minutes.
+4. The board returned to open session at 8:35 pm.
+5. Adjournment at 8:41 pm.` },
+  { date: '2026-10-14', title: 'Regular Board Meeting, October 14, 2026', body: `Present: Pat Rivera, Jordan Lee, Casey Brooks, Morgan Ellis, Taylor Kim, Riley Chen, Drew Patel, Avery Stone. Absent: Sam Ortiz. Also present: Chris Walker (GM). A quorum was present.
+1. Call to order at 7:00 pm.
+2. Election of officers. At the annual meeting of members on October 13, 2026, Casey Brooks, Drew Patel and Avery Stone were re-elected to three-year terms as directors. As Section 8.1 requires at the first board meeting after the annual meeting, the directors present elected the officers for one-year terms, without objection: Pat Rivera, President; Jordan Lee, Vice President; Casey Brooks, Secretary; Morgan Ellis, Treasurer.
+3. Minutes. The minutes of September 9, 2026 were approved as distributed.
+4. 2027 pool season. Drew Patel moved to open the pool for the 2027 season on Saturday, May 22, 2027 and close it on Sunday, September 26, 2027, with lifeguards on duty during all open swim hours. Jordan Lee seconded. Riley Chen preferred closing after Labor Day weekend to reduce lifeguard costs. A roll-call vote was taken on the motion as circulated (version 1): Pat Rivera, Jordan Lee, Casey Brooks, Morgan Ellis, Taylor Kim, Drew Patel and Avery Stone voted yes; Riley Chen voted no; Sam Ortiz was absent. The motion carried, 7 in favor, 1 opposed.
+5. Adjournment at 8:22 pm.` },
+];
+
 export async function seedDemoBoard(bylawsText: string = OAK_VALLEY_BYLAWS) {
   const db = getSupabaseAdmin();
   const { data: olds } = await db.from('br_orgs').select('id').eq('slug', DEMO_SLUG).eq('is_demo', true);
@@ -176,54 +226,7 @@ export async function seedDemoBoard(bylawsText: string = OAK_VALLEY_BYLAWS) {
   (ruleRows ?? []).forEach((r: any, i: number) => log(new Date(new Date(ONBOARD('02', '09:30')).getTime() + i * 4 * 60_000).toISOString(), 'sec', 'rule_verified', r.id, { rule: r.key }));
 
   // Minutes (approved) and the decisions they record
-  const minutes = [
-    { date: '2022-06-14', title: 'Regular Board Meeting, June 14, 2022', body: `Present: Pat Rivera, Taylor Kim, Riley Chen, Lee Harmon, Jamie Fischer, Quinn Alvarez, Dana Whitfield, Robin Hale, Leslie Grant. Also present: Chris Walker (GM). A quorum was present.
-Court 8 pickleball conversion. Quinn Alvarez moved to convert Court 8 to permanent pickleball use with four pickleball courts. Taylor Kim seconded. Discussion covered tennis court capacity on weekend mornings and noise for neighbors on Briarwood Lane. The motion failed, 3 in favor, 5 opposed, 1 abstaining.
-Pool heater. The GM reported the pool heater was repaired under warranty. No action taken.
-The meeting adjourned at 8:52 pm.` },
-    { date: '2023-09-19', title: 'Regular Board Meeting, September 19, 2023', body: `Present: Pat Rivera, Jordan Lee, Morgan Ellis, Taylor Kim, Riley Chen, Sam Ortiz, Dana Whitfield, Robin Hale. Absent: Leslie Grant. Also present: Chris Walker (GM). A quorum was present.
-Junior program enrollment. Riley Chen moved that nonmembers may enroll in junior tennis and swim programs, limited to 30% of each program's roster, with members given a two-week priority registration window. Jordan Lee seconded. The motion carried, 7 in favor, 1 opposed.
-Reserve floor. Morgan Ellis moved that the club maintain a minimum capital reserve balance of $150,000 at all times, and that no capital project be approved that would take reserves below that floor without a funding plan. Robin Hale seconded. The motion carried unanimously, 8 in favor.
-The meeting adjourned at 9:05 pm.` },
-    // The original record behind each decision in the log (round 7: guest fee, 2025 dues, 2026 budget had none).
-    { date: '2024-10-08', title: 'Regular Board Meeting, October 8, 2024', body: `Present: all nine directors. Also present: Chris Walker (GM). A quorum was present.
-Guest fees. The GM reported guest visits up sharply over the summer. On motion duly made and seconded, the board set the guest fee at $15 per visit, with a limit of 6 visits per guest per season. The motion carried unanimously, 9 in favor.
-The meeting adjourned at 8:35 pm.` },
-    { date: '2024-11-12', title: 'Regular Board Meeting, November 12, 2024', body: `Present: all nine directors. Also present: Chris Walker (GM). A quorum was present.
-2025 dues. On motion duly made and seconded, the board increased annual dues by 4% effective January 1, 2025, to cover payroll and insurance increases. The increase is within the 5% the board may approve without a member vote. The motion carried, 7 in favor, 2 opposed.
-The meeting adjourned at 8:50 pm.` },
-    { date: '2025-11-18', title: 'Regular Board Meeting, November 18, 2025', body: `Present: all nine directors. Also present: Chris Walker (GM). A quorum was present.
-2026 budget. The treasurer presented the 2026 operating budget, with operating revenue of $2,180,000 and operating expenses of $1,960,000. On motion duly made and seconded, the board adopted the 2026 operating budget as presented by the treasurer. The motion carried unanimously, 9 in favor.
-The meeting adjourned at 8:44 pm.` },
-    { date: '2025-02-11', title: 'Regular Board Meeting, February 11, 2025', body: `Present: all nine directors. Also present: Chris Walker (GM). A quorum was present.
-Junior program enrollment. Following member feedback about waitlists, Riley Chen moved to reduce the nonmember cap in junior programs from 30% to 25% of each roster, effective with summer 2025 registration. Sam Ortiz seconded. The motion carried, 8 in favor, 1 opposed.
-Guest fees. The board reviewed the guest fee adopted October 8, 2024 and made no change.
-The meeting adjourned at 8:40 pm.` },
-    { date: '2025-08-12', title: 'Regular Board Meeting, August 12, 2025', body: `Present: Pat Rivera, Jordan Lee, Casey Brooks, Morgan Ellis, Taylor Kim, Riley Chen, Avery Stone. Absent: Sam Ortiz, Drew Patel. A quorum was present.
-GM spending authority. Morgan Ellis moved that the General Manager may approve unbudgeted purchases and contracts up to $7,500 each, reported to the board at its next meeting. Pat Rivera seconded. The motion carried, 7 in favor.
-Court 11 pickleball lines. Taylor Kim moved to add pickleball lines to Court 11 for shared use, with tennis priority before noon on weekends. Jordan Lee seconded. The motion carried, 6 in favor, 1 opposed.
-The meeting adjourned at 8:31 pm.` },
-    { date: '2026-05-14', title: 'Regular Board Meeting, May 14, 2026', body: `Present: all nine directors. Also present: Chris Walker (GM). A quorum was present.
-1. Call to order at 7:02 pm.
-2. Minutes. The minutes of April 9, 2026 were approved as distributed.
-3. GM report. Pool opening is set for May 23. Two lifeguards remain to be hired.
-4. Treasurer's report. Morgan Ellis reported first-quarter results close to budget, with repairs running ahead of plan.
-5. Swim team. The board received the swim team schedule for the summer season. No action taken.
-6. Court resurfacing. Taylor Kim reported that Courts 1–8 are past their resurfacing cycle, with cracking on Courts 3 and 6. Taylor Kim moved that the General Manager obtain three bids for acrylic resurfacing of Courts 1–8 and bring a recommendation to the board before the contract is awarded. Jordan Lee seconded. The motion carried, 7 in favor, 2 opposed. No contract was approved; the contract will come back to the board for a separate vote.
-7. Adjournment at 8:47 pm.` },
-    { date: '2026-03-10', title: 'Regular Board Meeting, March 10, 2026', body: `Present: all nine directors. Also present: Chris Walker (GM). A quorum was present.
-1. Call to order at 7:00 pm.
-2. GM report. Spring tennis clinics are full. The snack bar will reopen April 1.
-3. Executive session. The board went into executive session at 8:10 pm to consider a confidential member matter. Any action taken is recorded in the separate executive-session minutes.
-4. The board returned to open session at 8:35 pm.
-5. Adjournment at 8:41 pm.` },
-    { date: '2026-10-14', title: 'Regular Board Meeting, October 14, 2026', body: `Present: Pat Rivera, Jordan Lee, Casey Brooks, Morgan Ellis, Taylor Kim, Riley Chen, Drew Patel, Avery Stone. Absent: Sam Ortiz. Also present: Chris Walker (GM). A quorum was present.
-1. Call to order at 7:00 pm.
-2. Election of officers. At the annual meeting of members on October 13, 2026, Casey Brooks, Drew Patel and Avery Stone were re-elected to three-year terms as directors. As Section 8.1 requires at the first board meeting after the annual meeting, the directors present elected the officers for one-year terms, without objection: Pat Rivera, President; Jordan Lee, Vice President; Casey Brooks, Secretary; Morgan Ellis, Treasurer.
-3. Minutes. The minutes of September 9, 2026 were approved as distributed.
-4. 2027 pool season. Drew Patel moved to open the pool for the 2027 season on Saturday, May 22, 2027 and close it on Sunday, September 26, 2027, with lifeguards on duty during all open swim hours. Jordan Lee seconded. Riley Chen preferred closing after Labor Day weekend to reduce lifeguard costs. A roll-call vote was taken on the motion as circulated (version 1): Pat Rivera, Jordan Lee, Casey Brooks, Morgan Ellis, Taylor Kim, Drew Patel and Avery Stone voted yes; Riley Chen voted no; Sam Ortiz was absent. The motion carried, 7 in favor, 1 opposed.
-5. Adjournment at 8:22 pm.` },
-  ];
+  const minutes = DEMO_MINUTES;
   // Minutes are approved at the board's next regular meeting, never on the night they record.
   const APPROVED_AT: Record<string, string> = {
     '2022-06-14': pt('2022-07-12', '19:05'), '2023-09-19': pt('2023-10-17', '19:05'), '2025-02-11': pt('2025-03-11', '19:05'),
@@ -255,7 +258,7 @@ The meeting adjourned at 8:31 pm.` },
   const jr25 = await dec({ title: 'Nonmember cap in junior programs reduced to 25%', resolution: 'Reduce the nonmember cap in junior programs from 30% to 25% of each roster, effective with summer 2025 registration.', rationale: 'Member feedback about waitlists.', decided_on: d('2025-02-11'), status: 'adopted', minutes_id: minId['2025-02-11'], tally: { yes: 8, no: 1 }, tags: ['juniors', 'nonmembers', 'programs'] });
   await db.from('br_decisions').update({ superseded_by: jr25 }).eq('id', jr30);
   await dec({ title: 'Guest fee: $15 per visit, 6 visits per guest per season', resolution: 'Set the guest fee at $15 per visit, with a limit of 6 visits per guest per season.', decided_on: d('2024-10-08'), status: 'adopted', minutes_id: minId['2024-10-08'], tally: { yes: 9, no: 0 }, tags: ['guests', 'fees', 'policy'], source_excerpt: 'On motion duly made and seconded, the board set the guest fee at $15 per visit, with a limit of 6 visits per guest per season. The motion carried unanimously, 9 in favor.' });
-  await dec({ title: '2025 dues increase of 4%', resolution: 'Increase annual dues by 4% effective January 1, 2025.', rationale: 'Payroll and insurance increases; within the 5% the board may approve without a member vote.', decided_on: d('2024-11-12'), status: 'adopted', minutes_id: minId['2024-11-12'], tally: { yes: 7, no: 2 }, tags: ['dues', 'budget'], source_excerpt: 'On motion duly made and seconded, the board increased annual dues by 4% effective January 1, 2025, to cover payroll and insurance increases. The motion carried, 7 in favor, 2 opposed.' });
+  await dec({ title: '2025 dues increase of 4%', resolution: 'Increase annual dues by 4% effective January 1, 2025.', rationale: 'Payroll and insurance increases; within the 5% the board may approve without a member vote.', decided_on: d('2024-11-12'), status: 'adopted', minutes_id: minId['2024-11-12'], tally: { yes: 7, no: 2 }, tags: ['dues', 'budget'], source_excerpt: 'On motion duly made and seconded, the board increased annual dues by 4% effective January 1, 2025, to cover payroll and insurance increases. The increase is within the 5% the board may approve without a member vote. The motion carried, 7 in favor, 2 opposed.' });
   await dec({ title: 'Get three bids for resurfacing Courts 1–8', resolution: 'The General Manager obtains three bids for acrylic resurfacing of Courts 1–8 and brings a recommendation to the board before the contract is awarded.', rationale: 'Courts 1–8 are past their resurfacing cycle, with cracking on Courts 3 and 6.', decided_on: d('2026-05-14'), status: 'adopted', minutes_id: minId['2026-05-14'], tally: { yes: 7, no: 2 }, tags: ['courts', 'resurfacing', 'capital', 'facilities', 'bids'], source_excerpt: 'The motion carried, 7 in favor, 2 opposed. No contract was approved; the contract will come back to the board for a separate vote.' });
   const gm = await dec({ title: 'GM spending authority up to $7,500', resolution: 'The General Manager may approve unbudgeted purchases and contracts up to $7,500 each, reported to the board at its next meeting.', decided_on: d('2025-08-12'), status: 'adopted', minutes_id: minId['2025-08-12'], tally: { yes: 7, no: 0 }, amount_cents: $(7500), tags: ['authority', 'gm', 'spending', 'policy'] });
   await dec({ title: 'Pickleball lines on Court 11 (shared use)', resolution: 'Add pickleball lines to Court 11 for shared use, with tennis priority before noon on weekends.', decided_on: d('2025-08-12'), status: 'adopted', minutes_id: minId['2025-08-12'], tally: { yes: 6, no: 1 }, tags: ['pickleball', 'courts', 'facilities'] });
@@ -309,6 +312,25 @@ The meeting adjourned at 8:31 pm.` },
   }
   const { data: courtsItem } = await db.from('br_agenda_items').select('id').eq('meeting_id', mtg!.id).eq('title', 'Court resurfacing, Courts 1–8').single();
   await db.from('br_agenda_items').update({ motion_id: courts.id }).eq('id', courtsItem!.id);
+  // The president confirmed the contract facts when the motion was opened ($121,200 cap, no renewals or excluded costs),
+  // so the sample shows Authority confirmed rather than a preliminary reading.
+  {
+    // Same computation as motions.ts preflightFor (which is server-only), so the signature matches what the app checks.
+    const { runPreflight } = await import('../preflight');
+    const { preflightInputFromMotion } = await import('../gate');
+    const { activeRole } = await import('../boundary');
+    const { confirmAllFacts } = await import('../facts');
+    const { data: cm } = await db.from('br_motions').select('id, category, amount_cents, params, method, title, body').eq('id', courts.id).single();
+    const { data: rules } = await db.from('br_rules').select('key, label, route, params, section_ref, quote, status').eq('org_id', O);
+    const { data: vr } = await db.from('br_roles').select('term_start, term_end, voting, br_people!inner(name)').eq('org_id', O).eq('voting', true);
+    const voters = ((vr ?? []) as any[]).filter((r) => activeRole(r));
+    const { data: orgRow } = await db.from('br_orgs').select('state, entity_form').eq('id', O).single();
+    if (cm) {
+      const pf = runPreflight(preflightInputFromMotion(cm as any, { inOffice: voters.length, interested: 0, state: orgRow?.state ?? 'CA', entity_form: orgRow?.entity_form ?? null, directorNames: voters.map((v) => v.br_people?.name).filter(Boolean) }), (rules ?? []) as any);
+      const facts = confirmAllFacts(pf, 'Pat Rivera', courtsOpened);
+      if (Object.keys(facts).length) await db.from('br_motions').update({ params: { ...(cm.params ?? {}), facts } }).eq('id', courts.id);
+    }
+  }
   // Three bids are in. The GM's recommendation and the treasurer's funding plan are not, so the motion isn't ready yet.
   // Titles are the vendor's name: the packet already labels each one "Vendor bid".
   await db.from('br_attachments').insert([
@@ -351,6 +373,17 @@ The meeting adjourned at 8:31 pm.` },
     { org_id: O, title: 'Update junior program registration to enforce the 25% nonmember cap', owner_id: pid.gm, due_date: '2025-04-01', status: 'completed', completed_at: pt('2025-03-20', '15:00'), created_at: pt('2025-02-12', '09:00'), decision_id: jr25 },
     { org_id: O, title: 'Neighbor outreach before any pickleball expansion', owner_id: pid.d1, due_date: '2027-01-31', status: 'blocked', notes: 'Waiting on the temperature check.', created_at: ago(48) },
   ]);
+  // The strategic plan: one objective carried across board turnover, held up by the contract the board
+  // decides on December 15 (linked to that meeting and the court motion).
+  await db.from('br_objectives').insert({
+    org_id: O, title: 'Restore all eight tennis courts before the 2027 summer season', area: 'Racquets',
+    measure: 'Courts 1–8 resurfaced, with the cracks on Courts 3 and 6 repaired, and open for play before the pool opens on May 22, 2027.',
+    owner_id: pid.gm, committee: 'Facilities', status: 'at_risk', pct: 30, target_date: '2027-05-21',
+    blocker: 'Board approval of resurfacing contract', meeting_id: mtg!.id, motion_id: courts.id,
+    update_note: 'Three bids are in; the lowest is $121,200 (Briarwood Court Surfaces), with work in March 2027. Without a contract approved on December 15, the March work slot is at risk.',
+    created_at: pt('2026-10-20', '09:00'), updated_at: pt('2026-11-24', '09:00'),
+  });
+
   await db.from('br_conflicts').insert([
     { org_id: O, person_id: pid.d3, year: 2026, disclosure: 'Spouse coaches in the junior tennis program as a paid contractor.', created_at: ONBOARD('08', '20:15') },
     { org_id: O, person_id: pid.d1, year: 2026, disclosure: 'No conflicts.', created_at: ONBOARD('09', '08:40') },

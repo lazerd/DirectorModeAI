@@ -4,6 +4,7 @@ import { sendBilledEmail } from '@/lib/email';
 import { platformOwnerEmails } from '@/lib/platformOwner';
 import { ROLE_LABEL, type Session } from './access';
 import { isDemoPrincipal, DEMO_PRINCIPAL_MESSAGE } from './demo/principal';
+import { SAMPLE_INVITES_NA } from './setupProgress';
 
 /**
  * Boardroom onboarding (12/10/26, Darrin: "the onboarding flow" + "how are board members going to
@@ -125,9 +126,13 @@ export function clientFromUA(ua: string | null): string {
 export async function markConnected(email: string, ua: string | null) {
   const db = getSupabaseAdmin();
   const cutoff = new Date(Date.now() - 60_000).toISOString();
-  await db.from('br_people').update({ mcp_connected_at: new Date().toISOString(), mcp_client: clientFromUA(ua) })
+  const now = new Date().toISOString();
+  await db.from('br_people').update({ mcp_connected_at: now, mcp_client: clientFromUA(ua) })
     .ilike('email', email.trim().toLowerCase()).eq('is_demo_persona', false)
     .or(`mcp_connected_at.is.null,mcp_connected_at.lt.${cutoff}`);
+  // When they first connected (Security & Access lists it). Cleared when an officer revokes the connection.
+  await db.from('br_people').update({ mcp_first_connected_at: now })
+    .ilike('email', email.trim().toLowerCase()).eq('is_demo_persona', false).is('mcp_first_connected_at', null);
 }
 
 /** First visit to the website: remembered so the People page can show who has signed in. */
@@ -135,7 +140,7 @@ export async function markJoined(personId: string) {
   await getSupabaseAdmin().from('br_people').update({ joined_at: new Date().toISOString() }).eq('id', personId).is('joined_at', null);
 }
 
-export type Step = { key: string; title: string; detail: string; done: boolean; href: string; cta: string; who: 'manager' | 'everyone'; optional?: boolean };
+export type Step = { key: string; title: string; detail: string; done: boolean; href: string; cta: string; who: 'manager' | 'everyone'; optional?: boolean; notApplicable?: boolean };
 
 /** The setup checklist for a real (non-demo) board. */
 export async function setupSteps(s: Session): Promise<Step[]> {
@@ -153,7 +158,10 @@ export async function setupSteps(s: Session): Promise<Step[]> {
   return [
     { key: 'bylaws', who: 'manager', title: 'Upload your bylaws', detail: 'The PDF or Word file. Boardroom splits it into searchable sections and finds the voting and approval rules for the secretary to check.', done: (docs ?? 0) > 0, href: '/boardroom/app/governance', cta: 'Add bylaws' },
     { key: 'board', who: 'manager', title: 'Add your board', detail: 'Each director, officer and the GM, with the email they’ll sign in with. They get an invitation by email.', done: others.length > 0, href: '/boardroom/app/people', cta: 'Add people' },
-    { key: 'invites', who: 'manager', title: 'Everyone invited', detail: others.length ? `${others.length - uninvited.length} of ${others.length} invited or signed in.` : 'Add people first.', done: others.length > 0 && uninvited.length === 0, href: '/boardroom/app/people', cta: 'Send invitations' },
+    // The sample's people are fictional: inviting them is impossible, so the step is marked not applicable and left out of the count.
+    s.org.is_demo
+      ? { key: 'invites', who: 'manager', title: 'Invite your board', detail: SAMPLE_INVITES_NA, done: false, notApplicable: true, href: '/boardroom/app/people', cta: 'See people' }
+      : { key: 'invites', who: 'manager', title: 'Everyone invited', detail: others.length ? `${others.length - uninvited.length} of ${others.length} invited or signed in.` : 'Add people first.', done: others.length > 0 && uninvited.length === 0, href: '/boardroom/app/people', cta: 'Send invitations' },
     { key: 'connect', who: 'everyone', title: 'Connect your Claude or ChatGPT', detail: 'Optional. Ask your own assistant about the bylaws, decisions and the agenda. Everything also works inside Boardroom.', done: !!(me as any)?.mcp_connected_at, href: '/boardroom/app/connect', cta: 'Connect', optional: true },
     { key: 'financials', who: 'manager', title: 'Import a financial package', detail: 'Last month’s statements as your controller sends them (Excel or PDF from Jonas, Clubessential, Northstar or QuickBooks). The treasurer’s brief is built from it.', done: (periods ?? 0) > 0, href: '/boardroom/app/financials', cta: 'Import' },
     { key: 'meeting', who: 'manager', title: 'Schedule your next board meeting', detail: 'Agenda, attendance, motions and minutes all hang off the meeting.', done: (meetings ?? 0) > 0, href: '/boardroom/app/meetings', cta: 'Add meeting' },

@@ -8,7 +8,31 @@ export const BR_MODEL = process.env.AI_MODEL_BOARDROOM ?? 'claude-sonnet-5-5';
 const KEY = process.env.ANTHROPIC_API_KEY ?? process.env.AI_API_KEY;
 export const aiReady = () => !!KEY;
 
+/**
+ * A club on "Records only" (aiPolicy.ts) sends nothing to an AI provider. Every Boardroom AI call (Ask, Classify,
+ * drafting, rules and decision extraction) goes through claude(), so the club's choice is checked here, against the
+ * signed-in person's current board, before anything leaves. Outside a web request (scripts, the eval harness) there is
+ * no club session and nothing to check.
+ */
+export async function assertBuiltInAiAllowed(): Promise<void> {
+  let org: { is_demo?: boolean; settings?: Record<string, any> | null } | null = null;
+  try {
+    const { getSession } = await import('./access');
+    org = (await getSession())?.org ?? null;
+  } catch (e: any) {
+    // No request scope (a script): not a club request. Anything else fails closed.
+    if (/request scope|outside a request|cookies|headers/i.test(String(e?.message ?? ''))) return;
+    throw new Error('Couldn’t confirm your club’s AI setting, so nothing was sent to the AI. Try again.');
+  }
+  if (org) {
+    const { builtInAiBlockedMessage } = await import('./aiPolicy');
+    const msg = builtInAiBlockedMessage(org);
+    if (msg) throw new Error(msg);
+  }
+}
+
 export async function claude(opts: { system: string; user: string; cachedPrefix?: string; maxTokens?: number; model?: string }): Promise<{ text: string; costMicro: number; usage?: any }> {
+  await assertBuiltInAiAllowed();
   if (!KEY) throw new Error('AI is not configured (ANTHROPIC_API_KEY).');
   const client = new Anthropic({ apiKey: KEY });
   const model = opts.model ?? BR_MODEL;

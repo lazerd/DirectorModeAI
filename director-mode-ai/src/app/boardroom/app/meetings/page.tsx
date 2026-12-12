@@ -8,6 +8,7 @@ import CalendarSubscribe from '@/components/boardroom/CalendarSubscribe';
 import { AgendaAdd, MeetingCreate, MinutesDraft, MinutesItem } from '@/components/boardroom/MeetingsClient';
 import { AttendanceMark, RsvpButtons } from '@/components/boardroom/VotingClient';
 import { meetingStarted } from '@/lib/boardroom/voting';
+import { minutesSummaryLine, minutesTopics } from '@/lib/boardroom/minutesSummary';
 
 export const dynamic = 'force-dynamic';
 
@@ -16,11 +17,15 @@ export default async function Meetings() {
   if (!s) return null;
   const db = getSupabaseAdmin();
   const O = s.org.id;
-  const [{ data: meetings }, { data: minutes }, rules, voters] = await Promise.all([
+  const [{ data: meetings }, { data: minutes }, rules, voters, { data: decRows }] = await Promise.all([
     db.from('br_meetings').select('*, br_agenda_items(*), br_attendance(person_id, present, left_at), br_motions(id, title, status, restricted)').eq('org_id', O).order('starts_at', { ascending: false }).limit(12),
     db.from('br_minutes').select('*').eq('org_id', O).order('meeting_date', { ascending: false }),
     orgRules(O), votingDirectors(O),
+    db.from('br_decisions').select('minutes_id, restricted').eq('org_id', O).eq('review_status', 'approved').not('minutes_id', 'is', null),
   ]);
+  // Under each set of minutes: its topics and how many decisions it records (the heading already has the date).
+  const decisionsBy = new Map<string, number>();
+  for (const d of (decRows ?? []) as any[]) if (!d.restricted || s.can.restricted) decisionsBy.set(d.minutes_id, (decisionsBy.get(d.minutes_id) ?? 0) + 1);
   // RSVPs ("plans to attend") are separate from attendance, which is taken once a meeting starts.
   const meetingIds = (meetings ?? []).map((m) => m.id);
   const { data: rsvpRows } = meetingIds.length ? await db.from('br_rsvps').select('meeting_id, person_id, response').in('meeting_id', meetingIds) : { data: [] as any[] };
@@ -107,7 +112,7 @@ export default async function Meetings() {
       <Card title="Minutes" id="minutes">
         {visibleMinutes.length === 0 ? <Empty>No minutes yet.</Empty> : (
           <ul className="space-y-3">
-            {visibleMinutes.map((m) => <MinutesItem key={m.id} m={m} canEdit={s.can.secretary} />)}
+            {visibleMinutes.map((m) => <MinutesItem key={m.id} m={m} canEdit={s.can.secretary} summary={minutesSummaryLine(minutesTopics(m.body), decisionsBy.get(m.id) ?? 0)} />)}
           </ul>
         )}
       </Card>

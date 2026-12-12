@@ -36,7 +36,7 @@ describe('reserve timing for Ask and the connector', () => {
     expect(t).toContain('Months below the floor: none in the 24 months.');
     expect(t).toContain('Motion “Resurface Courts 1–8” ($121,200), two different tests of the same payment.');
     expect(t).toContain("If paid today from today's cash: $148,800 left, $1,200 below the floor.");
-    expect(t).toContain('On the March 2027 schedule: $178,525 right after the payment, $28,525 above the floor at the low point, and $193,424 at the end of March 2027');
+    expect(t).toContain('On the March 2027 schedule: January and February contributions arrive before the March payment. The March contribution arrives afterward. Cash briefly falls to $178,525, which is $28,525 above the reserve floor. It ends March 2027 at $193,424');
     expect(t).toContain('The payment month is from the motion’s text.');
     expect(t).not.toContain('Holiday closure');
     expect(t.length).toBeLessThan(3000); // the connector cuts a record at 3,000 characters

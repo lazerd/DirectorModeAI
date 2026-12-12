@@ -14,11 +14,16 @@ import { pdfRows, toRefCsv, xlsxRows } from './finImport';
  */
 
 export type Purpose = 'bylaws' | 'financials';
+export const AI_IMPORT_OFF = 'This PDF’s layout can’t be read line by line, and reading it would need Boardroom’s AI, which your club has turned off (Records only). Upload the Excel (.xlsx) or CSV export of the statement instead: those are read without AI.';
 export const MAX_BYTES = 4.4 * 1024 * 1024; // Vercel's request-body limit is 4.5 MB
 
 const ext = (name: string) => (name.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1] ?? '');
 
-export async function extractFile(name: string, buf: Buffer, purpose: Purpose): Promise<{ text: string; note?: string }> {
+/**
+ * `allowAi: false` for a club on "Records only" (aiPolicy.ts): every path here reads the file's own text except a
+ * financial PDF whose layout can't be read line by line, which is refused instead of being sent to an AI.
+ */
+export async function extractFile(name: string, buf: Buffer, purpose: Purpose, opts: { allowAi?: boolean } = {}): Promise<{ text: string; note?: string }> {
   if (buf.length > MAX_BYTES) throw new Error('That file is over 4 MB. In Word or Acrobat, save a smaller PDF (File → Save As → Reduce size), or upload the Word file.');
   const e = ext(name);
   if (e === 'doc' || e === 'xls') throw new Error(`Older .${e} files can’t be read. In Word or Excel choose File → Save As → .${e}x, then upload that.`);
@@ -50,6 +55,7 @@ export async function extractFile(name: string, buf: Buffer, purpose: Purpose): 
       throw new Error('This PDF looks like a scan (a picture of the pages, with no text in it). Upload the Word version, or ask whoever has the original to export it as a PDF from Word.');
     }
     if (purpose === 'bylaws') return { text: reflow(tidy(text)) };
+    if (opts.allowAi === false) throw new Error(AI_IMPORT_OFF);
     return { text: await statementToCsv(text), note: 'This PDF’s layout couldn’t be read line by line, so AI read it. Line references point to the AI’s reading, not the PDF page: check the numbers and the totals against your statement before you import, or upload the Excel version.' };
   }
 

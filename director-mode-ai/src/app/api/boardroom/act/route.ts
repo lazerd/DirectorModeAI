@@ -12,6 +12,7 @@ import { cleanAiNumbers, cleanFigureConfirmations, figureProposals } from '@/lib
 import { gateTransition } from '@/lib/boardroom/gate';
 import type { Preflight } from '@/lib/boardroom/preflight';
 import { cleanBorrowing } from '@/lib/boardroom/borrowing';
+import { cleanFactConfirmations, cleanFactValues, FACT_KINDS, FACT_TITLES, type FactConfirmations, type FactKind } from '@/lib/boardroom/facts';
 import { meetingStarted } from '@/lib/boardroom/voting';
 import { committeeRecommendation, draftMinutes, extractDecisions, extractRules, memberCommunication, onboardingBrief, suggestCategory } from '@/lib/boardroom/generate';
 import { parseSections } from '@/lib/boardroom/sections';
@@ -58,6 +59,25 @@ const figureParams = (s: Session, b: any) => {
 };
 
 /**
+ * Round 8: the material facts from the propose form. Values people entered are kept (cleaned); a confirmation is
+ * kept only for a group whose facts, recomputed here, are exactly what the person saw (same signature). Who and
+ * when come from the session and the clock. Returns the params to store and the preflight they give.
+ */
+type MotionDraft = { category: string; amount_cents: number | null; params: any; method: string; title?: string | null; body?: string | null };
+async function withFacts(s: Session, base: MotionDraft, b: any): Promise<{ params: any; pf: Preflight }> {
+  const values = cleanFactValues(b.fact_values);
+  const params0 = { ...(base.params ?? {}), ...(values ? { fact_values: values } : {}) };
+  const pf0 = await preflightFor(s.org.id, { ...base, params: params0 });
+  const asked = cleanFactConfirmations(b.facts) ?? {};
+  const at = new Date().toISOString();
+  const facts: FactConfirmations = {};
+  for (const g of pf0.facts ?? []) if (asked[g.kind]?.sig === g.sig && !g.unknown.length && !g.disputes.length) facts[g.kind] = { sig: g.sig, by: s.person.name || null, by_id: s.person.id || null, at };
+  if (!Object.keys(facts).length) return { params: params0, pf: pf0 };
+  const params = { ...params0, facts };
+  return { params, pf: await preflightFor(s.org.id, { ...base, params }) };
+}
+
+/**
  * Store a recomputed preflight on a draft or open motion. An open motion whose interpretation is no longer
  * resolved goes back to draft (voting paused) until it is resolved and reopened (gate.ts 'amend').
  */
@@ -98,7 +118,43 @@ const OPS: Record<string, Handler> = {
     return suggestCategory(String(b.title ?? ''), String(b.body ?? ''));
   },
   async motion_preflight(s, b) {
-    return preflightFor(s.org.id, { category: b.category, amount_cents: cents(b.amount), params: { dues_pct: b.dues_pct === '' || b.dues_pct == null ? null : Number(b.dues_pct), ...elementParams(b), ...figureParams(s, b) }, method: b.method, title: b.title ?? null, body: b.body ?? null });
+    return (await withFacts(s, { category: b.category, amount_cents: cents(b.amount), params: { dues_pct: b.dues_pct === '' || b.dues_pct == null ? null : Number(b.dues_pct), ...elementParams(b), ...figureParams(s, b) }, method: b.method, title: b.title ?? null, body: b.body ?? null }, b)).pf;
+  },
+  /**
+   * Round 8: enter, confirm or withdraw one group of material facts on a draft or open motion (contract, dues,
+   * borrowing, lease, discipline, election, interested director). A confirmation is for exactly the facts shown
+   * (recomputed here); an unknown or disputed fact can't be confirmed. Authority is recomputed and gated.
+   */
+  async motion_fact_confirm(s, b) {
+    const db = getSupabaseAdmin();
+    const { data: m } = await db.from('br_motions').select('*').eq('id', b.id).eq('org_id', s.org.id).single();
+    need(!!m && (s.can.manage || m.created_by === s.person.id), 'Only the proposer, the president or the secretary can confirm these facts.');
+    if (m.restricted && !s.can.restricted) throw new Error('Not available.');
+    if (!['draft', 'open'].includes(m.status)) throw new Error('Only draft or open motions can be changed.');
+    if (!(FACT_KINDS as string[]).includes(b.kind) || !['confirm', 'clear', 'values'].includes(b.answer)) throw new Error('Unknown facts.');
+    const kind = b.kind as FactKind;
+    const params: any = { ...(m.params ?? {}) };
+    if (b.values !== undefined) {
+      const all = { ...(cleanFactValues(m.params?.fact_values) ?? {}) };
+      const v = cleanFactValues({ [kind]: b.values })?.[kind];
+      if (v) all[kind] = v; else delete all[kind];
+      params.fact_values = all;
+    }
+    const facts: FactConfirmations = { ...(cleanFactConfirmations(m.params?.facts) ?? {}) };
+    delete facts[kind];
+    params.facts = facts;
+    const pf0 = await preflightFor(s.org.id, { ...m, params });
+    const g = pf0.facts?.find((x) => x.kind === kind);
+    if (b.answer === 'confirm') {
+      if (!g) throw new Error(`This motion has no ${FACT_TITLES[kind].toLowerCase()} facts to confirm.`);
+      if (g.unknown.length || g.disputes.length) throw new Error(`Settle these first: ${[...g.disputes, ...g.unknown].join(' ')}`);
+      if (b.sig && b.sig !== g.sig) throw new Error('These facts changed since you looked at them. Check them again.');
+      facts[kind] = { sig: g.sig, by: s.person.name || null, by_id: s.person.id || null, at: new Date().toISOString() };
+    }
+    const pf = b.answer === 'confirm' ? await preflightFor(s.org.id, { ...m, params }) : pf0;
+    const r = await storeGated(s, m, { params }, pf);
+    await audit(s, b.answer === 'confirm' ? 'motion_facts_confirmed' : b.answer === 'clear' ? 'motion_facts_withdrawn' : 'motion_facts_entered', m.id, { kind, ...(g ? { facts: g.items.map((i) => `${i.label}: ${i.text}`) } : {}) });
+    return { ok: true, ...r };
   },
   /** The proposer answers one material-element question on a draft or open motion; authority is recomputed. */
   async motion_elements(s, b) {
@@ -183,9 +239,10 @@ const OPS: Record<string, Handler> = {
     // Discipline by its wording too ("Suspend member John Doe" filed as General business).
     const forced = mustBeRestricted(b.category) || disciplineInText(motionSubject(b.title, b.body));
     if (forced) need(s.can.restricted, 'Member discipline is handled in executive session. Ask the president or secretary to propose it.');
-    const params = { dues_pct: b.dues_pct === '' || b.dues_pct == null ? null : Number(b.dues_pct), rationale: b.rationale || null, ...elementParams(b), ...figureParams(s, b), ...(b.elements ? { elements_confirmed_by: s.person.id || null } : {}), ...(forced ? { discipline: true, no_ai: true } : {}) };
-    // Authority is recomputed here from the wording and fields as saved: any preflight or status the browser sent is ignored.
-    const pf = await preflightFor(s.org.id, { category: b.category, amount_cents: cents(b.amount), params, method: b.method, title: b.title ?? null, body: b.body ?? null });
+    const params0 = { dues_pct: b.dues_pct === '' || b.dues_pct == null ? null : Number(b.dues_pct), rationale: b.rationale || null, ...elementParams(b), ...figureParams(s, b), ...(b.elements ? { elements_confirmed_by: s.person.id || null } : {}), ...(forced ? { discipline: true, no_ai: true } : {}) };
+    // Authority is recomputed here from the wording and fields as saved: any preflight or status the browser sent is
+    // ignored. Fact confirmations count only for exactly the facts recomputed here (withFacts).
+    const { params, pf } = await withFacts(s, { category: b.category, amount_cents: cents(b.amount), params: params0, method: b.method, title: b.title ?? null, body: b.body ?? null }, b);
     const restrictedNow = forced || !!pf.restricted || (!!b.restricted && s.can.restricted);
     if (pf.restricted && !forced) need(s.can.restricted, 'Member discipline is handled in executive session. Ask the president or secretary to propose it.');
     const g = gateTransition('save', pf, { status: 'draft', restricted: restrictedNow });

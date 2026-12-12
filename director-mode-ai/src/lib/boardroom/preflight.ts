@@ -1,7 +1,9 @@
 import type { MemberVote, Method, Quorum, Threshold, ThresholdExplain } from './rules';
 import { statutoryFlags, type StatuteFlag } from './statutes';
 import { activeElementKeys, categoryElement, detectElementsDetailed, disputedElements, disputeMessage, ELEMENTS, governedTopics, labelDenial, membershipCounts, pendingElements, pendingOverrides, resolveElements, resolveKind, type CategorySource, type ElementAnswer, type ElementState, type KindCheck } from './elements';
-import { commitment, duesAnalysis, duesTotalText, figureProposals, fmtPct, fmtUsd, moneyInText, numberConflicts, unplacedFigures, type Discrepancy, type FigureConfirmation, type FigureProposal } from './numbers';
+import { commitment, duesAnalysis, duesTimeline, duesTotalText, figureProposals, fmtPct, fmtUsd, moneyInText, numberConflicts, unplacedFigures, type Commitment, type Discrepancy, type FigureConfirmation, type FigureProposal } from './numbers';
+import { applyContractValues, borrowingFacts, confirmLine, contractFacts, contractOpenSettled, disciplineFacts, duesFacts, electionFacts, interestFacts, leaseFacts, likelyLabel, votingUnitChange, AUTHORITY_CONFIRMED, NEEDS_REVIEW, type AuthorityState, type FactConfirmations, type FactGroup, type FactValues } from './facts';
+import { leaseTerms } from './elements';
 import { borrowingCheck, type AiBorrowingNumbers, type BorrowingCheck, type BorrowingFacts, type OperatingLineException } from './borrowing';
 import { explainBoardThreshold, explainMemberVote, memberThresholdLabel, memberVoteFromParams, quorumRequired, requiredYes, thresholdLabel, yesVotesText } from './rules';
 
@@ -18,7 +20,7 @@ import { explainBoardThreshold, explainMemberVote, memberThresholdLabel, memberV
  * bylaws and a statute's safe harbor differ, or two provisions disagree, preflight says so and
  * asks for a recorded review instead of showing a green light.
  *
- * "Authority clear" only when four sources agree: the motion's current wording, the structured fields
+ * "Authority confirmed" only when four sources agree: the motion's current wording, the structured fields
  * (amount, dues percent, borrowing answers), the confirmed material elements, and the rules with their
  * exceptions. Any disagreement is a discrepancy, stated in full, and the status is "Needs review".
  * No source silently overrides another.
@@ -52,6 +54,8 @@ export type RuleRow = {
     caps?: { regular?: number | null; associate?: number | null };
     /** Letters of the bylaws' list of amendments only the members can make (Oak Valley §12.3(a)–(e)). */
     member_topics?: string[];
+    /** The members' voting unit the bylaws set (Oak Valley §5.5: one vote per Regular Membership). */
+    voting_unit?: 'membership' | 'adult';
   };
   section_ref: string | null;
   quote: string | null;
@@ -114,6 +118,12 @@ export type PreflightInput = {
   aiNumbers?: (AiBorrowingNumbers & { amount_cents?: number | null; dues_pct?: number | null }) | null;
   /** Proposed readings of figures (numbers.ts figureProposals) a person confirmed, each for the exact wording it was made on. */
   figures?: Record<string, FigureConfirmation> | null;
+  /** Round 8: material facts people entered where the wording leaves them open (facts.ts), per group. */
+  factValues?: FactValues | null;
+  /** Round 8: a person's confirmation of each group of material facts, for the exact facts shown (signature). */
+  factConfirmations?: FactConfirmations | null;
+  /** The recorded legal review this motion needs is on file and complete (voting.ts legalReviewMissing). */
+  legalReviewDone?: boolean;
 };
 
 /** A proposed reading of figures, with whether a person confirmed it for this wording, and who and when. */
@@ -190,6 +200,13 @@ export type Preflight = {
   elements?: ElementState[];
   /** Readings of figures the parser proposes for one-click confirmation; confirmed ones feed authority. */
   proposals?: ProposalState[];
+  /** Round 8: the material facts that decide authority, per kind of motion: proposed, editable, confirmable. */
+  facts?: FactGroup[];
+  /**
+   * Round 8: "Likely decision maker: <body>" (facts not all confirmed), "Needs review" (anything disagrees, is
+   * missing or needs a recorded review) or "Authority confirmed". The gate requires "Authority confirmed".
+   */
+  authority?: AuthorityState;
 };
 
 const fmt$ = (c: number) => '$' + Math.round(c / 100).toLocaleString('en-US');
@@ -327,10 +344,17 @@ export function runPreflight(input0: PreflightInput, rules: RuleRow[]): Prefligh
   // Readings the parser proposes where it can't place a figure on its own. A confirmed one (for this exact
   // wording, recorded with who and when) resolves the figures it covers and feeds the tests below; an
   // unconfirmed one keeps them unresolved, shown with the proposal so one click can settle it.
+  // Round 8: the dues facts (the full dated timeline) confirmed as a group confirm the timeline's reading too.
+  const fv: FactValues = input.factValues ?? {};
+  const fconf = input.factConfirmations ?? null;
+  const timeline = duesTimeline(text);
+  const duesEarly = kinds.includes('dues_change') ? duesFacts({ text, dues, timeline, field_pct: input.dues_pct ?? null, pct: null, conf: fconf }) : null;
   const proposals: ProposalState[] = figureProposals(text).map((p) => {
     const c = input.figures?.[p.key];
-    const ok = !!c && c.basis === text;
-    return { ...p, confirmed: ok, by: ok ? c!.by ?? null : null, at: ok ? c!.at ?? null : null };
+    const viaFacts = p.kind === 'dues_series' && !!duesEarly && !!fconf?.dues && fconf.dues.sig === duesEarly.sig;
+    const ok = (!!c && c.basis === text) || viaFacts;
+    const src = c && c.basis === text ? c : viaFacts ? fconf!.dues! : null;
+    return { ...p, confirmed: ok, by: ok ? src?.by ?? null : null, at: ok ? src?.at ?? null : null };
   });
   const duesSeries = dues.regularPct == null ? proposals.find((p) => p.confirmed && p.kind === 'dues_series' && p.dues_pct != null) ?? null : null;
   let duesPct = duesSeries ? (input.dues_pct != null ? Math.max(input.dues_pct, duesSeries.dues_pct!) : duesSeries.dues_pct!) : dues.regularPct != null
@@ -339,8 +363,12 @@ export function runPreflight(input0: PreflightInput, rules: RuleRow[]): Prefligh
   // Fail closed: a figure nothing could place keeps "Authority clear" off and is quoted back.
   const confirmedCovers = new Set(proposals.filter((p) => p.confirmed).flatMap((p) => p.covers));
   const unplaced: Discrepancy[] = [];
+  const spendC0 = kinds.includes('spend') ? commitment(text) : null;
   for (const d of unplacedFigures(text)) {
     if (d.phrase && confirmedCovers.has(d.phrase)) continue;
+    // A part of the cost the wording leaves open, settled by a fact a person entered (the maximum for it, or
+    // whether the club can cancel the renewal): no longer unplaced; the contract facts show it as entered.
+    if (d.key === 'open_commitment' && spendC0 && contractOpenSettled(spendC0, fv.contract)) continue;
     const p = d.phrase ? proposals.find((x) => !x.confirmed && x.covers.includes(d.phrase!)) : null;
     if (!p) { unplaced.push(d); continue; }
     if (!unplaced.some((x) => x.key === `proposal:${p.key}`)) unplaced.push({ key: `proposal:${p.key}`, kind: 'unplaced', phrase: p.phrase, proposal: p, message: `Needs review: ClubMode reads “${p.phrase}” as: ${p.message}` });
@@ -351,13 +379,15 @@ export function runPreflight(input0: PreflightInput, rules: RuleRow[]): Prefligh
   const discrepancies: Discrepancy[] = [...(kindCheck.conflict ? [{ key: 'kind', kind: 'kind' as const, message: kindCheck.conflict }] : []), ...numbers, ...unplaced];
   for (const p of proposals) if (p.confirmed) steps.push(`${proposalStatement(p)} (confirmed${p.by ? ` by ${p.by}` : ''}${p.at ? `, ${p.at.slice(0, 10)}` : ''}).`);
   let borrow: BorrowingCheck | null = null;
+  let spendC: Commitment | null = null;
+  let spendLimit: number | null = null;
 
   // Then the SUBJECT against state law, before any of the bylaws' board thresholds: state law can take the
   // decision away from the board entirely (a bylaw amendment that authorizes a new membership class needs
   // the members, Corp. Code §7150(a)(4)), and then the board's own amendment thresholds don't decide anything.
   const statutory = statutoryFlags({ category: input.category, body: text }, { state: input.state ?? 'CA', entity_form: input.entity_form }, active);
   const membersBy = statutory.find((f) => f.decider === 'members') ?? null;
-  const maybeMembers = membersBy ? null : statutory.find((f) => f.decider === 'members_maybe') ?? null;
+  let maybeMembers = membersBy ? null : statutory.find((f) => f.decider === 'members_maybe') ?? null;
   // A delegation the statute forbids (§7212): who decides isn't settled until it is corrected or counsel confirms.
   const reviewBy = statutory.find((f) => f.decider === 'review') ?? null;
 
@@ -495,6 +525,9 @@ export function runPreflight(input0: PreflightInput, rules: RuleRow[]): Prefligh
         // "Four reels at $2,000 each", confirmed as 4 × $2,000: the confirmed total is the commitment.
         const each = proposals.find((p) => p.confirmed && p.kind === 'each_total' && c.unknownSplit != null && p.covers.includes(c.unknownSplit));
         if (each) c = { ...c, unknownSplit: null, total: Math.max(c.total ?? 0, each.total_cents!), how: `${each.count} × ${fmtUsd(each.each_cents!)}` };
+        // Round 8: the maximum UNAVOIDABLE obligation, with the facts a person entered where the wording is open.
+        spendC = c; spendLimit = limit ?? null;
+        c = applyContractValues(c, fv.contract);
         const amt = input.amount_cents == null ? c.total : Math.max(input.amount_cents, c.total ?? 0);
         if (c.openEnded && c.openCap == null) {
           // Round 7: "$6,000 repair agreement plus reimbursement of materials" has no maximum. Never management.
@@ -536,6 +569,29 @@ export function runPreflight(input0: PreflightInput, rules: RuleRow[]): Prefligh
     use(topicRule.key);
     const labels = memberTopics.map((t) => t.label);
     memberNeeds.push({ kind: 'bylaw_member_topics', rule: topicRule, what: `changes to ${joinAnd(labels)}`, item: `the change to ${joinAnd(labels)}`, reason: `The motion changes ${joinAnd(labels)}, which the bylaws govern (“${memberTopics[0].phrase}”). A change there is a bylaw amendment only the ${memberWho(topicRule)} can approve` });
+  }
+  // Round 8: the voting UNIT (bylaws: one vote per Regular Membership). A ballot per adult that counts on its
+  // own changes it: a voting-rights change only the members can approve. Whether each ballot counts on its own
+  // is asked before anything else, not inferred from what the motion calls itself ("election administration").
+  const vu = votingUnitChange(text);
+  const unitRule = by.get('voting_unit');
+  const unitText = unitRule ? unitRule.params.voting_unit === 'membership' ? 'One vote per Regular Membership' : unitRule.quote ?? unitRule.label : 'Not on file';
+  const unitRef = unitRule?.section_ref ? shortRef(unitRule.section_ref) : null;
+  let voteFacts: FactGroup | null = null;
+  if (vu) {
+    if (unitRule) use(unitRule.key);
+    voteFacts = electionFacts({ text, change: vu, unitText, ref: unitRef, values: fv.election, conf: fconf });
+    const ind = vu.independent ?? (fv.election?.independent === 'yes' ? true : fv.election?.independent === 'no' ? false : null);
+    const sec = unitRef ? /Section\s+[\dIVXLC]+(?:\.\d+)*/i.exec(unitRef)?.[0] ?? unitRef : 'the bylaws';
+    const topicRef = topicRule?.section_ref ? /Section\s+[\dIVXLC]+(?:\.\d+)*/i.exec(shortRef(topicRule.section_ref))?.[0] : null;
+    if (ind === true && unitRule) {
+      memberNeeds.push({ kind: 'voting_unit', rule: unitRule, what: 'changes to the voting unit', item: 'the change to the voting unit', reason: `${sec} gives ${unitText.charAt(0).toLowerCase()}${unitText.slice(1)}. Counting each ballot as its own vote changes the voting unit, a change to members’ voting rights only the ${memberWho(unitRule)} can approve` });
+    } else if (ind == null) {
+      needsReview = true;
+      const reason = `${sec} gives ${unitText === 'Not on file' ? 'a voting unit that isn’t on file' : unitText.charAt(0).toLowerCase() + unitText.slice(1)}. The motion would let “${vu.phrase}”. Does each ballot count as its own vote? If it does, the voting unit changes: a change to members’ voting rights that needs member approval${topicRef ? ` (${topicRef}(d))` : ''}${california ? ' and California Corporations Code §7150' : ''}, whatever the motion calls itself. If the ballots together still count as the membership’s one vote, it is election administration the board can decide.`;
+      if (maybeMembers) counsel.push(maybeMembers.message);
+      maybeMembers = { key: 'voting_unit', citation: sec, severity: 'review', message: reason, decider: 'members_maybe', headline: 'Needs review: does each ballot count independently?', reason };
+    }
   }
   // What the subject test found changes the decider, not just the notes.
   for (const f of [...statutory].reverse()) counsel.unshift(f.message);
@@ -587,6 +643,23 @@ export function runPreflight(input0: PreflightInput, rules: RuleRow[]): Prefligh
   const assessRule = by.get('assessment');
   const assessNum = assessRule?.section_ref ? /Section\s+([\dIVXLC]+(?:\.\d+)*)/i.exec(shortRef(assessRule.section_ref))?.[1] : null;
   for (const e of elements) if (e.key === 'assessment' && e.note && assessNum) e.note = `Section ${assessNum} defines an assessment by what a charge pays for, not by its name. If this mandatory charge pays for a capital project, a deficit or another club cost, it is an assessment even if it’s called a fee.`;
+  // Round 8: the material facts per kind, each proposed from the wording, the fields and Classify, editable
+  // where the wording is open, and confirmed by a person for exactly what is shown.
+  const facts: FactGroup[] = [];
+  // A club spending commitment filed under another kind (e.g. General board business) still needs its contract facts:
+  // the kind chosen never lets money skip the checklist (round 8 follow-up).
+  const otherKindSpend = !spendC && !kinds.includes('spend') && !kinds.some((k) => k === 'dues_change' || k === 'borrowing' || k === 'assessment' || k === 'real_property')
+    && /\b(contracts?|agreements?|purchase|buy|pay|retain|hire|sign|spend|engage|award|order)\b/i.test(text) ? commitment(text) : null;
+  if (spendC || kinds.includes('spend') || (otherKindSpend && (otherKindSpend.total != null || otherKindSpend.openEnded))) facts.push(contractFacts({ text, c: spendC ?? otherKindSpend ?? commitment(text), amount_cents: input.amount_cents ?? null, limit_cents: spendLimit ?? by.get('delegated_spend')?.params.limit_cents ?? null, values: fv.contract, conf: fconf, ai_amount_cents: input.aiNumbers?.amount_cents ?? null }));
+  if (kinds.includes('dues_change')) facts.push(duesFacts({ text, dues, timeline, field_pct: input.dues_pct ?? null, pct: duesPct, conf: fconf, ai_pct: input.aiNumbers?.dues_pct ?? null }));
+  if (borrow) facts.push(borrowingFacts({ text, b: borrow, conf: fconf }));
+  if (kinds.includes('real_property') || active.has('real_property')) { const lf = leaseFacts({ text, terms: leaseTerms(text), maxMonths: 60, values: fv.lease, conf: fconf }); if (lf) facts.push(lf); }
+  if (kinds.includes('discipline')) facts.push(disciplineFacts({ text, values: fv.discipline, conf: fconf }));
+  if (voteFacts) facts.push(voteFacts);
+  if (kinds.includes('self_dealing')) facts.push(interestFacts({ text, directorNames: input.directorNames ?? [], interested: input.interested ?? 0, inOffice: input.inOffice, amount_cents: spendC?.total ?? input.amount_cents ?? null, values: fv.interest, conf: fconf }));
+  // Classify read a figure the calculation doesn't give: a disagreement, everywhere, until corrected (round 8:
+  // never "correct whichever is wrong" on one part of the screen while another says authority is settled).
+  for (const g of facts) if (g.kind === 'contract' || g.kind === 'dues') for (const m of g.disputes) if (!discrepancies.some((d) => d.message === m)) discrepancies.push({ key: `ai_${g.kind}`, kind: 'numbers', message: m });
   // Every discrepancy leads the open items, so every screen that reads them (packet, Ask, readiness) sees it first.
   unresolved.unshift(...discrepancies.map((d) => d.message));
 
@@ -692,19 +765,41 @@ export function runPreflight(input0: PreflightInput, rules: RuleRow[]): Prefligh
   const aiMaybeText = aiMaybe.length ? `Classify with AI suggested ${joinAnd(aiMaybe.map((k) => RESERVED[k as keyof typeof RESERVED]?.[0] ?? k))}, but nothing in the wording says so. Confirm or answer No before relying on the voting rule.` : null;
   const decision = decideAuthority({ route, membersBy, maybeMembers, memberReason, competing, method: input.method, provisional: pending.length > 0, numberConflict, borrow: b, borrowOnly, reviewBy, unplaced: unplacedFirst, aiMaybe: aiMaybeText });
 
+  // Round 8: the three states. Needs review while anything disagrees, a fact is unknown, the decision is unsettled
+  // or a required review isn't recorded; "Likely decision maker" while facts await a person's confirmation;
+  // "Authority confirmed" only when every applicable fact is accounted for.
+  const lr = legalReview as LegalReviewNeed | null;
+  const reviewOutstanding = unverified ? 'One or more provisions used here haven’t been verified by the secretary yet.'
+    : !boardAct && route !== 'delegated' ? 'The board’s quorum and voting rule have not been set up and verified yet.'
+    : (needsReview || conflicting) && !(lr && input.legalReviewDone)
+      ? lr ? `Record the ${lr.kind === 'discipline' ? 'legal review of the discipline procedure' : lr.kind === 'member_approval' ? 'review of the member and class approvals' : 'review of which amendment provision governs'} before relying on who decides.` : 'Counsel must confirm this before relying on who decides.'
+      : null;
+  const needs: string[] = [];
+  const addN = (m: string | null | undefined) => { if (m && !needs.includes(m)) needs.push(m); };
+  for (const d of discrepancies) addN(d.message);
+  for (const g of facts) for (const m of [...g.disputes, ...g.unknown]) addN(m);
+  if (decision.decider === 'review' || decision.decider === 'members_maybe') addN(decision.reason ?? decision.headline);
+  addN(reviewOutstanding);
+  const likely: string[] = [];
+  if (pending.length) likely.push(`${CONFIRM_ELEMENTS}: ${pending.map((e) => e.label).join('; ')}.`);
+  for (const g of facts) if (!g.confirmed) likely.push(confirmLine(g));
+  const authority: AuthorityState = needs.length ? { state: 'needs_review', label: NEEDS_REVIEW, tone: 'red', reasons: needs }
+    : likely.length ? { state: 'likely', label: likelyLabel(decision.decider), tone: 'amber', reasons: likely }
+    : { state: 'confirmed', label: AUTHORITY_CONFIRMED, tone: 'green', reasons: [] };
+
   // Wording and fields disagree, a figure couldn't be placed, or the statute forbids the delegation: who decides
   // can't be determined, so no vote is stated as if it were settled.
   if (numberConflict || decision.decider === 'review') {
     return {
       route: 'needs_review', steps: [], quorum: null, votes: [], threshold: null, thresholdRule: null, quorumRule: null,
-      methodOk, unresolved, authorities: auth, status, counsel, competing, legalReview, restricted, statutory, decision, elements, discrepancies, borrowing: b, kind: kindCheck, proposals,
+      methodOk, unresolved, authorities: auth, status, counsel, competing, legalReview, restricted, statutory, decision, elements, discrepancies, borrowing: b, kind: kindCheck, proposals, facts, authority,
     };
   }
   return {
     route, steps, quorum: qText, votes,
     threshold: threshold ? thresholdLabel(threshold) : competing ? 'Not settled: two provisions disagree (both shown below)' : null,
     thresholdRule: threshold, quorumRule: q, methodOk, unresolved, authorities: auth, status,
-    counsel, competing, legalReview, restricted, statutory, decision, elements, discrepancies, borrowing: b, kind: kindCheck, proposals,
+    counsel, competing, legalReview, restricted, statutory, decision, elements, discrepancies, borrowing: b, kind: kindCheck, proposals, facts, authority,
   };
 }
 
@@ -778,7 +873,10 @@ export function decisionOf(pf: Pick<Preflight, 'route' | 'decision'> & Partial<P
 /** "Who decides" as one line of text, for Ask, MCP, packet text and email. */
 export function authorityText(pf: Pick<Preflight, 'route' | 'decision'> & Partial<Preflight>): string {
   const d = decisionOf(pf);
-  return `${d.headline}.${d.reason ? ` ${d.reason}` : ''}`;
+  // Round 8: the authority state travels with every text copy (Ask, the packet, the connector, exports), so no
+  // screen can say "Authority confirmed" where another says the facts aren't settled.
+  const a = pf.authority;
+  return `${d.headline}.${d.reason ? ` ${d.reason}` : ''}${a ? ` Status: ${a.label}${a.state === 'confirmed' ? '' : a.reasons[0] ? ` (${a.reasons[0].replace(/\.$/, '')})` : ''}.` : ''}`;
 }
 
 /* ---------- "Who decides" (authority) ---------- */

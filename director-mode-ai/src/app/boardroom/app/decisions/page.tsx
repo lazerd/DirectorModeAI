@@ -5,6 +5,7 @@ import { Badge, btnCls, Card, Empty, inputCls, PageHead, fmtDate, usd } from '@/
 import { DecisionActions, DecisionAdd, PendingDecision } from '@/components/boardroom/DecisionsClient';
 import { DecisionTabs } from './tabs';
 import { decisionProvenance } from '@/lib/boardroom/provenance';
+import { checkExcerpt, excerptLabel } from '@/lib/boardroom/excerpt';
 
 export const dynamic = 'force-dynamic';
 
@@ -18,7 +19,7 @@ export default async function Decisions({ searchParams }: { searchParams: { q?: 
   const all = data ?? [];
   // Minutes titles, so a decision taken from minutes links them by name.
   const minIds = Array.from(new Set(all.map((d) => d.minutes_id).filter(Boolean)));
-  const { data: minRows } = minIds.length ? await db.from('br_minutes').select('id, title, meeting_date').in('id', minIds) : { data: [] as any[] };
+  const { data: minRows } = minIds.length ? await db.from('br_minutes').select('id, title, meeting_date, body').in('id', minIds) : { data: [] as any[] };
   const minutesById = new Map(((minRows ?? []) as any[]).map((m) => [m.id, m]));
   const byId = new Map(all.map((d) => [d.id, d]));
   const pending = all.filter((d) => d.review_status === 'pending');
@@ -70,11 +71,16 @@ export default async function Decisions({ searchParams }: { searchParams: { q?: 
                     const pv = decisionProvenance(d);
                     const mins = d.minutes_id ? minutesById.get(d.minutes_id) : null;
                     if (pv.historical) return <p className="mt-1.5 inline-flex rounded bg-[#FBF0D9] px-2 py-0.5 text-[13px] font-semibold text-[#8A5A00]">{pv.label}</p>;
+                    // An excerpt is checked against the minutes it cites: continuous, or every gap marked with "…".
+                    const chk = d.source_excerpt && mins?.body ? checkExcerpt(d.source_excerpt, mins.body) : null;
                     return (
-                      <p className="mt-1.5 text-[13px] text-[#6B675F]">
-                        {d.motion_id ? <a className="underline" href={`/boardroom/app/motions/${d.motion_id}`}>From the motion</a> : mins ? <a className="underline" href={`/boardroom/app/meetings#minutes-${mins.id}`}>From the {String(mins.title).replace(/^Regular Board Meeting, /, '')} minutes</a> : 'Source excerpt'}
-                        {d.source_excerpt ? <>: <span className="font-br-serif italic">“{d.source_excerpt}”</span></> : null}
-                      </p>
+                      <div className="mt-1.5 text-[13px] text-[#6B675F]">
+                        <p>
+                          {d.motion_id ? <a className="underline" href={`/boardroom/app/motions/${d.motion_id}`}>From the motion</a> : mins ? <a className="underline" href={`/boardroom/app/meetings#minutes-${mins.id}`}>From the {String(mins.title).replace(/^Regular Board Meeting, /, '')} minutes</a> : 'Source excerpt'}
+                          {d.source_excerpt ? <>: <span className="font-br-serif italic">“{d.source_excerpt}”</span></> : null}
+                        </p>
+                        {chk && <p className={`mt-0.5 ${chk.kind === 'mismatch' ? 'font-semibold text-[#8E3A28]' : 'text-[#55534E]'}`}>{excerptLabel(chk)}</p>}
+                      </div>
                     );
                   })()}
                   {later && <p className="mt-1.5 text-sm text-[#7A4F00]">Superseded by <a className="font-semibold underline" href={`#${later.id}`}>{later.title}</a> ({fmtDate(later.decided_on)}).</p>}

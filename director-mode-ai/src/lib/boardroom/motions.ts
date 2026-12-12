@@ -10,6 +10,7 @@ import { currentDemoVisitor } from './demo/visitor';
 import { visibleToVisitor } from './demo/visible';
 import { capitalSnapshot } from './brief';
 import { motionTiming } from './reserveTiming';
+import { contributionOrderText, MONTHS as MONTH_NAMES } from './reserve';
 import { disciplineInText, motionSubject } from './elements';
 import { gateTransition, preflightInputFromMotion, type Transition } from './gate';
 
@@ -534,12 +535,16 @@ const escapeHtml = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '
  * month (from the motion's text or the component's cost note) and the cash low right after the
  * payment. The same projection as the Capital & Reserves page and Ask (reserveTiming.ts).
  */
-export async function reserveScheduleFor(orgId: string, motion: { title: string; body: string; category: string; amount_cents: number | null }): Promise<{ label: string; low: number; known: boolean } | null> {
+export async function reserveScheduleFor(orgId: string, motion: { title: string; body: string; category: string; amount_cents: number | null }): Promise<{ label: string; low: number; known: boolean; order: string } | null> {
   if (!motion.amount_cents || !/reserve/i.test(`${motion.title} ${motion.body}`)) return null;
   try {
     const t = motionTiming(await capitalSnapshot(orgId) as any, { title: motion.title, body: motion.body, category: motion.category, amount_cents: motion.amount_cents });
     const sc = t?.project?.scheduled;
-    return sc ? { label: sc.label, low: sc.low, known: sc.known } : null;
+    if (!sc || !t) return null;
+    const [mName, y] = sc.label.split(' ');
+    const month = MONTH_NAMES.indexOf(mName) + 1;
+    // Which contributions arrive before the payment and which after, in the same words Ask uses.
+    return { label: sc.label, low: sc.low, known: sc.known, order: month > 0 ? contributionOrderText(t.planYear, { year: Number(y), month }) : '' };
   } catch {
     return null;
   }

@@ -434,7 +434,48 @@ export type Commitment = {
    * ("The $7,500 cap excludes permit fees, so the total commitment isn’t capped. …"). Null otherwise.
    */
   openNote: string | null;
+  /**
+   * Round 8: the price before renewals or extensions ("$6,000 for the initial twelve months"), when the motion
+   * has any; `total` is then the maximum UNAVOIDABLE obligation: the initial price plus every renewal the club
+   * can't cancel. An optional renewal (a new decision, a club right to cancel) is not committed here.
+   */
+  initial?: number | null;
+  renewals?: Renewal[];
 };
+
+/** A renewal or extension of the agreement. mandatory: the club can't cancel it; false: it can (or a new decision is needed); null: the motion doesn't say. */
+export type Renewal = { phrase: string; cents: number | null; mandatory: boolean | null; count: number; why: string };
+
+/* ---- Round 8: renewals and extensions, the unavoidable part of a commitment ---- */
+/** A clause that renews or extends the agreement for another term (not the motion's own "Renew the insurance for $18,000"). */
+const RENEW_CLAUSE = /\b(?:auto(?:matic(?:ally)?)?[- ]?renew\w*|evergreen|renew(?:s|ed|al)?\s+(?:(?:automatically|itself|each\s+year|annually)\s+)?(?:for|at|on)\s+(?:an?\s+|another|additional|further|second|the\s+same)|renewal\s+(?:term|period|year|option|options)|(?:automatically\s+)?(?:extends?|extended|continues?|continued|rolls?\s+over)\s+(?:for\s+)?(?:an?\s+|another|additional|further|second)|(?:another|additional|further|second)\s+(?:\w+[\s-]+){0,2}(?:term|year|month)s?\s+(?:renewal|extension))/i;
+/** The club can't get out of the renewal. */
+const RENEW_MANDATORY = /\bwaiv\w*\s+(?:its|the|any|their|our)\s+(?:right|option)\s+to\s+(?:cancel|terminate)|\bno\s+(?:right|option)\s+(?:for\s+the\s+club\s+)?to\s+(?:cancel|terminate)|\b(?:may|can|could|shall|will)\s+not\s+(?:cancel|terminate)|\bcannot\s+(?:cancel|terminate)|\bnon-?cancel+able\b|\bnon-?terminable\b|\bnot\s+(?:cancel+able|terminable)\b|\bwithout\s+(?:a|any)\s+(?:club\s+)?(?:right|option)\s+to\s+(?:cancel|terminate)|\bmust\s+(?:renew|pay\s+for\s+the\s+renewal)\b|\b(?:binding|guaranteed|firm|committed)\s+(?:renewal|term|commitment)\b/i;
+/** The renewal is the club's choice: a new decision, an option, a right to cancel. */
+const RENEW_OPTIONAL = /\b(?:may|can)\s+(?:renew|extend)\b|\boption\s+to\s+(?:renew|extend)\b|\brenewal\s+options?\b|\bat\s+the\s+club['’]s\s+(?:option|discretion|election)\b|\brequires?\s+(?:a\s+)?(?:new|separate|further)\s+(?:decision|approval|vote|board\s+(?:action|vote))\b|\b(?:club|either\s+party|we)\s+(?:may|can)\s+(?:cancel|terminate|decline|opt\s+out)\b|\bunless\s+(?:the\s+club|either\s+party|we)\s+(?:cancels?|terminates?|gives?\s+notice|opts?\s+out)\b|\bcancel\w*\s+(?:at\s+any\s+time|without\s+penalty)\b|\b(?:retains?|keeps?|has|with)\s+(?:the\s+|a\s+)?right\s+to\s+(?:cancel|terminate)\b/i;
+const COUNT_WORD: Record<string, number> = { one: 1, a: 1, an: 1, another: 1, two: 2, three: 3, four: 4, five: 5 };
+
+function renewalsIn(ss: string[], all: Money[]): { renewals: Renewal[]; money: Set<Money> } {
+  const renewals: Renewal[] = [];
+  const money = new Set<Money>();
+  ss.forEach((s, i) => {
+    const m = RENEW_CLAUSE.exec(s);
+    if (!m) return;
+    // Only a renewal of an agreement: a contract word here or before, or "It renews…" right after one.
+    if (!SPEND_STRICT.test(s) && !ss.slice(0, i).some((x) => SPEND_STRICT.test(x) || SPEND_CTX.test(x))) return;
+    const next = ss[i + 1] ?? '';
+    const ctx = `${s} ${/^\s*(?:the\s+club|it|this|that|either|neither)\b/i.test(next) ? next : ''}`;
+    const mandatory = RENEW_MANDATORY.test(ctx) ? true : RENEW_OPTIONAL.test(ctx) ? false : null;
+    const own = all.filter((x) => x.sentence === s && x.start != null && x.start >= m.index);
+    for (const x of own) money.add(x);
+    const cnt = /\b(one|two|three|four|five|\d)\s+(?:more|additional|further|successive)\b/i.exec(s)?.[1]?.toLowerCase();
+    const count = cnt ? COUNT_WORD[cnt] ?? Number(cnt) : 1;
+    const cents = own.length ? own[0].cents : /\b(?:same\s+(?:terms|price|rate|amount)|on\s+the\s+same\s+terms)\b/i.test(s) ? -1 : null;
+    const why = mandatory === true ? (RENEW_MANDATORY.exec(ctx)?.[0] ?? 'the club can’t cancel it') : mandatory === false ? (RENEW_OPTIONAL.exec(ctx)?.[0] ?? 'the club may cancel it') : 'the motion doesn’t say whether the club can cancel it';
+    renewals.push({ phrase: s.replace(/[.!?;]+$/, '').trim(), cents, mandatory, count, why });
+  });
+  return { renewals, money };
+}
 
 /** Wording that leaves part of a commitment uncapped. */
 const OPEN_PARTS: RegExp[] = [
@@ -652,6 +693,9 @@ export function commitment(text: string): Commitment {
   // doesn't cover it: what is carved out of a cap is outside it (round 8).
   const parts = openParts(ss, all);
   const used = new Set<Money>();
+  // Renewals and extensions: their price is not a second "total"; it is added when the club can't cancel it.
+  const ren = renewalsIn(ss, all);
+  for (const x of Array.from(ren.money)) used.add(x);
   type Resolved = { part: OpenPart; cap: Money | null; capIsTotal: boolean; capBefore: Money | null };
   const resolved: Resolved[] = [];
   parts.forEach((part, k) => {
@@ -757,6 +801,27 @@ export function commitment(text: string): Commitment {
     how.push(r.part.phrase);
   }
   if (how.length) { out.total = total; out.how = how[0].startsWith('capped at') && how.length === 1 ? how[0] : `${fmtUsd(stated)} ${how.map((h) => (h.startsWith('capped at') ? h : `plus ${h.replace(/^plus\s+/i, '')}`)).join(', ')}`; }
+  // The maximum unavoidable obligation: the initial price plus every renewal the club can't cancel. A renewal
+  // whose cancellation right the motion doesn't state leaves the most the club could owe unknown.
+  if (ren.renewals.length) {
+    out.renewals = ren.renewals;
+    out.initial = out.total;
+    let sum = out.total ?? 0;
+    const parts2: string[] = [];
+    for (const r of ren.renewals) {
+      const each = r.cents === -1 ? out.initial : r.cents;
+      if (r.cents === -1) r.cents = each ?? null;
+      if (r.mandatory === true && each != null) { sum += each * r.count; parts2.push(`${r.count > 1 ? `${r.count} × ` : ''}${fmtUsd(each)} renewal the club can’t cancel`); }
+      else if (r.mandatory === true || r.mandatory === null) {
+        out.openEnded ??= r.phrase;
+        if (out.openCap == null || r.mandatory === null) out.openCap = null;
+        out.openNote ??= r.mandatory === null
+          ? `The agreement renews (“${r.phrase}”), and the motion doesn’t say whether the club can cancel the renewal. If it can’t, the renewal is part of what the club owes. Say whether the club can cancel it, or give the total commitment.`
+          : `The agreement renews for a term the club can’t cancel (“${r.phrase}”), and the motion doesn’t give its price, so the total commitment isn’t known. Give the renewal price or the total.`;
+      }
+    }
+    if (parts2.length && out.initial != null) { out.total = sum; out.how = `${fmtUsd(out.initial)} initial term + ${parts2.join(' + ')}`; }
+  }
   return out;
 }
 
@@ -907,6 +972,8 @@ export type FigureProposal = {
   start_cents?: number;
   final_cents?: number;
   dues_pct?: number;
+  /** dues_series: every dated level, the opening first and the proposed final level last. */
+  timeline?: DuesStep[];
 };
 
 /** Marks the first figure of a dues series as the level the year starts from. */
@@ -936,24 +1003,106 @@ export function figureProposals(text: string): FigureProposal[] {
       break;
     }
   }
-  // A dues history in dollars: the level the year starts at, then each later level. The cumulative change is final ÷ start.
-  const dues = duesAnalysis(text);
-  if (dues.unconvertible.length >= 2) {
-    for (const s of splitSentences(text)) {
-      if (!/\bdues\b/i.test(s)) continue;
-      if (/\bassociate\b/i.test(s) && !/\b(?:regular|equity)\b/i.test(s)) continue; // the cap applies to Regular dues
-      const ms = figures(s).filter((f) => f.type === 'money' && dues.unconvertible.includes(f.raw));
-      if (ms.length < 2) continue;
-      const first = ms[0], last = ms[ms.length - 1];
-      const around = `${s.slice(Math.max(0, first.start - 30), first.start)} ${s.slice(first.end, first.end + 30)}`;
-      if (!START_MARK.test(around) || first.value <= 0) continue;
-      const pct = round4((last.value / first.value - 1) * 100);
-      const phrase = s.slice(first.start, last.end + (/^\s*(?:in|on|at|effective)\s+[A-Z][a-z]+(?:\s+\d{1,2})?/.exec(s.slice(last.end))?.[0].length ?? 0)).trim();
-      out.push({ key: `dues_series:${phrase}`, kind: 'dues_series', phrase, covers: ms.map((m) => m.raw), message: `Starting dues ${fmtUsd(first.value)}, final ${fmtUsd(last.value)}, cumulative annual increase ${fmtPct(pct)}. Confirm these figures.`, start_cents: first.value, final_cents: last.value, dues_pct: pct });
-      break;
-    }
+  // A dues history in dollars (round 8): the FULL dated timeline, from the fiscal-year opening through the
+  // proposed final amount, wherever in the wording each level is stated. Offered only when it is complete:
+  // an opening level and the proposed final level. A history with no proposed amount is never offered.
+  const tl = duesTimeline(text);
+  if (tl?.complete && tl.pct != null) {
+    out.push({ key: `dues_series:${tl.phrase}`, kind: 'dues_series', phrase: tl.phrase, covers: tl.covers, message: `${duesTimelineText(tl)} Confirm these figures.`, start_cents: tl.opening!.cents, final_cents: tl.final!.cents, dues_pct: tl.pct, timeline: tl.steps });
   }
   return out;
+}
+
+/* ---------------- dues timelines (round 8) ---------------- */
+
+/** One dated dues level: the fiscal-year opening, each later change, the proposed one. */
+export type DuesStep = { label: string; cents: number; raw: string; opening: boolean; proposed: boolean; pctFromOpening: number | null };
+export type DuesTimeline = {
+  steps: DuesStep[];
+  opening: DuesStep | null;
+  final: DuesStep | null;
+  /** An opening level and a proposed final level, in one fiscal year. */
+  complete: boolean;
+  /** Why it isn't complete, in plain words. */
+  missing: string | null;
+  fy: number | null;
+  /** Cumulative change from the fiscal-year opening to the proposed final level. */
+  pct: number | null;
+  cls: DuesClass;
+  phrase: string;
+  covers: string[];
+};
+/** A sentence that proposes a level: "Set them at $2,650 effective July 1", "Raise them to $3,240", "will be $2,650". */
+const PROPOSE_LEVEL = /^\s*(?:(?:that|resolved|the\s+board)\s+)?(?:set|raise|increase|change|adjust|make|establish|fix|move|bring)\b|\b(?:will|shall|would)\s+(?:be|become|rise\s+to|increase\s+to|go\s+(?:up\s+)?to)\b|\bto\s+be\s+(?:set|raised|increased)\b|\bpropos\w*\b/i;
+/** A level already in effect: "were $2,500", "increased to $2,575 in January". */
+const PAST_LEVEL = /\b(?:were|was|had\s+been|increased|rose|went\s+up|changed|adjusted|raised)\b/i;
+const MONTH_RE = /\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?(?:\s+\d{1,2}(?:st|nd|rd|th)?)?(?:,?\s+(?:19|20)\d\d)?\b/i;
+
+function stepLabel(s: string, f: Figure, opening: boolean): string {
+  const after = s.slice(f.end, f.end + 60);
+  const before = s.slice(Math.max(0, f.start - 60), f.start);
+  const start = /\b(?:at\s+the\s+)?(?:start|beginning|opening)\s+of\s+(?:the\s+)?(?:fiscal(?:\s+year)?\s+)?(?:(?:19|20)\d\d\s*)?(?:fiscal\s+year|year)?\s*(?:(?:19|20)\d\d)?|\bfiscal[- ]year\s+start\b/i.exec(after.split(/\$/)[0]) ?? (opening ? /\b(?:at\s+the\s+)?(?:start|beginning|opening)\s+of\s+(?:the\s+)?(?:fiscal(?:\s+year)?\s+)?(?:(?:19|20)\d\d)?/i.exec(before) : null);
+  if (start) return start[0].replace(/^at\s+the\s+/i, '').replace(/\s+$/, '');
+  const mon = MONTH_RE.exec(after.split(/[;]|\band\s+\$/i)[0]) ?? (opening ? null : MONTH_RE.exec(before));
+  if (mon && (mon[0].toLowerCase() !== 'may' || /\d/.test(mon[0]))) return mon[0].replace(/[.,]$/, '');
+  return opening ? 'opening' : 'date not stated';
+}
+
+/**
+ * Every dues level in dollars, across sentences: a sentence about dues, then the sentences that carry it on
+ * ("Set them at $2,650 effective July 1, 2027"). The level the year starts at, each later level in order,
+ * and the proposed final level (a sentence that sets, raises or will be). The cumulative increase is the
+ * proposed final level against the fiscal-year opening, not against the latest change.
+ */
+export function duesTimeline(text: string): DuesTimeline | null {
+  const ss = splitSentences(text);
+  const steps: (DuesStep & { year: number | null })[] = [];
+  let inDues = false;
+  let cls: DuesClass = 'all';
+  for (const s of ss) {
+    const dues = /\bdues\b/i.test(s);
+    const carries = inDues && /\b(?:them|it|they|the\s+(?:rate|amount|level|dues))\b/i.test(s);
+    if (!dues && !carries) { if (figures(s).some((f) => f.type === 'money')) inDues = false; continue; }
+    if (dues && /\bassociate\b/i.test(s) && !/\b(?:regular|equity)\b/i.test(s)) { inDues = false; continue; } // the cap applies to Regular dues
+    if (dues) { inDues = true; if (/\b(?:regular|equity)\b/i.test(s)) cls = 'regular'; }
+    const ms = figures(s).filter((f) => f.type === 'money');
+    // A from → to pair or a percent already states the change: duesAnalysis reads it.
+    if (figures(s).some((f) => f.type === 'pct') || /\bfrom\s+\$[\d,.]+\s+to\s+\$/i.test(s) || /\bup\s+from\s+\$/i.test(s)) return null;
+    const proposeSentence = PROPOSE_LEVEL.test(s) && !(PAST_LEVEL.test(s) && !/^\s*(?:set|raise|increase|change|adjust|make|establish|fix)\b/i.test(s));
+    ms.forEach((f, k) => {
+      if (f.value <= 0) return;
+      const around = `${s.slice(Math.max(0, f.start - 30), f.start)} ${s.slice(f.end, f.end + 30)}`;
+      const opening = steps.length === 0 && START_MARK.test(around);
+      const local = s.slice(k > 0 ? ms[k - 1].end : 0, f.start);
+      const proposed = proposeSentence && !/\b(?:were|was|increased|rose)\b[^$]*$/i.test(local);
+      const label = stepLabel(s, f, opening);
+      const year = Number(/\b((?:19|20)\d\d)\b/.exec(`${label} ${s.slice(f.end, f.end + 40)}`)?.[1] ?? NaN);
+      steps.push({ label, cents: f.value, raw: f.raw, opening, proposed, pctFromOpening: null, year: Number.isFinite(year) ? year : null });
+    });
+  }
+  if (steps.length < 2) return null;
+  const opening = steps[0].opening ? steps[0] : null;
+  // The proposed level: the last one a sentence proposes; with none marked, the last of a series stated together.
+  const marked = [...steps].reverse().find((x) => x.proposed) ?? null;
+  const anyProposal = PROPOSE_LEVEL.test(text);
+  const final = marked ?? (!anyProposal && !PAST_LEVEL.test(text) ? steps[steps.length - 1] : null);
+  if (final && !marked) final.proposed = true;
+  for (const x of steps) x.pctFromOpening = opening && x !== opening ? round4((x.cents / opening.cents - 1) * 100) : null;
+  const years = Array.from(new Set(steps.map((x) => x.year).filter((y): y is number => y != null)));
+  const fy = years.length ? Math.min(...years) : null;
+  let missing: string | null = null;
+  if (!opening) missing = 'the level dues started the fiscal year at';
+  else if (!final) missing = 'the proposed dues amount';
+  else if (years.length > 1) missing = 'one fiscal year for every level (the levels fall in different years)';
+  const covers = steps.map((x) => x.raw);
+  const phrase = steps.map((x) => `${x.raw} (${x.label})`).join(', ');
+  return { steps: steps.map(({ year, ...x }) => x), opening, final, complete: !missing, missing, fy, pct: !missing && opening && final ? round4((final.cents / opening.cents - 1) * 100) : null, cls, phrase, covers };
+}
+
+/** "Dues timeline for fiscal 2027: $2,500 at the start of fiscal 2027; $2,575 from January (3% above the opening); $2,650 from July 1, 2027, proposed (6% above the opening). Cumulative increase this fiscal year: 6%." */
+export function duesTimelineText(t: DuesTimeline): string {
+  const parts = t.steps.map((x) => x.opening ? `${fmtUsd(x.cents)} at the ${x.label}` : `${fmtUsd(x.cents)} from ${x.label}${x.proposed ? ', proposed' : ''}${x.pctFromOpening != null ? ` (${fmtPct(x.pctFromOpening)} above the opening)` : ''}`);
+  return `Dues timeline${t.fy ? ` for fiscal ${t.fy}` : ''}: ${parts.join('; ')}. Cumulative increase from the fiscal-year opening to the proposed amount: ${t.pct != null ? fmtPct(t.pct) : 'not known'}.`;
 }
 
 /** A recorded confirmation of a proposal: for the exact wording it was made on, by whom, when. */

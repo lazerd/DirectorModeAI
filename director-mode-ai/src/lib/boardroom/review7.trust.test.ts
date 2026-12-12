@@ -7,6 +7,7 @@ import { explainBoardThreshold, yesVotesText } from './rules';
 import { briefForExport, decisionsForExport, MONEY_NOTE, withDollars, EXPORT_SCHEMA_VERSION } from './exportRecord';
 import { decisionProvenance, HISTORICAL_LABEL } from './provenance';
 import { DEMO_RULES } from './demo/oakValleyRules';
+import { confirmAllFacts } from './facts';
 
 /**
  * Round 7, section 4 and 6: the remaining trust items.
@@ -72,8 +73,11 @@ describe('1. the same resolved interpretation at every transition', () => {
 
   test('once resolved, every transition proceeds: the override accepted by an officer', () => {
     const m = UNRESOLVED['an unaccepted proposer override'];
-    const accepted: Stored = { ...m, params: { ...m.params, elements: { assessment: { ...m.params.elements.assessment, accepted_by: 'Casey Brooks' } } } };
+    const accepted0: Stored = { ...m, params: { ...m.params, elements: { assessment: { ...m.params.elements.assessment, accepted_by: 'Casey Brooks' } } } };
+    // Round 8: and a person confirmed the material facts as shown (the gate requires "Authority confirmed").
+    const accepted: Stored = { ...accepted0, params: { ...accepted0.params, facts: confirmAllFacts(serverPf(accepted0)) } };
     const pf = serverPf(accepted);
+    expect(pf.authority?.state).toBe('confirmed');
     for (const t of [...REFUSED, 'save', 'amend', 'connector'] as Transition[]) expect(gateTransition(t, pf, { status: 'open', restricted: false }), t).toMatchObject({ ok: true, outcome: 'proceed' });
   });
 
@@ -99,7 +103,8 @@ describe('1. the same resolved interpretation at every transition', () => {
     // A made-up key for a reading the wording doesn't support is dropped.
     const madeUp = serverPf({ ...m, params: { figures: { 'each_total:anything': { basis: subject } } } });
     expect(gateTransition('open', madeUp, { status: 'draft' }).ok).toBe(false);
-    const ok = serverPf({ ...m, params: { figures: { [p.key]: { basis: subject, by: 'Riley Chen', at: '2026-12-12T17:00:00Z' } } } });
+    const figs = { figures: { [p.key]: { basis: subject, by: 'Riley Chen', at: '2026-12-12T17:00:00Z' } } };
+    const ok = serverPf({ ...m, params: { ...figs, facts: confirmAllFacts(serverPf({ ...m, params: figs })) } });
     expect(gateTransition('open', ok, { status: 'draft' }).ok).toBe(true);
   });
 });
@@ -126,11 +131,13 @@ describe('4. the parser proposes, not just blocks', () => {
     const three = pf('spend', 'Pool lane reels', 'Buy three pool lane reels at $2,000 each.', { figures: confirm('Pool lane reels', 'Buy three pool lane reels at $2,000 each.') });
     expect(decisionOf(three).decider).toBe('management');
   });
-  test('the dues history → “Starting dues $2,500, final $2,650, cumulative annual increase 6%. Confirm these figures.”', () => {
+  // Round 8: the proposal states the FULL dated timeline, through the proposed final amount (was “Starting dues
+  // $2,500, final $2,650, cumulative annual increase 6%”, which hid the levels between and which one is proposed).
+  test('the dues history → the full dated timeline, the proposed final amount and the cumulative 6%', () => {
     const title = 'Dues in dollars';
     const body = 'Regular dues are $2,500 at fiscal-year start, $2,575 in January and $2,650 in July.';
     const [p] = figureProposals(motionSubject(title, body));
-    expect(p.message).toBe('Starting dues $2,500, final $2,650, cumulative annual increase 6%. Confirm these figures.');
+    expect(p.message).toBe('Dues timeline: $2,500 at the fiscal-year start; $2,575 from January (3% above the opening); $2,650 from July, proposed (6% above the opening). Cumulative increase from the fiscal-year opening to the proposed amount: 6%. Confirm these figures.');
     expect(p.dues_pct).toBe(6);
     const before = pf('dues_change', title, body);
     expect(decisionOf(before).decider).toBe('review');
@@ -187,7 +194,7 @@ describe('2. export money units', () => {
   test('the manifest note documents the scale', () => {
     expect(MONEY_NOTE).toMatch(/US cents in a field whose name ends in _cents/);
     expect(MONEY_NOTE).toMatch(/_dollars/);
-    expect(EXPORT_SCHEMA_VERSION).toBe('2026-12-12.1');
+    expect(EXPORT_SCHEMA_VERSION).toBe('2026-12-12.2');
   });
 });
 

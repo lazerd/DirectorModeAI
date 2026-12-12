@@ -19,7 +19,7 @@
  */
 import { decisionProvenance } from './provenance';
 
-export const EXPORT_SCHEMA_VERSION = '2026-12-12.1';
+export const EXPORT_SCHEMA_VERSION = '2026-12-12.2';
 
 export type RawVote = {
   motion_id: string; motion_version: number; person_id: string; choice: string | null; cast_at?: string | null;
@@ -185,20 +185,31 @@ export function servedOn(ex: { people: ExportPerson[]; roles: ExportRole[] }, da
 
 /* ---------------- money units and provenance ---------------- */
 
-export const MONEY_NOTE = 'Money: every amount is in US cents in a field whose name ends in _cents (20800000 in a _cents field is $208,000.00), and each such field has a twin ending in _dollars with the same amount in decimal US dollars (208000). Treasurer\'s Brief metrics with unit USD or USD_per_unit use value_cents / budget_cents / prior_cents with matching _dollars fields; percentages, ratios and days are plain numbers.';
+export const MONEY_NOTE = 'Money: every amount is in US cents in a field whose name ends in _cents (20800000 in a _cents field is $208,000.00), and each such field always has a twin ending in _dollars with the same amount in decimal US dollars (208000). The twin is emitted even when the amount is empty: a null _cents field has a null _dollars field. Treasurer\'s Brief metrics with unit USD or USD_per_unit use value_cents / budget_cents / prior_cents with matching _dollars fields; percentages, ratios and days are plain numbers.';
 
 const dollars = (c: number) => Math.round(c) / 100;
 
-/** Every numeric *_cents field, at any depth, gets a *_dollars twin. Nothing is removed or renamed. */
+/** The *_dollars twin of a *_cents value: decimal dollars for a number (or a numeric string from Postgres), null for anything else, null included. */
+export function dollarsTwin(v: unknown): number | null {
+  if (typeof v === 'number' && Number.isFinite(v)) return dollars(v);
+  if (typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v.trim())) return dollars(Number(v));
+  return null;
+}
+
+/**
+ * Every *_cents field, at any depth, gets a *_dollars twin, always: a null (or missing-value) cents
+ * field gets a null dollars field, so a reader never has to guess whether the twin was dropped.
+ * Nothing is removed or renamed.
+ */
 export function withDollars<T>(value: T): T {
   if (Array.isArray(value)) return value.map((x) => withDollars(x)) as T;
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       out[k] = withDollars(v);
-      if (/_cents$/.test(k) && typeof v === 'number' && Number.isFinite(v)) {
+      if (/_cents$/.test(k) && (v == null || typeof v === 'number' || typeof v === 'string')) {
         const twin = k.replace(/_cents$/, '_dollars');
-        if (!(twin in (value as Record<string, unknown>))) out[twin] = dollars(v);
+        if (!(twin in (value as Record<string, unknown>))) out[twin] = dollarsTwin(v);
       }
     }
     return out as T;
@@ -211,7 +222,7 @@ const MONEY_UNITS = new Set(['USD', 'USD_per_unit']);
 function metricForExport(m: any): any {
   if (!m || typeof m !== 'object' || !MONEY_UNITS.has(m.unit)) return m;
   const { value, budget, prior, ...rest } = m;
-  const pair = (k: string, v: unknown) => (v === undefined ? {} : { [`${k}_cents`]: v, [`${k}_dollars`]: typeof v === 'number' ? dollars(v) : null });
+  const pair = (k: string, v: unknown) => (v === undefined ? {} : { [`${k}_cents`]: v, [`${k}_dollars`]: dollarsTwin(v) });
   return { ...rest, ...pair('value', value), ...pair('budget', budget), ...pair('prior', prior) };
 }
 
@@ -228,7 +239,7 @@ export function briefForExport(row: any): any {
   const insights = Array.isArray(row.insights) ? row.insights.map((i: any) => {
     if (!i || typeof i !== 'object' || !('value' in i)) return i;
     const unit = unitOf.get(i.metric_id) ?? (i.metric_id === 'reserve_projection' ? 'year' : null);
-    if (unit && MONEY_UNITS.has(unit)) { const { value, ...rest } = i; return { ...rest, value_cents: value, value_dollars: typeof value === 'number' ? dollars(value) : null }; }
+    if (unit && MONEY_UNITS.has(unit)) { const { value, ...rest } = i; return { ...rest, value_cents: value, value_dollars: dollarsTwin(value) }; }
     return { ...i, value_unit: unit ?? 'see metric' };
   }) : row.insights;
   return { ...row, metrics: outMetrics, insights };

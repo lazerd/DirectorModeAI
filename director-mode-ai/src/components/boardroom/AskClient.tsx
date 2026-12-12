@@ -25,7 +25,18 @@ const SUGGESTIONS: [string, string[]][] = [
 ];
 const PLACEHOLDER = 'Ask about a decision, a rule or your club’s finances…';
 
-export default function AskClient({ initialQ, history }: { initialQ: string; history: { q: string; a: Answer }[] }) {
+/**
+ * Who can see a submitted question, as the code enforces it: the Ask page lists only the signed-in person's
+ * own history (ask/page.tsx filters br_ask_log by person, and by visitor on the sample), no other screen reads
+ * the log, and the club export leaves it out.
+ */
+export function askAudience(sample: boolean): string {
+  return sample
+    ? 'Who sees your questions: only you. In a real club, each director’s questions and answers are saved to their own history; other directors, officers and administrators can’t see them.'
+    : 'Who sees your questions: only you. Your questions and answers are saved to your own history; other directors, officers and administrators can’t see them, and they aren’t in the club’s export.';
+}
+
+export default function AskClient({ initialQ, history, sample = false }: { initialQ: string; history: { q: string; a: Answer }[]; sample?: boolean }) {
   const [turns, setTurns] = useState<Turn[]>(history);
   const [q, setQ] = useState('');
   const [busy, setBusy] = useState(false);
@@ -47,7 +58,7 @@ export default function AskClient({ initialQ, history }: { initialQ: string; his
   useEffect(() => { if (initialQ && !started.current) { started.current = true; ask(initialQ); } }, [initialQ]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (turns.length) end.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }); }, [turns]);
 
-  const input = <AskInput value={q} onChange={setQ} onSubmit={() => ask(q)} busy={busy} big={empty} />;
+  const input = <AskInput value={q} onChange={setQ} onSubmit={() => ask(q)} busy={busy} big={empty} audience={askAudience(sample)} />;
 
   return (
     <div className="mx-auto max-w-3xl">
@@ -92,7 +103,7 @@ export default function AskClient({ initialQ, history }: { initialQ: string; his
 }
 
 /** A large input that grows with the question. Enter asks; Shift+Enter starts a new line. */
-function AskInput({ value, onChange, onSubmit, busy, big }: { value: string; onChange: (v: string) => void; onSubmit: () => void; busy: boolean; big: boolean }) {
+function AskInput({ value, onChange, onSubmit, busy, big, audience }: { value: string; onChange: (v: string) => void; onSubmit: () => void; busy: boolean; big: boolean; audience: string }) {
   const ref = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     const el = ref.current;
@@ -101,7 +112,8 @@ function AskInput({ value, onChange, onSubmit, busy, big }: { value: string; onC
     el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
   }, [value]);
   return (
-    <form onSubmit={(e) => { e.preventDefault(); onSubmit(); }} className={`flex items-end gap-2 rounded-2xl border bg-white p-2 ${big ? 'border-[#CFC6B5] shadow-sm' : 'border-[#E4DDD0] shadow-lg'} focus-within:border-[#B08D57] focus-within:ring-2 focus-within:ring-[#B08D57]/25`}>
+    <div>
+    <form onSubmit={(e) => { e.preventDefault(); onSubmit(); }} aria-describedby="ask-audience" className={`flex items-end gap-2 rounded-2xl border bg-white p-2 ${big ? 'border-[#CFC6B5] shadow-sm' : 'border-[#E4DDD0] shadow-lg'} focus-within:border-[#B08D57] focus-within:ring-2 focus-within:ring-[#B08D57]/25`}>
       <label htmlFor="ask-q" className="sr-only">Your question</label>
       <textarea
         id="ask-q" ref={ref} rows={big ? 2 : 1} value={value} enterKeyHint="send"
@@ -113,6 +125,11 @@ function AskInput({ value, onChange, onSubmit, busy, big }: { value: string; onC
       />
       <button type="submit" disabled={busy || !value.trim()} className={btnCls('primary', 'shrink-0 px-5')}>{busy ? 'Asking…' : 'Ask'}</button>
     </form>
+    <p id="ask-audience" className={`mt-1.5 flex items-start gap-1.5 px-1 text-[13px] leading-snug text-[#55534E] ${big ? '' : 'rounded-md bg-[#FBF9F5]/95 py-1'}`}>
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden className="mt-0.5 shrink-0"><rect x="3" y="7" width="10" height="7" rx="1.5" /><path d="M5.5 7V5a2.5 2.5 0 015 0v2" /></svg>
+      <span>{audience}</span>
+    </p>
+    </div>
   );
 }
 

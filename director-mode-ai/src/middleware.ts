@@ -317,6 +317,11 @@ export async function middleware(request: NextRequest) {
     const headers = new Headers(request.headers);
     headers.delete(EMBED_HEADER);
     if (embedSlug) headers.set(EMBED_HEADER, '1');
+    // Boardroom's operator-access log needs the path (layouts and getSession can't see it). Always
+    // stripped first, so a client can't send its own.
+    headers.delete('x-br-path');
+    const brPath = request.nextUrl.pathname;
+    if (brPath.startsWith('/boardroom') || brPath.startsWith('/api/boardroom')) headers.set('x-br-path', brPath);
     return NextResponse.next({ request: { headers } });
   };
 

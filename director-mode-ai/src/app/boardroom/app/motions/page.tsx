@@ -46,7 +46,7 @@ export default async function Motions() {
                     <p className="mt-0.5 text-[13px] text-[#6B675F]">{CAT[m.category] ?? m.category}{m.amount_cents ? ` · ${usd(m.amount_cents)}` : ''} · {sentence(label(m.method))}{m.responded != null ? (m.atMeeting && m.method !== 'secret_ballot' ? ` · ${m.responded} of ${voters.length} advance indications (not votes)${(m as any).br_meetings?.starts_at ? ` · ${forDecision((m as any).br_meetings.starts_at).replace(/^For/, 'for')}` : ''}` : ` · ${m.method === 'written_consent' ? consentCount(m.responded, voters.length) : `${m.responded} of ${voters.length} responded`} · ${whenDecided(m.closes_at, (m as any).br_meetings?.starts_at)}`) : m.decided_at ? ` · ${fmtDate(m.decided_at)}` : ''}{m.version > 1 ? ` · version ${m.version}` : ''}</p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    {m.preflight && m.status === 'draft' && <Badge tone={STATUS_TONE[m.preflight.status]}>{PF_STATUS_LABEL[m.preflight.status] ?? label(m.preflight.status)}</Badge>}
+                    {m.preflight && m.status === 'draft' && (m.preflight.authority ? <Badge tone={m.preflight.authority.tone}>{m.preflight.authority.label}</Badge> : <Badge tone={STATUS_TONE[m.preflight.status]}>{PF_STATUS_LABEL[m.preflight.status] ?? label(m.preflight.status)}</Badge>)}
                     <Badge status={m.status === 'open' ? (m.method === 'written_consent' ? 'awaiting_consent' : m.atMeeting ? 'awaiting_meeting' : 'open') : m.status} />
                   </div>
                 </li>

@@ -6,6 +6,7 @@ import { ActionEditor, ActionStatus, AssignmentsTable, ScrollToItem, type Assign
 import { AttachForAssignment, ResetSample } from '@/components/boardroom/AttachMissing';
 import { sampleHint } from '@/lib/boardroom/demo/hint';
 import { assignmentsForVisitor } from '@/lib/boardroom/demo/visitor';
+import { budgetLabel } from '@/lib/boardroom/assignmentText';
 import { DEMO_PAPERS, PAPER_FOR_ASSIGNMENT, kindForAssignment, visibleToVisitor } from '@/lib/boardroom/demo/visible';
 
 export const dynamic = 'force-dynamic';
@@ -85,7 +86,7 @@ export default async function Actions({ searchParams }: { searchParams?: { item?
     const detail = (
       <div className="grid gap-6 text-[15px] leading-relaxed text-[#3F3D39] lg:grid-cols-[minmax(0,1fr)_16rem]">
         <div className="space-y-4">
-          {a.notes ? <p className="max-w-prose">{a.notes}</p> : <p className="text-[#6B675F]">No explanation was added.</p>}
+          {a.notes ? <p className="max-w-prose">{a.notes}</p> : null}
           {(motionTitle || a.br_decisions?.title) && (
             <div>
               <p className="text-[13px] font-semibold text-[#6B675F]">{motionTitle ? (isReadiness(a) ? 'Needed before the board decides' : 'From the motion') : 'From the decision'}</p>
@@ -104,7 +105,13 @@ export default async function Actions({ searchParams }: { searchParams?: { item?
               {attachFor(a)}
             </div>
           )}
-          {a.budget_cents ? <p><span className="text-[13px] font-semibold text-[#6B675F]">Budget </span><span className="tabular-nums">{usd(a.spent_cents ?? 0)} of {usd(a.budget_cents)} spent</span></p> : null}
+          {a.budget_cents ? (
+            <p className="flex flex-wrap gap-x-3 gap-y-0.5">
+              <span><span className="font-semibold text-[#3F3D39]">{budgetLabel(a.title)}:</span> <span className="tabular-nums">{usd(a.budget_cents)}</span></span>
+              <span aria-hidden className="hidden text-[#B5AFA3] sm:inline">·</span>
+              <span><span className="font-semibold text-[#3F3D39]">Spent to date:</span> <span className="tabular-nums">{usd(a.spent_cents ?? 0)}</span></span>
+            </p>
+          ) : null}
           {action !== 'update' && update && <div>{update}</div>}
         </div>
         <div>

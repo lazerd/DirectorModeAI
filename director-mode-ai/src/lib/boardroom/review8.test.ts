@@ -4,6 +4,7 @@ import { gateTransition, preflightInputFromMotion, type MotionContext, type Tran
 import { commitment, unplacedFigures } from './numbers';
 import { disciplineInText } from './elements';
 import { DEMO_RULES } from './demo/oakValleyRules';
+import { confirmAllFacts } from './facts';
 
 /**
  * Round 8 review. Two cases still got a green "Authority clear":
@@ -93,7 +94,9 @@ describe('Issue 1: a cap with a carve-out is not a maximum', () => {
     for (const t of REFUSED) expect(gateTransition(t, p, { status: t === 'open' ? 'draft' : 'open', restricted: false }), t).toMatchObject({ ok: false, outcome: 'refuse' });
     expect(gateTransition('save', p, { status: 'draft', restricted: false }).outcome).toBe('draft_only');
     expect(gateTransition('connector', p, null).outcome).toBe('report');
-    const ok = serverPf({ category: 'spend', title: 'Contract', body: `${CAP}, including permit fees.`, amount_cents: 750000 });
+    const okM = { category: 'spend' as Category, title: 'Contract', body: `${CAP}, including permit fees.`, amount_cents: 750000 };
+    // Round 8: the gate also requires the contract facts confirmed ("Authority confirmed").
+    const ok = runPreflight(preflightInputFromMotion({ method: 'roll_call', ...okM, params: { facts: confirmAllFacts(serverPf(okM)) } }, CTX), RULES as any);
     expect(gateTransition('open', ok, { status: 'draft', restricted: false }).ok).toBe(true);
   });
 });

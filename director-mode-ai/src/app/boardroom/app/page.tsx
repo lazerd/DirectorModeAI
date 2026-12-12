@@ -64,8 +64,8 @@ export default async function Home() {
   const agendaCount = next ? (next.br_agenda_items as any[]).filter((a) => !a.restricted || s.can.restricted).length : 0;
   const setup = !s.org.is_demo ? (await setupSteps(s)).filter((x) => x.who === 'everyone' || s.can.manage) : [];
   // Optional steps (connecting your own AI) never count as unfinished setup.
-  const setupLeft = setup.filter((x) => !x.done && !x.optional);
-  const setupRequired = setup.filter((x) => !x.optional);
+  const setupLeft = setup.filter((x) => !x.done && !x.optional && !x.notApplicable);
+  const setupRequired = setup.filter((x) => !x.optional && !x.notApplicable);
   // The "connect your AI" card: until this person connects or dismisses it, and only if the club allows personal AI.
   const { data: me } = s.realPerson ? await db.from('br_people').select('mcp_connected_at, connect_card_dismissed_at').eq('id', s.realPerson.id).maybeSingle() : { data: null };
   const showConnect = connectorMode(s.org) !== 'boardroom_only' && !(me as any)?.mcp_connected_at && (s.org.is_demo || !(me as any)?.connect_card_dismissed_at);

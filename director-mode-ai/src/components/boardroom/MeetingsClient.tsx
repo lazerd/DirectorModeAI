@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { Badge, Button, ErrorLine, Field, fmtDate, inputCls, useAct } from './ui';
+import { titleHasDate } from '@/lib/boardroom/minutesSummary';
 
 export function MeetingCreate() {
   const { run, busy, error } = useAct();
@@ -62,7 +63,7 @@ export function MinutesDraft({ meetingId }: { meetingId: string }) {
   );
 }
 
-export function MinutesItem({ m, canEdit }: { m: any; canEdit: boolean }) {
+export function MinutesItem({ m, canEdit, summary }: { m: any; canEdit: boolean; summary?: string }) {
   const { run, busy, error } = useAct();
   const [open, setOpen] = useState(false);
   const [body, setBody] = useState(m.body);
@@ -72,7 +73,7 @@ export function MinutesItem({ m, canEdit }: { m: any; canEdit: boolean }) {
   return (
     <li id={`minutes-${m.id}`} className="rounded-lg border border-[#EFE9DE]">
       <button onClick={() => setOpen(!open)} aria-expanded={open} className="flex min-h-[44px] w-full items-center justify-between gap-3 px-4 py-3 text-left">
-        <span><span className="font-semibold">{m.title}</span><span className="block text-[13px] text-[#6B675F]">{fmtDate(m.meeting_date)}{m.version > 1 ? `, correction version ${m.version}` : ''}</span></span>
+        <span><span className="font-semibold">{m.title}</span><span className="block text-[13px] text-[#6B675F]">{[titleHasDate(m.title, m.meeting_date) ? '' : fmtDate(m.meeting_date), summary ?? '', m.version > 1 ? `Correction version ${m.version}` : ''].filter(Boolean).join(' · ')}</span></span>
         <Badge status={m.status} />
       </button>
       {open && (

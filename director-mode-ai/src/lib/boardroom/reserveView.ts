@@ -65,7 +65,41 @@ export type ComparisonRow = {
   statusText: string;
   /** Every project payment month in the monthly window is known; false when some were assumed. */
   timingResolved: boolean;
+  /**
+   * The one explanation of this option's result, in full sentences. The comparison table, the option's
+   * expanded card and Ask all read this same text (optionVerdict), so they can't drift apart.
+   */
+  verdict: string;
 };
+
+const longMonth = (month: number, year: number) => `${MONTHS[month - 1]} ${year}`;
+
+/**
+ * The full-sentence result for one way of paying, from the two modeled checks: every annual close over
+ * the shared horizon, and every month of the monthly window. Says what was tested and what was not.
+ */
+export function optionVerdict(x: { status: OptionStatus; annualCloses: number; annualLow: number | null; annualLowYear: number | null; floor: number; m: MonthlyCheck }): string {
+  const { m, floor } = x;
+  const months = m.rows.length;
+  const lastRow = m.rows[months - 1];
+  const beyond = lastRow ? ` Monthly timing beyond ${longMonth(lastRow.month, lastRow.year)} has not been tested.` : '';
+  const assumed = m.resolved ? '' : ' Some project payment months are assumed: see question 4.';
+  const lo = m.lowest ? monthLow(m.lowest) : null;
+  const when = m.lowest ? longMonth(m.lowest.month, m.lowest.year) : '';
+  const closes = `${x.annualCloses} annual close${x.annualCloses === 1 ? '' : 's'}`;
+  if (x.status === 'within') {
+    return `Passes both modeled checks. Reserves remain above the floor at all ${closes} and throughout the next ${months} months of modeled cash flow.${beyond}${assumed}`;
+  }
+  if (x.status === 'year_end_only') {
+    const below = `${m.below.length} month${m.below.length === 1 ? '' : 's'}`;
+    return `Passes the annual check only. Reserves close at or above the floor at all ${closes}, but within the year cash falls to ${usdText(lo ?? 0)} in ${when}, ${usdText(floor - (lo ?? 0))} below the floor (${below} below it in the next ${months}). The policy says the floor applies at all times, so this option needs the money in hand before the project is paid, or bridge financing.${beyond}${assumed}`;
+  }
+  const yearPart = x.annualLow != null ? `the lowest annual close is ${usdText(x.annualLow)} in ${x.annualLowYear}, ${usdText(floor - x.annualLow)} below the floor` : 'an annual close falls below the floor';
+  const monthPart = !m.lowest ? '' : m.passes
+    ? ` Month by month over the next ${months} months, cash stays above the floor (lowest ${usdText(lo!)} in ${when}).`
+    : ` Month by month, cash falls to ${usdText(lo!)} in ${when}, ${usdText(floor - lo!)} below the floor.`;
+  return `Fails the annual check: ${yearPart}.${monthPart}${assumed}`;
+}
 
 /** Who approves this way of paying, in a word or two, from the club's own rule text. */
 export function approvalShort(note: string | null | undefined): string {
@@ -169,6 +203,7 @@ export function fundingComparison(plan: ReservePlan, monthly: (rows: YearRow[]) 
       annualHorizon, monthHorizon,
       approvals: lines, approval: lines.map((x) => x.label).join('; '),
       status, statusLabel, statusText, timingResolved: m.resolved,
+      verdict: optionVerdict({ status, annualCloses: rows.length, annualLow, annualLowYear, floor: plan.floor, m }),
     };
   };
   const out = [row('current', 'Keep the current plan', 'No change', plan.baseline.rows, plan.baseline.check.passes, [{ label: BOARD_ALLOCATION, cite: null, why: null }])];
