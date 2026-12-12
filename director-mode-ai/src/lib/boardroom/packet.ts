@@ -3,8 +3,8 @@
  * to, which earlier decisions bear on it, and what still has to happen before the board can decide.
  *
  * Readiness is deliberately separate from authority. Preflight says who may decide and by what vote;
- * readiness says whether the papers the board asked for are actually in the packet. Anything the
- * packet can't see is "unconfirmed", never assumed done.
+ * readiness (motionReadiness, shared with the motion page) says whether the papers the board asked
+ * for are actually there. Anything the packet can't see is "not confirmed", never assumed done.
  */
 
 export const AGENDA_KIND: Record<string, string> = {
@@ -94,77 +94,11 @@ export function authorizedStepOnly(resolution: string): boolean {
   return /\b(obtain|get|request|solicit|seek)\b[^.]*\bbids?\b/i.test(resolution) || /before the contract is (awarded|signed|approved)/i.test(resolution);
 }
 
-const WORDS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5 };
-/** How many bids an earlier decision asked for ("three bids" → 3), if any. */
-export function bidsRequired(resolutions: string[]): number | null {
-  for (const r of resolutions) {
-    const m = /\b(\d|one|two|three|four|five)\s+(?:written\s+|competitive\s+)?(?:bids|quotes|proposals)\b/i.exec(r);
-    if (m) return WORDS[m[1].toLowerCase()] ?? Number(m[1]);
-  }
-  return null;
-}
-
-export type ReadyState = 'done' | 'missing' | 'unconfirmed';
-export type ReadinessItem = { label: string; state: ReadyState; detail?: string; owner?: string | null; todo?: string };
-
-export type ReadinessInput = {
-  category: string;
-  draft?: boolean;
-  amount_cents: number | null;
-  rulesUnresolved: string[];
-  rulesStatus: string;
-  priorStep: { title: string; decided_on: string; resolution: string } | null;
-  bidsWanted: number | null;
-  bids: number;
-  wantsRecommendation: boolean;
-  hasRecommendation: boolean;
-  fromReserve: boolean;
-  /** Cents the reserve would fall below its floor; 0 = stays above; null = can't tell (no reserve figures, or no finance access). */
-  floorGapCents: number | null;
-  hasFundingPlan: boolean;
-  owners: { gm: string | null; treasurer: string | null; secretary: string | null };
-};
-
-const NUM: Record<number, string> = { 2: 'two', 3: 'three', 4: 'four', 5: 'five' };
-const money = (c: number) => '$' + Math.round(c / 100).toLocaleString('en-US');
-
 /**
- * What must be true before the board can responsibly decide this item.
- * (Computed here for the packet. If motions.ts grows a shared motionReadiness, the packet should use it.)
+ * Readiness lives in ONE place: motionReadiness (preflight.ts), reached through readinessFor
+ * (motions.ts). The motion page and this packet both use it, so they can't disagree.
  */
-export function packetReadiness(i: ReadinessInput): { items: ReadinessItem[]; outstanding: number } {
-  const items: ReadinessItem[] = [];
-  const rulesOk = i.rulesUnresolved.length === 0 && i.rulesStatus === 'eligible';
-  items.push({
-    label: 'The rules for this decision are on file and verified',
-    state: rulesOk ? 'done' : 'unconfirmed',
-    detail: rulesOk ? undefined : i.rulesUnresolved[0] ?? 'The secretary hasn’t confirmed which rules apply.',
-    owner: rulesOk ? undefined : i.owners.secretary,
-    todo: 'confirm which rules apply',
-  });
-  if (i.draft) items.push({ label: 'The motion’s wording is final', state: 'missing', detail: 'It is still a draft.', owner: i.owners.secretary, todo: 'settle the motion’s wording' });
-  const spend = i.category === 'spend' && i.amount_cents != null;
-  if (spend) {
-    const wanted = i.bidsWanted ?? 1;
-    const n = NUM[wanted] ?? String(wanted);
-    items.push({
-      label: wanted > 1 ? `${n.charAt(0).toUpperCase() + n.slice(1)} vendor bids attached` : 'A written bid or quote attached',
-      todo: wanted > 1 ? `attach the ${n} vendor bids` : 'attach the written bid or quote',
-      state: i.bids >= wanted ? 'done' : 'missing',
-      detail: i.bids >= wanted ? undefined : `${i.bids} of ${wanted} attached.${i.priorStep && i.bidsWanted ? ` The ${i.priorStep.decided_on} decision asked for them.` : ''}`,
-      owner: i.bids >= wanted ? undefined : i.owners.gm,
-    });
-    if (i.wantsRecommendation) {
-      items.push({ label: 'The GM’s recommendation attached', state: i.hasRecommendation ? 'done' : 'missing', owner: i.hasRecommendation ? undefined : i.owners.gm, todo: 'attach a written recommendation' });
-    }
-    if (i.fromReserve) {
-      if (i.floorGapCents == null) items.push({ label: 'Effect on the reserve floor checked', state: 'unconfirmed', detail: 'Reserve figures aren’t available here, so the effect on the floor can’t be confirmed.', owner: i.owners.treasurer, todo: 'check the effect on the reserve floor' });
-      else if (i.floorGapCents > 0) items.push({ label: 'Funding plan for the shortfall below the reserve floor', state: i.hasFundingPlan ? 'done' : 'missing', detail: i.hasFundingPlan ? undefined : `Paying this from reserves leaves them ${money(i.floorGapCents)} below the floor.`, owner: i.hasFundingPlan ? undefined : i.owners.treasurer, todo: 'attach a funding plan for the shortfall' });
-      else items.push({ label: 'Reserves stay above the floor after this', state: 'done' });
-    }
-  }
-  return { items, outstanding: items.filter((x) => x.state !== 'done').length };
-}
+export { bidsRequired } from './preflight';
 
 /** Pull the date a consent item names ("Approve minutes of November 18, 2026") as YYYY-MM-DD. */
 export function dateInTitle(title: string): string | null {

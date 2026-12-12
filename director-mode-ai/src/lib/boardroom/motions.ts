@@ -3,7 +3,7 @@ import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { sendBilledEmail } from '@/lib/email';
 import { APP_URL } from '@/lib/appUrl';
 import { evaluateVote, type Tally, type Threshold, type Quorum, type Method, type VoteResult } from './rules';
-import { motionReadiness, mustBeRestricted, runPreflight, type Category, type Preflight, type Readiness, type ReadinessEvidence, type RuleRow } from './preflight';
+import { motionReadiness, mustBeRestricted, planReadinessAssignments, runPreflight, type Category, type OwnerRole, type Preflight, type Readiness, type ReadinessEvidence, type RuleRow } from './preflight';
 import { canRecordOutcome, isMeetingMotion, legalReviewMissing, meetingStarted, roomAttendance, validatePaperAttestation, validateRoomRecord, type LegalReview } from './voting';
 import { votingDirectors, type Session } from './access';
 
@@ -25,16 +25,16 @@ export async function orgRules(orgId: string): Promise<RuleRow[]> {
   return (data ?? []) as RuleRow[];
 }
 
-async function orgInfo(orgId: string): Promise<{ state: string; settings: Record<string, any> }> {
-  const { data } = await getSupabaseAdmin().from('br_orgs').select('state, settings').eq('id', orgId).maybeSingle();
-  return { state: data?.state ?? 'CA', settings: (data?.settings ?? {}) as Record<string, any> };
+async function orgInfo(orgId: string): Promise<{ state: string; entity_form: string | null; settings: Record<string, any> }> {
+  const { data } = await getSupabaseAdmin().from('br_orgs').select('state, entity_form, settings').eq('id', orgId).maybeSingle();
+  return { state: data?.state ?? 'CA', entity_form: data?.entity_form ?? null, settings: (data?.settings ?? {}) as Record<string, any> };
 }
 
-export async function preflightFor(orgId: string, m: { id?: string; category: string; amount_cents: number | null; params: any; method: string }): Promise<Preflight> {
+export async function preflightFor(orgId: string, m: { id?: string; category: string; amount_cents: number | null; params: any; method: string; title?: string | null; body?: string | null }): Promise<Preflight> {
   const [rules, voters, org] = await Promise.all([orgRules(orgId), votingDirectors(orgId), orgInfo(orgId)]);
   const motionId = m.id ?? m.params?.motion_id;
   const { data: rec } = motionId ? await getSupabaseAdmin().from('br_recusals').select('person_id').eq('motion_id', motionId) : { data: [] as any[] };
-  return runPreflight({ category: m.category as Category, amount_cents: m.amount_cents, dues_pct: m.params?.dues_pct ?? null, method: m.method as Method, inOffice: voters.length, interested: rec?.length ?? 0, state: org.state }, rules);
+  return runPreflight({ category: m.category as Category, amount_cents: m.amount_cents, dues_pct: m.params?.dues_pct ?? null, method: m.method as Method, inOffice: voters.length, interested: rec?.length ?? 0, state: org.state, entity_form: org.entity_form ?? undefined, subject: [m.title, m.body].filter(Boolean).join('. ') }, rules);
 }
 
 type Side = { tally: Tally; voted: Set<string>; choices: Map<string, string> };
@@ -56,12 +56,15 @@ export async function tallyFor(motionId: string, version: number, method: string
     for (const t of turnout ?? []) { all.voted.add(t.person_id); binding.voted.add(t.person_id); }
     for (const b of ballots ?? []) { add(all, null, b.choice); add(binding, null, b.choice); }
   } else {
-    const { data } = await db.from('br_votes').select('person_id, choice, confirmed_at, recorded_by').eq('motion_id', motionId).eq('motion_version', version);
+    const { data } = await db.from('br_votes').select('person_id, choice, advance_choice, confirmed_at, recorded_by').eq('motion_id', motionId).eq('motion_version', version);
     for (const v of data ?? []) {
-      add(all, v.person_id, v.choice);
       // Written consents are binding as signed; meeting votes only once confirmed at the meeting.
-      if (method === 'written_consent' || v.confirmed_at || v.recorded_by) add(binding, v.person_id, v.choice);
-      else add(advance, v.person_id, v.choice);
+      // An unconfirmed row is an advance indication: its value lives in advance_choice (choice stays empty).
+      const isBinding = method === 'written_consent' || !!v.confirmed_at || !!v.recorded_by;
+      const c = isBinding ? v.choice : v.advance_choice ?? v.choice;
+      if (!c) continue;
+      add(all, v.person_id, c);
+      add(isBinding ? binding : advance, v.person_id, c);
     }
   }
   return { ...all, binding, advance };
@@ -106,7 +109,8 @@ export async function evaluateMotion(motion: any, closed = false): Promise<Motio
         presentAtStart = rows.length;
         present = rows.filter((a: any) => !a.left_at).length;
       }
-    } else { present = voters.length; presentAtStart = present; } // legacy: electronic meeting with everyone participating
+    }
+    // No meeting, no attendance: nobody is "present" for a vote that hasn't been taken anywhere.
   }
 
   const side = t.binding; // advance indications never decide anything
@@ -168,13 +172,14 @@ export async function castVote(s: Session, motionId: string, choice: string, ver
     if (error) duplicate = true; // already voted: ignore the repeat, never count it twice
     else await db.from('br_ballots').insert({ motion_id: m.id, motion_version: m.version, choice });
   } else {
-    const { data: prev } = await db.from('br_votes').select('choice, confirmed_at').eq('motion_id', m.id).eq('motion_version', m.version).eq('person_id', s.person.id).maybeSingle();
+    const { data: prev } = await db.from('br_votes').select('choice, advance_choice, confirmed_at').eq('motion_id', m.id).eq('motion_version', m.version).eq('person_id', s.person.id).maybeSingle();
     if (prev?.confirmed_at && m.method !== 'written_consent') throw new Error('Your vote was already confirmed at the meeting.');
-    if (prev?.choice === choice) duplicate = true;
+    if ((m.method === 'written_consent' ? prev?.choice : prev?.advance_choice ?? prev?.choice) === choice) duplicate = true;
     else if (m.method === 'written_consent') {
       await db.from('br_votes').upsert({ motion_id: m.id, motion_version: m.version, person_id: s.person.id, choice, cast_at: now, confirmed_at: now, signed_text: m.body }, { onConflict: 'motion_id,motion_version,person_id' });
     } else {
-      await db.from('br_votes').upsert({ motion_id: m.id, motion_version: m.version, person_id: s.person.id, choice, cast_at: now, advance_choice: choice, advance_at: now, confirmed_at: null }, { onConflict: 'motion_id,motion_version,person_id' });
+      // An advance indication is not a vote: only advance_choice is set; choice stays empty until the room's vote is confirmed.
+      await db.from('br_votes').upsert({ motion_id: m.id, motion_version: m.version, person_id: s.person.id, choice: null, cast_at: now, advance_choice: choice, advance_at: now, confirmed_at: null }, { onConflict: 'motion_id,motion_version,person_id' });
     }
     if (choice === 'recuse') await db.from('br_recusals').upsert({ motion_id: m.id, person_id: s.person.id, reason: 'Recused when responding' });
   }
@@ -196,7 +201,7 @@ export async function closeMotion(s: Session, motionId: string, force = true, op
   if (!m || m.status !== 'open') return null;
   const { data: mt } = m.meeting_id ? await db.from('br_meetings').select('starts_at, status').eq('id', m.meeting_id).maybeSingle() : { data: null };
   const gate = canRecordOutcome(m, mt);
-  if (!gate.ok && isMeetingMotion(m)) throw new Error(gate.reason!);
+  if (!gate.ok && (isMeetingMotion(m) || m.method !== 'written_consent')) throw new Error(gate.reason!);
   if (isMeetingMotion(m) && m.method !== 'secret_ballot' && !opts.fromRoom) {
     throw new Error('Record the vote taken at the meeting: confirm each present director’s vote on the final text. Advance indications don’t decide the motion.');
   }
@@ -214,6 +219,8 @@ export async function closeMotion(s: Session, motionId: string, force = true, op
   };
   const decidedAt = new Date().toISOString();
   await db.from('br_motions').update({ status, result, decided_at: decidedAt }).eq('id', m.id);
+  // The papers the board was waiting for no longer block anything once it has decided.
+  await closeReadinessAssignments(m.id, `Closed when the motion was decided (${status}).`);
 
   // Written consent: file the consents, with the exact text each director signed, with the minutes.
   let minutesId: string | null = null;
@@ -364,27 +371,78 @@ export async function recordLegalReview(s: Session, b: any) {
   return review;
 }
 
-/** "Ready to decide?" for a motion, from the record. Board-packet code can call this too. */
-export async function readinessFor(orgId: string, motion: { id?: string; title: string; body: string; category: string; amount_cents: number | null; params?: any }, opts: { evidence?: ReadinessEvidence[] | null } = {}): Promise<Readiness> {
+/**
+ * "Ready to decide?" for a motion, from the record. The motion page and the board packet both call
+ * this (one readiness, so they can't disagree). Papers count whether they're attached to the motion
+ * or to the agenda item that takes it up; `evidence` adds papers only the caller can see.
+ * With `sync`, open items that name an owner become assignments (and close once the paper is attached).
+ */
+export async function readinessFor(orgId: string, motion: { id?: string; title: string; body: string; category: string; amount_cents: number | null; params?: any; status?: string | null; method?: string; meeting_id?: string | null; restricted?: boolean }, opts: { evidence?: ReadinessEvidence[] | null; preflight?: Preflight | null; sync?: boolean } = {}): Promise<Readiness> {
   const db = getSupabaseAdmin();
-  const [{ data: decisions }, { data: reserve }, { data: roles }, papers] = await Promise.all([
+  const [{ data: decisions }, { data: reserve }, { data: roles }, papers, pf] = await Promise.all([
     db.from('br_decisions').select('id, title, resolution, decided_on, status, tally, source_excerpt, tags, amount_cents').eq('org_id', orgId).eq('review_status', 'approved').eq('restricted', false).order('decided_on', { ascending: false }).limit(200),
     db.from('br_reserve_settings').select('reserve_cents, committed_cents, floor_cents').eq('org_id', orgId).maybeSingle(),
-    db.from('br_roles').select('role, term_start, term_end, br_people(name)').eq('org_id', orgId).in('role', ['gm', 'treasurer', 'secretary']),
-    // Papers attached to this motion (board packet). If the table isn't there yet, nothing is confirmed.
-    motion.id ? Promise.resolve(db.from('br_attachments').select('kind, title, url').eq('org_id', orgId).eq('motion_id', motion.id).eq('restricted', false)).then((r) => (r.error ? null : r.data), () => null) : Promise.resolve(null),
+    db.from('br_roles').select('role, person_id, term_start, term_end, br_people(name)').eq('org_id', orgId).in('role', ['gm', 'treasurer', 'secretary']),
+    motion.id ? motionPapers(orgId, motion.id) : Promise.resolve(null),
+    opts.preflight !== undefined ? Promise.resolve(opts.preflight) : motion.method ? preflightFor(orgId, motion as any).catch(() => null) : Promise.resolve(null),
   ]);
-  const today = new Date().toISOString().slice(0, 10);
-  const nameFor = (role: string) => ((roles ?? []) as any[]).find((r) => r.role === role && r.term_start <= today && (!r.term_end || r.term_end >= today))?.br_people?.name ?? null;
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' });
+  const holder = (role: string) => ((roles ?? []) as any[]).find((r) => r.role === role && r.term_start <= today && (!r.term_end || r.term_end >= today)) ?? null;
+  const nameFor = (role: string) => holder(role)?.br_people?.name ?? null;
   const fromTable = (papers as any[] | null)?.map((p) => ({ title: p.title, kind: p.kind, href: p.url })) ?? null;
   const fromParams = (motion.params?.attachments as ReadinessEvidence[] | undefined) ?? null;
   const attached = fromTable || fromParams ? [...(fromTable ?? []), ...(fromParams ?? [])] : null;
   const evidence = opts.evidence !== undefined ? (opts.evidence == null && attached == null ? null : [...(opts.evidence ?? []), ...(attached ?? [])]) : attached;
-  return motionReadiness({
+  const r = motionReadiness({
     motion, decisions: (decisions ?? []) as any, evidence,
+    rules: pf ? { unresolved: pf.unresolved ?? [], status: pf.status } : null,
     reserve: reserve ? { reserve_cents: Number(reserve.reserve_cents), committed_cents: Number(reserve.committed_cents), floor_cents: Number(reserve.floor_cents) } : null,
     people: { gm: nameFor('gm'), treasurer: nameFor('treasurer'), secretary: nameFor('secretary') },
   });
+  if (opts.sync && motion.id && !motion.restricted && ['draft', 'open'].includes(String(motion.status ?? ''))) {
+    await syncReadinessAssignments(orgId, { id: motion.id, title: motion.title, meeting_id: motion.meeting_id ?? null }, r, { gm: holder('gm')?.person_id ?? null, treasurer: holder('treasurer')?.person_id ?? null, secretary: holder('secretary')?.person_id ?? null }).catch((e) => console.error('[boardroom] readiness assignments', e?.message ?? e));
+  }
+  return r;
+}
+
+/** Non-restricted papers for a motion: attached to it, or to an agenda item that takes it up. null if the table isn't there. */
+async function motionPapers(orgId: string, motionId: string): Promise<any[] | null> {
+  const db = getSupabaseAdmin();
+  const { data: items } = await db.from('br_agenda_items').select('id').eq('motion_id', motionId);
+  const ids = (items ?? []).map((i: any) => i.id);
+  let q = db.from('br_attachments').select('id, kind, title, url').eq('org_id', orgId).eq('restricted', false);
+  q = ids.length ? q.or(`motion_id.eq.${motionId},agenda_item_id.in.(${ids.join(',')})`) : q.eq('motion_id', motionId);
+  const r = await q;
+  return r.error ? null : r.data ?? [];
+}
+
+/**
+ * Readiness → assignments. A missing paper with a named owner (the GM's written recommendation, the
+ * treasurer's funding plan) becomes an open assignment linked to the motion, created once; it closes
+ * by itself when the paper is attached, and reopens if the paper is taken off again.
+ */
+export async function syncReadinessAssignments(orgId: string, motion: { id: string; title: string; meeting_id: string | null }, r: Readiness, owners: Record<OwnerRole, string | null>) {
+  const db = getSupabaseAdmin();
+  const { data: existing, error } = await db.from('br_action_items').select('id, source_key, status').eq('motion_id', motion.id);
+  if (error) return; // column not migrated yet: readiness still shows the owner, there's just no assignment
+  const plan = planReadinessAssignments(motion.title, r.items, (existing ?? []) as any);
+  if (!plan.create.length && !plan.close.length && !plan.reopen.length) return;
+  const now = new Date().toISOString();
+  let due: string | null = null;
+  if (plan.create.length && motion.meeting_id) {
+    const { data: mt } = await db.from('br_meetings').select('starts_at').eq('id', motion.meeting_id).maybeSingle();
+    if (mt?.starts_at) due = new Date(new Date(mt.starts_at).getTime() - 3 * 86400000).toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' }); // in the packet a few days ahead
+  }
+  if (plan.create.length) {
+    await db.from('br_action_items').upsert(plan.create.map((c) => ({ org_id: orgId, motion_id: motion.id, source_key: c.source_key, title: c.title.slice(0, 200), owner_id: owners[c.ownerRole], due_date: due, status: 'open', notes: c.notes })), { onConflict: 'motion_id,source_key', ignoreDuplicates: true });
+  }
+  if (plan.close.length) await db.from('br_action_items').update({ status: 'completed', completed_at: now, notes: 'Closed automatically: the paper is attached to the motion.' }).in('id', plan.close);
+  if (plan.reopen.length) await db.from('br_action_items').update({ status: 'open', completed_at: null, notes: 'Reopened automatically: the paper was taken off the motion.' }).in('id', plan.reopen);
+}
+
+export async function closeReadinessAssignments(motionId: string, note: string) {
+  const { error } = await getSupabaseAdmin().from('br_action_items').update({ status: 'completed', completed_at: new Date().toISOString(), notes: note }).eq('motion_id', motionId).like('source_key', 'readiness:%').neq('status', 'completed');
+  if (error && !/column/i.test(error.message)) console.error('[boardroom] close readiness assignments', error.message);
 }
 
 /** Email the directors who haven't responded. Demo personas are never emailed. */
@@ -408,7 +466,7 @@ export async function nudgeNonVoters(s: Session, motionId: string) {
         to: p.email, platformPaid: true, operational: true, fromName: `${s.org.name} Board`,
         subject: `${ask}: ${m.title}`,
         html: `<div style="font-family:system-ui,sans-serif;font-size:15px;color:#111;line-height:1.5"><p>Hi ${p.name.split(' ')[0]},</p><p>The board ${what} <b>${escapeHtml(m.title)}</b>${consent && m.closes_at ? `, and consents are due ${new Date(m.closes_at).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/Los_Angeles' })}` : ''}. You haven't responded yet.${consent ? '' : ' An advance indication isn’t a vote: the vote is taken at the meeting.'}</p><p><a href="${link}" style="background:#0f172a;color:#fff;padding:10px 16px;border-radius:8px;text-decoration:none">Read the motion</a></p><p style="color:#666;font-size:13px">Opening this link doesn't record anything. You'll sign in and confirm on the motion page.</p></div>`,
-        text: `The board ${what} "${m.title}". You haven't responded yet. Read the motion: ${link}\nOpening the link doesn't record anything.`,
+        text: `The board ${what} "${m.title}". You haven't responded yet.${consent ? '' : ' An advance indication isn’t a vote: the vote is taken at the meeting.'} Read the motion: ${link}\nOpening the link doesn't record anything.`,
       });
       ok = r.sent;
     }

@@ -16,6 +16,7 @@ const UA = { 'user-agent': 'ClubMode-benchmarks/1.0' };
 
 function classify(name) {
   const n = name.toLowerCase();
+  if (/\bnud(e|ist)|naturist/.test(n)) return 'other'; // "recreation" in a naturist club's name isn't a swim club
   if (/yacht|sailing|boat|marina/.test(n)) return 'yacht';
   if (/golf|country club|\bcc\b|links/.test(n)) return 'golf_country';
   if (/swim|aquatic|pool/.test(n) && /tennis|racquet/.test(n)) return 'swim_tennis';
@@ -52,10 +53,10 @@ for (const [ein, o] of seen) {
     for (const f of (d.filings_with_data ?? []).slice(0, 3)) {
       if (!f.totrevenue) continue;
       await db.query(
-        `insert into br_benchmarks (ein, tax_year, name, city, state, club_type, revenue, expenses, assets, liabilities, net_assets, program_revenue, investment_income, salaries, payroll_tax, mortgage, fetched_at)
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16, now())
-         on conflict (ein, tax_year) do update set revenue=excluded.revenue, expenses=excluded.expenses, assets=excluded.assets, liabilities=excluded.liabilities, net_assets=excluded.net_assets, program_revenue=excluded.program_revenue, investment_income=excluded.investment_income, salaries=excluded.salaries, payroll_tax=excluded.payroll_tax, mortgage=excluded.mortgage, club_type=excluded.club_type, fetched_at=now()`,
-        [String(ein), f.tax_prd_yr, org.name ?? o.name, org.city ?? o.city, org.state ?? o.state, type, f.totrevenue, f.totfuncexpns, f.totassetsend, f.totliabend, f.totnetassetend, f.totprgmrevnue, f.invstmntinc, (f.othrsalwages ?? 0) + (f.compnsatncurrofcr ?? 0), f.payrolltx, f.secrdmrtgsend],
+        `insert into br_benchmarks (ein, tax_year, name, city, state, club_type, revenue, expenses, assets, liabilities, net_assets, program_revenue, investment_income, salaries, payroll_tax, mortgage, filing_url, fetched_at)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17, now())
+         on conflict (ein, tax_year) do update set revenue=excluded.revenue, expenses=excluded.expenses, assets=excluded.assets, liabilities=excluded.liabilities, net_assets=excluded.net_assets, program_revenue=excluded.program_revenue, investment_income=excluded.investment_income, salaries=excluded.salaries, payroll_tax=excluded.payroll_tax, mortgage=excluded.mortgage, filing_url=coalesce(excluded.filing_url, br_benchmarks.filing_url), club_type=excluded.club_type, fetched_at=now()`,
+        [String(ein), f.tax_prd_yr, org.name ?? o.name, org.city ?? o.city, org.state ?? o.state, type, f.totrevenue, f.totfuncexpns, f.totassetsend, f.totliabend, f.totnetassetend, f.totprgmrevnue, f.invstmntinc, (f.othrsalwages ?? 0) + (f.compnsatncurrofcr ?? 0), f.payrolltx, f.secrdmrtgsend, f.pdf_url ?? null],
       );
       saved++;
     }

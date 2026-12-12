@@ -8,7 +8,7 @@ import { allSections, getDecision, getSection, searchDecisions, searchMinutes, s
 import { recordsForConnector } from './ask';
 import { aiViewer, connectorMode, CONNECTOR_MODES, decisionForAi, financeForAi, plainTally, redactForAi, RESTRICTED_REPLY, RESTRICTED_NOTICE } from './boundary';
 import { orgRules, preflightFor, tallyFor } from './motions';
-import { CATEGORIES } from './preflight';
+import { CATEGORIES, ROUTE_LABEL, votesText } from './preflight';
 import { capitalSnapshot } from './brief';
 import { DUE_LABEL, dueStatus, fundingScenario, guessQuoteComponent, isOverdue, planText, remainingLife, reservePlan } from './reserve';
 import { DATA_NOTES, filingUrl, peerStats, type BenchRow } from './benchmarks';
@@ -31,7 +31,10 @@ Rules for using it:
 - The bylaws outrank past decisions. A past decision shows practice, not authority.
 - If coverage is "partial", "no_authorized_match" or "review_required", say so plainly and suggest the board secretary (governance) or treasurer (finance) confirm.
 - ask_the_club returns the club's relevant records, not a finished answer: you write the answer. Keep it short: a one-line direct answer (Yes, No or It depends, plus the key fact), one or two sentences of why, then a "Next step" line. Give more only if the person asks. Name sources in plain words (for example "Bylaws, Board of Directors, Quorum"), never internal ids or JSON.
-- If two provisions conflict, say both and suggest the secretary or counsel confirm which applies. Quoting the exact words is not the same as knowing which rule governs.
+- If two provisions conflict, say both once and suggest the secretary or counsel confirm which applies. Quoting the exact words is not the same as knowing which rule governs.
+- Records of kind "state law (maintained summary)" summarize statutes that apply to this club (for example California Corporations Code §7150). They outrank the bylaws: check them before the bylaws' vote thresholds, and cite them by statute, never as the bylaws. If none is returned and the question turns on what state law allows, say the club's records can't establish it and recommend counsel.
+- Records of kind "board packet" list the papers actually attached for an upcoming decision (bids and amounts) and what is still missing, with owners.
+- State vote thresholds with their full denominator as written ("a majority of the votes cast by the Regular Members"), never "a majority of the members".
 - Executive-session records, draft minutes, unapproved financials and individual votes are never available here. If asked about them, say they are restricted to the board's own records and can't be discussed through this connector.
 - This connector is read-only. To vote, propose a motion or change anything, the director uses the Boardroom website (link in each result).
 - You are not the club's lawyer or CPA. Flag anything with legal, tax or fiduciary consequences for counsel or the CPA.`;
@@ -93,7 +96,7 @@ export function buildBoardroomServer(email: string): McpServer {
     const r = await recordsForConnector(s, a.question);
     await getSupabaseAdmin().from('br_ask_log').insert({ org_id: s.org.id, person_id: s.person.id || null, channel: 'mcp', question: a.question, answer: { retrieved: r.records.length, blocked: r.blocked }, cost_micro: 0 });
     if (r.blocked) return ok(`${RESTRICTED_REPLY.headline} ${RESTRICTED_REPLY.why}`, env(null, 'no_authorized_match', [RESTRICTED_REPLY.next_step]));
-    const data = { question: a.question, records: r.records.map((x) => ({ kind: x.kind, title: x.title, text: x.text, url: link(x.url_path) })) };
+    const data = { question: a.question, records: r.records.map((x) => ({ kind: x.kind, title: x.title, text: x.text, url: /^https?:/.test(x.url_path) ? x.url_path : link(x.url_path) })) };
     return ok(`${r.records.length} record(s) found. Answer from these only, quote word for word, and keep it short.`, env(data, r.records.length ? 'supported' : 'no_authorized_match', r.notice ? [RESTRICTED_NOTICE] : []));
   }));
 
@@ -150,7 +153,8 @@ export function buildBoardroomServer(email: string): McpServer {
     const s = await sess(a.club);
     const pf = await preflightFor(s.org.id, { category: a.category, amount_cents: a.amount_dollars != null ? Math.round(a.amount_dollars * 100) : null, params: { dues_pct: a.dues_increase_pct ?? null }, method: a.method ?? 'roll_call' });
     const cov: Coverage = pf.status === 'eligible' ? 'supported' : pf.status === 'additional_requirements' ? 'partial' : 'review_required';
-    return ok(`Route: ${pf.route}. ${pf.threshold ?? ''}`, env(pf, cov, pf.unresolved ?? []));
+    // The same words the motion page and packet use: who votes, quorum, denominator, abstentions, votes needed.
+    return ok(`Route: ${ROUTE_LABEL[pf.route] ?? pf.route}.${pf.votes?.length ? `\n${votesText(pf)}` : pf.threshold ? ` ${pf.threshold}` : ''}`, env(pf, cov, pf.unresolved ?? []));
   }));
 
   server.registerTool('search_decisions', {
@@ -202,15 +206,20 @@ export function buildBoardroomServer(email: string): McpServer {
 
   server.registerTool('list_open_votes', {
     title: 'Open votes', annotations: { title: 'Open votes', ...RO },
-    description: 'Motions open for voting: the text, how many directors have responded, whether this director has voted, and the deadline. Individual votes are never shown. Voting happens on the website.',
+    description: 'Motions open for voting: the text, how many directors have responded, and the deadline. For a motion decided at a board meeting, responses before the meeting are non-binding advance indications, not votes: the vote is taken at the meeting. Written consents are real votes. Individual votes are never shown. Voting happens on the website.',
     inputSchema: { club },
   }, async (a) => guard(async () => {
     const s = await sess(a.club);
-    const { data } = await getSupabaseAdmin().from('br_motions').select('id, title, body, method, version, amount_cents, closes_at, category').eq('org_id', s.org.id).eq('status', 'open').eq('restricted', false).order('closes_at');
+    const { data } = await getSupabaseAdmin().from('br_motions').select('id, title, body, method, version, amount_cents, closes_at, category, meeting_id').eq('org_id', s.org.id).eq('status', 'open').eq('restricted', false).order('closes_at');
     const voters = await votingDirectors(s.org.id);
     const out = await Promise.all((data ?? []).map(async (m) => {
       const t = await tallyFor(m.id, m.version, m.method);
-      return { title: m.title, motion: m.body, method: m.method, amount_dollars: m.amount_cents != null ? m.amount_cents / 100 : null, closes_at: m.closes_at, responded: t.voted.size, directors: voters.length, you_have_voted: t.voted.has(s.person.id), vote_here: link(`/boardroom/app/motions/${m.id}`) };
+      // Before a meeting motion is recorded, responses are advance indications, never votes.
+      const advance = m.method !== 'written_consent' && !!m.meeting_id;
+      const mine = t.voted.has(s.person.id);
+      return { title: m.title, motion: m.body, method: m.method, amount_dollars: m.amount_cents != null ? m.amount_cents / 100 : null, closes_at: m.closes_at, directors: voters.length,
+        ...(advance ? { decided_at: 'the board meeting (not yet voted)', advance_indications_not_votes: t.voted.size, you_gave_an_advance_indication: mine } : { voted: t.voted.size, you_have_voted: mine }),
+        vote_here: link(`/boardroom/app/motions/${m.id}`) };
     }));
     return ok(`${out.length} open vote(s).`, env(out));
   }));

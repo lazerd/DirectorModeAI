@@ -45,7 +45,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         <div className="mt-auto border-t border-white/10 px-5 py-4 text-xs">
           <p className="font-semibold">{s.person.name}</p>
           <p className="text-white/60">{roleText}</p>
-          <Link href="/boardroom/app/connect" className="mt-2 inline-block text-[#C9B48C] hover:underline">Connect Claude or ChatGPT</Link>
+          <Link href="/boardroom/app/connect" className="mt-2 inline-block text-[#C9B48C] hover:underline">{s.org.is_demo ? 'See how Claude or ChatGPT works' : 'Connect Claude or ChatGPT'}</Link>
           <p className="mt-3 text-white/50"><Link href="/boardroom/privacy" className="hover:underline">Privacy</Link> · <Link href="/boardroom/terms" className="hover:underline">Terms</Link></p>
         </div>
       </aside>

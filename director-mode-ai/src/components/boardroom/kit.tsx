@@ -69,10 +69,14 @@ export function meetingParts(iso: string) {
   return { day: p({ day: 'numeric' }), weekday: p({ weekday: 'long' }), month: p({ month: 'long' }), time: p({ hour: 'numeric', minute: '2-digit' }), days, rel: days <= 0 ? 'Today' : days === 1 ? 'Tomorrow' : `In ${days} days` };
 }
 
-/** One pip per voting seat, brass once that director has voted. Boardroom's signature mark. */
-export function SeatPips({ voted, total, dark = false, className = '' }: { voted: number; total: number; dark?: boolean; className?: string }) {
+/**
+ * One pip per voting seat, brass once that director has responded. Boardroom's signature mark.
+ * `advance`: a meeting motion not yet recorded, where responses are non-binding advance indications, not votes.
+ */
+export function SeatPips({ voted, total, advance = false, dark = false, className = '' }: { voted: number; total: number; advance?: boolean; dark?: boolean; className?: string }) {
+  const said = advance ? `${voted} of ${total} directors have given an advance indication (not a vote)` : `${voted} of ${total} directors have voted`;
   return (
-    <span role="img" aria-label={`${voted} of ${total} directors have voted`} className={`flex gap-1 ${className}`}>
+    <span role="img" aria-label={said} className={`flex gap-1 ${className}`}>
       {Array.from({ length: total }, (_, i) => <span key={i} className={`h-1.5 flex-1 rounded-full ${i < voted ? 'bg-[#B08D57]' : dark ? 'bg-white/15' : 'bg-[#E9E2D4]'}`} />)}
     </span>
   );

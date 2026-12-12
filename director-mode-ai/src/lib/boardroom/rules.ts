@@ -174,3 +174,120 @@ export function evaluateVote(v: VoteInput): VoteResult {
   if (!canStillPass || v.closed) return { outcome: 'failed', quorum: q, requiredYes: need, outstanding, canStillPass: false, notes };
   return { outcome: 'pending', quorum: q, requiredYes: need, outstanding, canStillPass, notes };
 }
+
+/* ---------- saying a threshold out loud ---------- */
+
+/**
+ * Every place a threshold is shown (preflight, motion page, packet, Ask, MCP, emails) says the same
+ * five things, derived from the rule, never paraphrased: who is eligible, what makes a quorum, what
+ * the count is taken against (votes cast, directors present, the entire board), how abstentions
+ * work, and how many yes votes that means once attendance or turnout is known.
+ */
+export type ThresholdExplain = { eligible: string; quorum: string; counts: string; abstentions: string; needed: string };
+
+const DENOMINATOR: Record<Threshold['kind'], 'present' | 'in_office' | 'authorized' | 'cast' | 'unanimous'> = {
+  majority_present: 'present', fraction_present: 'present',
+  majority_in_office: 'in_office', fraction_in_office: 'in_office', majority_in_office_excluding_interested: 'in_office',
+  majority_authorized: 'authorized', fraction_authorized: 'authorized',
+  unanimous_in_office: 'unanimous', majority_cast: 'cast',
+};
+export const thresholdDenominator = (t: Threshold) => DENOMINATOR[t.kind];
+
+const NONE: Tally = { yes: 0, no: 0, abstain: 0, recuse: 0 };
+
+export function explainBoardThreshold(t: Threshold, q: Quorum | null, inOffice: number, authorized = inOffice): ThresholdExplain {
+  const den = DENOMINATOR[t.kind];
+  const qn = q ? quorumRequired(q, inOffice, authorized) : null;
+  const eligible = `The voting directors in office (${inOffice}).${t.kind === 'majority_in_office_excluding_interested' ? ' Interested directors don’t vote.' : ''}`;
+  const quorum = den === 'unanimous' ? 'No meeting, so no quorum: every director in office must consent in writing.'
+    : qn ? `${qn} of ${inOffice} directors present.` : 'No quorum rule on file.';
+  let counts: string, abstentions: string, needed: string;
+  if (den === 'present') {
+    const all = requiredYes(t, inOffice, inOffice, NONE, authorized);
+    const bare = qn ? requiredYes(t, inOffice, qn, NONE, authorized) : null;
+    counts = 'Counted against the directors present when the vote is taken, not just the votes cast.';
+    abstentions = 'An abstention, or a recused director who stays in the room, counts the same as a no.';
+    needed = `${all} yes if all ${inOffice} attend${bare != null && qn !== inOffice ? `; ${bare} if only the quorum of ${qn} is present` : ''}.`;
+  } else if (den === 'in_office' || den === 'authorized') {
+    const n = requiredYes(t, inOffice, null, NONE, authorized);
+    counts = den === 'in_office' ? `Counted against the entire board (all ${inOffice} directors in office), present or not.` : `Counted against the authorized number of directors (${authorized}), including vacancies.`;
+    abstentions = 'Abstentions, absences and vacancies all count the same as a no.';
+    needed = `${n} yes, however many attend.`;
+  } else if (den === 'unanimous') {
+    counts = `Counted against every director in office (${inOffice}).`;
+    abstentions = 'Anything short of every director consenting, including silence, means it does not pass.';
+    needed = `All ${inOffice} must consent in writing.`;
+  } else {
+    counts = 'Counted against the votes cast (yes and no).';
+    abstentions = 'Abstentions are not votes cast, so they count neither way.';
+    needed = 'More yes votes than no votes.';
+  }
+  return { eligible, quorum, counts, abstentions, needed };
+}
+
+/* ---------- member votes ---------- */
+
+/** What the members' approval is counted against. Never collapse one into another: they differ by a lot. */
+export type MemberThreshold =
+  | { kind: 'majority_votes_cast' }                       // more yes than no among the votes cast
+  | { kind: 'fraction_votes_cast'; num: number; den: number }
+  | { kind: 'majority_all_members' };                     // a majority of every eligible membership, voting or not
+
+export type MemberVote = {
+  voters: string;            // who votes, e.g. 'Regular Members in good standing, one vote per Regular Membership'
+  voters_short: string;      // 'Regular Members'
+  max_memberships?: number;  // the bylaws' cap, so quorum can be shown in numbers
+  quorum_pct?: number;       // share of the voting power that makes a quorum (attending, or ballots returned)
+  min_turnout_pct?: number;  // a separate turnout floor (e.g. votes cast at least 40% of memberships)
+  threshold: MemberThreshold;
+  how?: string;              // 'at a meeting of members or by written ballot'
+};
+
+export const memberThresholdLabel = (mv: MemberVote): string => {
+  const t = mv.threshold;
+  const base = t.kind === 'majority_votes_cast' ? `a majority of the votes cast by the ${mv.voters_short}`
+    : t.kind === 'fraction_votes_cast' ? `${t.num}/${t.den} of the votes cast by the ${mv.voters_short}`
+    : `a majority of all ${mv.voters_short}, whether or not they vote`;
+  return mv.min_turnout_pct ? `${base}, with votes cast equal to at least ${mv.min_turnout_pct}% of the memberships` : base;
+};
+
+/** Yes votes needed among `cast` yes/no votes (abstentions excluded). For all-member thresholds, `eligible` is required. */
+export function memberRequiredYes(t: MemberThreshold, cast: number, eligible?: number | null): number | null {
+  if (t.kind === 'majority_votes_cast') return majority(cast);
+  if (t.kind === 'fraction_votes_cast') return Math.max(1, fraction(cast, t.num, t.den));
+  return eligible ? majority(eligible) : null;
+}
+
+export function explainMemberVote(mv: MemberVote, sampleCast = 100): ThresholdExplain {
+  const max = mv.max_memberships;
+  const qn = mv.quorum_pct != null && max ? Math.ceil((max * mv.quorum_pct) / 100 - 1e-9) : null;
+  const eligible = `${mv.voters.charAt(0).toUpperCase()}${mv.voters.slice(1)}${max ? ` (up to ${max})` : ''}.`;
+  const turnout = mv.min_turnout_pct && max ? ` Votes cast must also reach ${mv.min_turnout_pct}% of the memberships (${Math.ceil((max * mv.min_turnout_pct) / 100 - 1e-9)} of ${max}).` : mv.min_turnout_pct ? ` Votes cast must also reach ${mv.min_turnout_pct}% of the memberships.` : '';
+  const quorum = (mv.quorum_pct != null
+    ? `${mv.quorum_pct}% of the voting power${qn ? ` (${qn} of ${max} memberships if all are in good standing)` : ''}, present at the members’ meeting or returning ballots${mv.how ? ` (${mv.how})` : ''}.`
+    : 'The members’ quorum isn’t on file. Check the bylaws before the vote.') + turnout;
+  const t = mv.threshold;
+  if (t.kind === 'majority_all_members') {
+    const n = max ? majority(max) : null;
+    return { eligible, quorum, counts: `Counted against every eligible membership, whether or not it votes.`, abstentions: 'Abstaining or not voting counts the same as a no.', needed: n ? `${n} yes if there are ${max} memberships, however many vote.` : 'A majority of every eligible membership, however many vote.' };
+  }
+  const need = memberRequiredYes(t, sampleCast)!;
+  const vsAll = max ? ` (A majority of all ${max} memberships would be ${majority(max)}; that is not the rule here.)` : '';
+  return {
+    eligible, quorum,
+    counts: `Counted against the votes cast (yes and no) by the ${mv.voters_short}, not against all memberships.`,
+    abstentions: 'Abstentions and blank ballots are not votes cast, so they count neither for nor against. Members who attend and abstain still count toward the quorum.',
+    needed: `If ${sampleCast} ${mv.voters_short} vote, ${need} yes votes are needed.${vsAll}`,
+  };
+}
+
+/** A member-vote rule from a rule's params: the structured form if present, otherwise read from the quoted words. */
+export function memberVoteFromParams(p: { member_vote?: MemberVote; member_threshold?: string } | null | undefined): MemberVote | null {
+  if (p?.member_vote) return p.member_vote;
+  const s = p?.member_threshold;
+  if (!s) return null;
+  const who = /regular members/i.test(s) ? 'Regular Members' : 'members';
+  const turnout = /at least (\d+)%/i.exec(s);
+  const kind: MemberThreshold = /votes cast/i.test(s) ? { kind: 'majority_votes_cast' } : { kind: 'majority_all_members' };
+  return { voters: `${who} entitled to vote`, voters_short: who, threshold: kind, ...(turnout ? { min_turnout_pct: Number(turnout[1]) } : {}) };
+}

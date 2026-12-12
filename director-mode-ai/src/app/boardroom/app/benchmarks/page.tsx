@@ -1,7 +1,7 @@
 import { redirect } from 'next/navigation';
 import { getSession } from '@/lib/boardroom/access';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
-import { DATA_NOTES, MIN_COHORT, REGIONS, filingUrl, peerStats, regionOf, universeCounts, type BenchRow } from '@/lib/boardroom/benchmarks';
+import { DATA_NOTES, MIN_COHORT, REGIONS, RECENT_YEARS, classifyClub, peerStats, recentFrom, regionOf, returnLink, universeCounts, type BenchRow } from '@/lib/boardroom/benchmarks';
 import { Card, Empty, PageHead } from '@/components/boardroom/kit';
 
 export const dynamic = 'force-dynamic';
@@ -11,7 +11,7 @@ const TYPES: Record<string, string> = { swim_tennis: 'Swim, tennis & recreation 
 
 const f = (fmt: string, v: number | null) => (v == null ? '—' : fmt === 'pct' ? `${(v * 100).toFixed(1)}%` : v >= 1e6 ? `$${(v / 1e6).toFixed(2)}M` : `$${Math.round(v / 1000)}k`);
 
-export default async function Benchmarks({ searchParams: sp }: { searchParams: { type?: string; band?: string; area?: string; rev?: string; pay?: string; debt?: string; assets?: string; liab?: string } }) {
+export default async function Benchmarks({ searchParams: sp }: { searchParams: { type?: string; band?: string; area?: string; recent?: string; rev?: string; exp?: string; pay?: string; debt?: string; assets?: string; liab?: string } }) {
   const s = await getSession();
   if (!s) return null;
   if (!s.can.finance) redirect('/boardroom/app');
@@ -27,16 +27,22 @@ export default async function Benchmarks({ searchParams: sp }: { searchParams: {
   const mine = rows.filter((r) => r.ein === s.org.ein?.replace(/\D/g, '')).sort((a, b) => b.tax_year - a.tax_year);
   // Clubs with no public 990 (taxable clubs, or a 990-N) type in a few year-end figures instead. Nothing is saved.
   const num = (v?: string) => { const n = Number(String(v ?? '').replace(/[$,\s]/g, '')); return Number.isFinite(n) && n > 0 ? Math.round(n) : null; };
-  const typed = !mine.length && num(searchParams.rev) ? ({ ein: 'typed', tax_year: new Date().getFullYear() - 1, name: s.org.name, state: s.org.state ?? null, club_type: null, revenue: num(searchParams.rev), expenses: null, assets: num(searchParams.assets), liabilities: num(searchParams.liab), net_assets: null, program_revenue: null, investment_income: null, salaries: num(searchParams.pay), payroll_tax: 0, mortgage: num(searchParams.debt) } as BenchRow) : null;
+  const typed = !mine.length && num(searchParams.rev) ? ({ ein: 'typed', tax_year: new Date().getFullYear() - 1, name: s.org.name, state: s.org.state ?? null, club_type: null, revenue: num(searchParams.rev), expenses: num(searchParams.exp), assets: num(searchParams.assets), liabilities: num(searchParams.liab), net_assets: null, program_revenue: null, investment_income: null, salaries: num(searchParams.pay), payroll_tax: 0, mortgage: num(searchParams.debt) } as BenchRow) : null;
   const club = mine[0] ?? typed;
-  const guess = /golf|country/i.test(s.org.name) ? 'golf_country' : /yacht/i.test(s.org.name) ? 'yacht' : /tennis|racquet/i.test(s.org.name) ? 'tennis' : 'swim_tennis';
-  const type = searchParams.type ?? mine[0]?.club_type ?? guess;
+  // Default peer group: the club's own type as set up (a swim & tennis club compares with swim, tennis &
+  // recreation clubs, not tennis-only), else its 990 classification, else its name.
+  const setType = (s.org.settings as any)?.club_type as string | undefined;
+  const type = searchParams.type ?? (setType && TYPES[setType] ? setType : null) ?? mine[0]?.club_type ?? classifyClub(s.org.name);
+  const recent = searchParams.recent ?? String(RECENT_YEARS);
+  const minYear = recent === 'all' ? null : recentFrom(Number(recent) || RECENT_YEARS);
   const band = searchParams.band ?? 'third';
   const myRegion = regionOf(club?.state ?? s.org.state);
   const area = searchParams.area ?? 'all';
   const states = area === 'state' && (club?.state ?? s.org.state) ? [club?.state ?? s.org.state!] : area === 'region' && myRegion ? REGIONS[myRegion] : null;
   const rb = BANDS[band] && club?.revenue ? ([club.revenue * BANDS[band]![0], club.revenue * BANDS[band]![1]] as [number, number]) : null;
-  const r = peerStats(rows, club, { type: type === 'all' ? null : type, revenueBand: rb, states });
+  const r = peerStats(rows, club, { type: type === 'all' ? null : type, revenueBand: rb, states, minYear });
+  const exactLinks = r.peers.filter((p) => p.exact).length;
+  const ownLink = club && !typed ? returnLink(club) : null;
   // Every count on this page comes from one population: each club's latest filing that reports revenue.
   const counts = universeCounts(rows);
   const typeCount = (t: string) => (t === 'all' ? counts.usable : counts.byType[t] ?? 0);
@@ -45,13 +51,13 @@ export default async function Benchmarks({ searchParams: sp }: { searchParams: {
   return (
     <div className="space-y-6">
       <PageHead eyebrow="Benchmarks" title="How you compare to peer clubs" />
-      <p className="max-w-3xl text-sm text-[#5C5A55]">Built from public IRS Form 990 filings of {counts.usable.toLocaleString()} tax-exempt social clubs (501(c)(7)), each counted once from its latest return that reports revenue{counts.years ? `, tax years ${counts.years.min}–${counts.years.max}` : ''}. Peer groups smaller than {MIN_COHORT} clubs are never shown. These are year-end tax-return figures: good for size, payroll, debt and leverage; your Treasurer’s Brief is the place for operating detail.</p>
+      <p className="max-w-3xl text-sm text-[#5C5A55]">Built from public IRS Form 990 filings of {counts.usable.toLocaleString()} tax-exempt social clubs (501(c)(7)), each counted once from its latest return that reports revenue{counts.years ? `, tax years ${counts.years.min}–${counts.years.max}` : ''}. By default a peer counts only if its latest return is for tax year {recentFrom()} or later. Peer groups smaller than {MIN_COHORT} clubs are never shown. These are year-end tax-return figures: good for size, payroll, debt and leverage; your Treasurer’s Brief is the place for operating detail.</p>
       {!mine.length && (
         <Card title={typed ? 'Your figures (not saved)' : 'No public 990 for this club'}>
-          <p className="mb-3 text-sm text-[#5C5A55]">{s.org.ein ? `We couldn’t find a Form 990 for EIN ${s.org.ein}.` : 'This club has no EIN on file, or files as a taxable club, so there’s no public 990 to read.'} Type last year’s figures from your audited statements to see where the club sits. Only revenue is required; nothing you type is stored.</p>
-          <form className="grid gap-2 sm:grid-cols-6">
-            <input type="hidden" name="type" value={type} /><input type="hidden" name="band" value={band} /><input type="hidden" name="area" value={area} />
-            {([['rev', 'Total revenue'], ['pay', 'Salaries + payroll tax'], ['debt', 'Secured debt'], ['assets', 'Total assets'], ['liab', 'Total liabilities']] as const).map(([k, l]) => (
+          <p className="mb-3 text-sm text-[#5C5A55]">{s.org.ein ? `We couldn’t find a Form 990 for EIN ${s.org.ein}.` : 'This club has no EIN on file, or files as a taxable club, so there’s no public 990 to read.'} Type last year’s figures from your audited statements to see where the club sits. Only revenue is required; add total expenses (including depreciation, as a 990 reports them) to get the surplus comparison. Nothing you type is stored.</p>
+          <form className="grid gap-2 sm:grid-cols-7">
+            <input type="hidden" name="type" value={type} /><input type="hidden" name="band" value={band} /><input type="hidden" name="area" value={area} /><input type="hidden" name="recent" value={recent} />
+            {([['rev', 'Total revenue'], ['exp', 'Total expenses (incl. depreciation)'], ['pay', 'Salaries + payroll tax'], ['debt', 'Secured debt'], ['assets', 'Total assets'], ['liab', 'Total liabilities']] as const).map(([k, l]) => (
               <label key={k} className="text-xs text-[#6B675F]">{l}<input name={k} defaultValue={(searchParams as any)[k] ?? ''} inputMode="numeric" placeholder="$" className="mt-1 w-full rounded-lg border border-[#D9D1C2] bg-white px-2 py-1.5 text-sm" /></label>
             ))}
             <button className="self-end rounded-lg bg-[#0B1B2B] px-4 py-2 text-sm font-semibold text-white">Compare</button>
@@ -63,13 +69,14 @@ export default async function Benchmarks({ searchParams: sp }: { searchParams: {
           <form className="flex flex-wrap gap-2">
             <select name="type" defaultValue={type} className="rounded-lg border border-[#D9D1C2] bg-white px-3 py-2 text-sm">{Object.entries(TYPES).filter(([k]) => typeCount(k) > 0 || k === type).map(([k, l]) => <option key={k} value={k}>{l} ({typeCount(k).toLocaleString()})</option>)}</select>
             <select name="band" defaultValue={band} className="rounded-lg border border-[#D9D1C2] bg-white px-3 py-2 text-sm"><option value="half">Revenue ½× to 2× ours</option><option value="third">Revenue ⅓× to 3× ours</option><option value="all">Any size</option></select>
+            <select name="recent" defaultValue={recent} className="rounded-lg border border-[#D9D1C2] bg-white px-3 py-2 text-sm"><option value="3">Latest return {recentFrom(3)} or later</option><option value="5">Latest return {recentFrom(5)} or later</option><option value="all">Any year on file</option></select>
             <select name="area" defaultValue={area} className="rounded-lg border border-[#D9D1C2] bg-white px-3 py-2 text-sm"><option value="all">Nationwide</option>{myRegion && <option value="region">{myRegion} only</option>}{(club?.state ?? s.org.state) && <option value="state">{club?.state ?? s.org.state} only</option>}</select>
-            {typed && (['rev', 'pay', 'debt', 'assets', 'liab'] as const).map((k) => (searchParams as any)[k] ? <input key={k} type="hidden" name={k} value={(searchParams as any)[k]} /> : null)}
+            {typed && (['rev', 'exp', 'pay', 'debt', 'assets', 'liab'] as const).map((k) => (searchParams as any)[k] ? <input key={k} type="hidden" name={k} value={(searchParams as any)[k]} /> : null)}
             <button className="rounded-lg bg-[#0B1B2B] px-4 py-2 text-sm font-semibold text-white">Compare</button>
           </form>
           <div className="space-y-1 text-sm">
-            <p><b>{club.name}</b>, {typed ? 'figures you entered' : <>tax year {club.tax_year} (<a className="underline" href={filingUrl(club.ein)} target="_blank" rel="noreferrer">filing</a>)</>} · compared against <b>{r.unique}</b> unique peer clubs{states ? ` in ${area === 'state' ? states[0] : `the ${myRegion}`}` : ''}</p>
-            <p className="text-xs text-[#7A766C]">How the {r.unique} were chosen: {r.universe.toLocaleString()} clubs with a usable return{r.excluded.self ? `, less this club` : ''}{r.excluded.type ? `, less ${r.excluded.type.toLocaleString()} of other club types` : ''}{r.excluded.area ? `, less ${r.excluded.area.toLocaleString()} outside the area` : ''}{r.excluded.size ? `, less ${r.excluded.size.toLocaleString()} outside the revenue range` : ''}. Tax years used: {yearList.map(([y, n]) => `${y} (${n})`).join(', ') || 'none'}.</p>
+            <p><b>{club.name}</b>, {typed ? 'figures you entered' : <>tax year {club.tax_year} (<a className="underline" href={ownLink!.url} target="_blank" rel="noreferrer">{ownLink!.exact ? 'the return used' : 'filings'}</a>)</>} · compared against <b>{r.unique}</b> unique peer clubs{states ? ` in ${area === 'state' ? states[0] : `the ${myRegion}`}` : ''}</p>
+            <p className="text-xs text-[#7A766C]">How the {r.unique} were chosen: {r.universe.toLocaleString()} clubs with a usable return{r.excluded.self ? `, less this club` : ''}{r.excluded.old ? `, less ${r.excluded.old.toLocaleString()} whose latest return is older than ${minYear}` : ''}{r.excluded.type ? `, less ${r.excluded.type.toLocaleString()} of other club types` : ''}{r.excluded.area ? `, less ${r.excluded.area.toLocaleString()} outside the area` : ''}{r.excluded.size ? `, less ${r.excluded.size.toLocaleString()} outside the revenue range` : ''}. Tax years used: {yearList.map(([y, n]) => `${y} (${n})`).join(', ') || 'none'}.</p>
           </div>
           {r.suppressed ? <Empty>Fewer than {MIN_COHORT} clubs match these filters, so the comparison is hidden. Widen the peer group.</Empty> : (
             <Card title="Peer comparison">
@@ -102,8 +109,8 @@ export default async function Benchmarks({ searchParams: sp }: { searchParams: {
               <p className="mt-6 text-xs text-[#7A766C]">● your club · ▮ peer median · shaded band = middle 50% of peers. A percentile is a position, not a grade: “better” depends on what the club has chosen to do.</p>
               <details className="mt-4 text-xs">
                 <summary className="cursor-pointer font-semibold text-[#7A5C2E]">The {r.peers.length} peer clubs, with links to their filings</summary>
-                <p className="mt-1 text-[#7A766C]">Names and filings are public. Their figures aren’t shown here one by one; open a filing to see it.</p>
-                <ul className="mt-2 grid gap-x-4 gap-y-0.5 sm:grid-cols-2">{r.peers.map((p) => <li key={p.ein}><a className="underline" href={p.url} target="_blank" rel="noreferrer">{p.name}</a> <span className="text-[#7A766C]">{p.state ?? ''} · tax year {p.tax_year}</span></li>)}</ul>
+                <p className="mt-1 text-[#7A766C]">Names and filings are public. Their figures aren’t shown here one by one; open a filing to see it. {exactLinks === r.peers.length ? 'Each link opens the exact return used in this comparison.' : `${exactLinks} of ${r.peers.length} links open the exact return used; for the rest ProPublica has no copy of that return on file, so the link opens the club’s ProPublica page, which lists each year’s return.`}</p>
+                <ul className="mt-2 grid gap-x-4 gap-y-0.5 sm:grid-cols-2">{r.peers.map((p) => <li key={p.ein}><a className="underline" href={p.url} target="_blank" rel="noreferrer">{p.name}</a> <span className="text-[#7A766C]">{p.state ?? ''} · tax year {p.tax_year}{p.exact ? ' · return' : ' · club page'}</span></li>)}</ul>
               </details>
             </Card>
           )}

@@ -12,7 +12,7 @@ export type CatKind = 'op_rev' | 'cap_rev' | 'inv_rev' | 'op_exp' | 'non_op_exp'
 export const CATS: { key: string; label: string; kind: CatKind; dept?: string; words: RegExp }[] = [
   { key: 'dues', label: 'Membership dues', kind: 'op_rev', words: /\bdues\b(?!.*capital)/i },
   { key: 'guest_fees', label: 'Guest fees', kind: 'op_rev', words: /guest/i },
-  { key: 'racquets_rev', label: 'Racquets revenue (lessons, clinics, leagues)', kind: 'op_rev', dept: 'racquets', words: /tennis|racquet|pickleball|lesson|clinic|league|stringing|court fee/i },
+  { key: 'racquets_rev', label: 'Racquets revenue (lessons, clinics, leagues)', kind: 'op_rev', dept: 'racquets', words: /^(?!.*(swim|pool|aquatic|dive)).*(tennis|racquet|pickleball|lesson|clinic|league|stringing|court fee)/i },
   { key: 'aquatics_rev', label: 'Aquatics revenue (swim team, lessons)', kind: 'op_rev', dept: 'aquatics', words: /swim|pool|aquatic|dive/i },
   { key: 'fnb_rev', label: 'Food & beverage revenue', kind: 'op_rev', dept: 'fnb', words: /food|beverage|bar|snack|dining|f&b|cafe/i },
   { key: 'events_rev', label: 'Events & camps revenue', kind: 'op_rev', words: /event|camp|party|social|rental/i },
@@ -51,6 +51,33 @@ export const CATS: { key: string; label: string; kind: CatKind; dept?: string; w
 ];
 
 export const CAT = Object.fromEntries(CATS.map((c) => [c.key, c]));
+
+export const DEPT_LABEL: Record<string, string> = { racquets: 'racquets', aquatics: 'aquatics', fnb: 'food & beverage' };
+
+/** Words that tie an account to one department. A name with words from two departments ("Swim & Tennis Camp") ties to neither. */
+const DEPT_WORDS: Record<string, RegExp> = {
+  aquatics: /\b(swim\w*|pool|aquatic\w*|div(e|ing)|lifeguard\w*|water polo)\b/i,
+  racquets: /\b(tennis|racquet\w*|pickleball|padel|platform tennis|squash|stringing)\b/i,
+  fnb: /\b(food|beverage|snack\w*|bar|dining|f&b|cafe|grill|kitchen|restaurant|catering)\b/i,
+};
+
+/** The department an account's name points to, or null if it names none or more than one. */
+export function deptHint(account: string): string | null {
+  const hits = Object.keys(DEPT_WORDS).filter((d) => DEPT_WORDS[d].test(account));
+  return hits.length === 1 ? hits[0] : null;
+}
+
+/**
+ * A department mapping that contradicts the account's own name: "Swim Team & Lessons" mapped to
+ * racquets revenue. Moves money between departments, so the page warns and asks for confirmation.
+ */
+export function mappingConflict(account: string, category: string | null | undefined): string | null {
+  const c = category ? CAT[category] : null;
+  if (!c?.dept) return null;
+  const hint = deptHint(account);
+  if (!hint || hint === c.dept) return null;
+  return `The name points to ${DEPT_LABEL[hint]}, but this line is mapped to ${c.label.replace(/ \(.*\)$/, '').toLowerCase()}. That moves its amount from ${DEPT_LABEL[hint]} to ${DEPT_LABEL[c.dept]} in the department results.`;
+}
 
 export function guessCategory(account: string, statement: 'pl' | 'bs'): string | null {
   const a = account.toLowerCase();

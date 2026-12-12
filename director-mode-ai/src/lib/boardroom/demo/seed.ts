@@ -1,6 +1,6 @@
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { parseSections } from '../sections';
-import { guessCategory } from '../usfrc';
+import { demoFinancialPackage, DEMO_PACKAGE_FILE } from './finLines';
 import { DEMO_RULES } from './oakValleyRules';
 import { OAK_VALLEY_BYLAWS, OAK_VALLEY_BYLAWS_VERSION } from './oakValleyBylaws';
 import { DEMO_BENCHMARK_FIGURES, SAMPLE_LABEL } from './sample';
@@ -152,7 +152,8 @@ The meeting adjourned at 8:31 pm.` },
     return data!;
   };
   const courts = await motion({ meeting_id: mtg!.id, title: 'Resurface Courts 1–8', body: 'Authorize the General Manager to contract for acrylic resurfacing of Courts 1–8 at a cost not to exceed $121,200, funded from the capital reserve, with work scheduled for March 2027.', category: 'spend', amount_cents: $(121200), method: 'roll_call', status: 'open', moved_by: pid.d1, seconded_by: pid.tres, opens_at: new Date().toISOString(), closes_at: null, params: { rationale: 'Courts are two years past their resurfacing cycle; cracking on Courts 3 and 6.' } });
-  for (const [k, c] of [['pres', 'yes'], ['d1', 'yes'], ['tres', 'yes'], ['d5', 'no']] as const) await db.from('br_votes').insert({ motion_id: courts.id, motion_version: 1, person_id: pid[k], choice: c, advance_choice: c, advance_at: new Date().toISOString() });
+  // Advance indications, not votes: the value is in advance_choice; choice stays empty until the room's vote is confirmed.
+  for (const [k, c] of [['pres', 'yes'], ['d1', 'yes'], ['tres', 'yes'], ['d5', 'no']] as const) await db.from('br_votes').insert({ motion_id: courts.id, motion_version: 1, person_id: pid[k], choice: null, advance_choice: c, advance_at: new Date().toISOString() });
   const { data: courtsItem } = await db.from('br_agenda_items').select('id').eq('meeting_id', mtg!.id).eq('title', 'Court resurfacing, Courts 1–8').single();
   await db.from('br_agenda_items').update({ motion_id: courts.id }).eq('id', courtsItem!.id);
   // Three bids are in. The GM's recommendation and the treasurer's funding plan are not, so the motion isn't ready yet.
@@ -163,7 +164,11 @@ The meeting adjourned at 8:31 pm.` },
   ].map(([title, amount, body]) => ({ org_id: O, meeting_id: mtg!.id, agenda_item_id: courtsItem!.id, motion_id: courts.id, kind: 'bid', title, amount_cents: amount, body, added_by: pid.gm })));
 
   const holiday = await motion({ title: 'Approve 2027 holiday closure schedule', body: 'Approve the 2027 holiday closure schedule as circulated by the General Manager: closed New Year’s Day, Thanksgiving Day and Christmas Day.', category: 'general', method: 'written_consent', status: 'open', opens_at: new Date().toISOString(), closes_at: '2026-12-20T07:00:00Z' });
-  for (const k of ['pres', 'vp', 'sec', 'tres', 'd1', 'd2']) await db.from('br_votes').insert({ motion_id: holiday.id, motion_version: 1, person_id: pid[k], choice: 'yes' });
+  // Each written consent keeps the exact text the director consented to, as the portal does.
+  for (const [i, k] of ['pres', 'vp', 'sec', 'tres', 'd1', 'd2'].entries()) {
+    const at = new Date(Date.now() - (6 - i) * 3600_000).toISOString();
+    await db.from('br_votes').insert({ motion_id: holiday.id, motion_version: 1, person_id: pid[k], choice: 'yes', cast_at: at, confirmed_at: at, signed_text: holiday.body });
+  }
 
   await motion({ title: 'Increase 2027 dues by 6%', body: 'Increase annual dues by 6% effective January 1, 2027, to fund payroll increases and the capital reserve.', category: 'dues_change', method: 'roll_call', status: 'draft', params: { dues_pct: 6 } });
 
@@ -173,6 +178,12 @@ The meeting adjourned at 8:31 pm.` },
   for (const [k, a] of ans) { await db.from('br_poll_turnout').insert({ poll_id: poll!.id, person_id: pid[k] }); await db.from('br_poll_answers').insert({ poll_id: poll!.id, option: a }); }
 
   // Action items
+  // "Ready to decide?" on the court motion names two owners for missing papers. Each is a linked
+  // assignment that closes by itself once the paper is attached (source_key matches readiness).
+  await db.from('br_action_items').insert([
+    { org_id: O, motion_id: courts.id, source_key: 'readiness:gm_recommendation', title: 'Attach a written recommendation: Resurface Courts 1–8', owner_id: pid.gm, due_date: '2026-12-12', status: 'open', notes: 'The May 14, 2026 motion asked for a recommendation before the contract is awarded. The three bids are in the packet; the recommendation isn’t.' },
+    { org_id: O, motion_id: courts.id, source_key: 'readiness:funding_plan', title: 'Attach a funding plan for the shortfall: Resurface Courts 1–8', owner_id: pid.tres, due_date: '2026-12-12', status: 'open', notes: 'Paying $121,200 from reserves leaves $148,800 after $40,000 already committed, $1,200 below the $150,000 floor. The reserve policy requires a funding plan.' },
+  ]);
   await db.from('br_action_items').insert([
     { org_id: O, decision_id: gm, title: 'Report GM-approved purchases over $1,000 each month', owner_id: pid.gm, due_date: '2026-12-16', status: 'open' },
     { org_id: O, title: 'Get three bids for pool plaster replacement', owner_id: pid.gm, due_date: '2026-11-15', status: 'open', budget_cents: $(175000) },
@@ -185,22 +196,11 @@ The meeting adjourned at 8:31 pm.` },
     { org_id: O, person_id: pid.d1, year: 2026, disclosure: 'No conflicts.' },
   ]);
 
-  // Financial package: Jan–Nov 2026 (illustrative)
-  const { data: per } = await db.from('br_fin_periods').insert({ org_id: O, label: 'January–November 2026', period_start: '2026-01-01', period_end: '2026-11-30', status: 'approved', source_note: 'Fictional sample figures for the demo club.' }).select('id').single();
-  const L: [string, 'pl' | 'bs', number, number | null, number | null][] = [
-    ['Membership Dues', 'pl', 1480000, 1470000, 1410000], ['Tennis Lessons & Programs', 'pl', 210000, 195000, 188000], ['Swim Team & Lessons', 'pl', 145000, 140000, 138000],
-    ['Guest Fees', 'pl', 38000, 40000, 36000], ['Snack Bar Sales', 'pl', 62000, 65000, 60000], ['Camps & Events', 'pl', 84000, 80000, 79000], ['Nonmember Program Fees', 'pl', 96000, 85000, 70000],
-    ['Initiation Fees', 'pl', 120000, 150000, 165000], ['Capital Dues', 'pl', 172800, 172800, 172800], ['Interest Income', 'pl', 3500, 3000, 2800],
-    ['Wages & Salaries', 'pl', 960000, 925000, 890000], ['Payroll Taxes & Benefits', 'pl', 132000, 125000, 118000], ['Tennis Supplies & Balls', 'pl', 46000, 42000, 41000],
-    ['Pool Chemicals & Supplies', 'pl', 78000, 70000, 69000], ['Snack Bar Cost of Goods', 'pl', 44000, 45000, 42000], ['Repairs & Maintenance', 'pl', 210000, 180000, 170000],
-    ['Utilities', 'pl', 165000, 150000, 148000], ['Accounting & Administrative', 'pl', 120000, 118000, 112000], ['Insurance', 'pl', 112000, 100000, 92000],
-    ['Property Taxes', 'pl', 28000, 28000, 27000], ['Marketing & Member Relations', 'pl', 12000, 15000, 11000], ['Interest Expense', 'pl', 71000, 72000, 75000],
-    ['Depreciation', 'pl', 165000, 165000, 160000], ['Capital Expenditures', 'pl', 95000, 140000, 120000],
-    ['Operating Checking', 'bs', 182000, null, null], ['Reserve Savings', 'bs', 310000, null, null], ['Land', 'bs', 400000, null, null],
-    ['Buildings, Courts & Equipment', 'bs', 4650000, null, null], ['Accumulated Depreciation', 'bs', 2050000, null, null], ['Accounts Receivable', 'bs', 28000, null, null],
-    ['Mortgage Loan', 'bs', 1540000, null, null], ['Accounts Payable & Accrued', 'bs', 64000, null, null], ['Deferred Dues', 'bs', 41000, null, null], ['Net Assets', 'bs', 1875000, null, null],
-  ];
-  await db.from('br_fin_lines').insert(L.map(([account, st, a, b, p]) => ({ org_id: O, period_id: per!.id, account, statement: st, category: guessCategory(account, st), mapping_approved: true, actual_cents: $(a), budget_cents: b == null ? null : $(b), prior_cents: p == null ? null : $(p) })));
+  // Financial package: Jan–Nov 2026 (illustrative). Run through the real importer (demo/finLines.ts), so every
+  // line keeps its page-and-line reference and the row as written, and the subtotals are tied like an upload's.
+  const pkg = demoFinancialPackage();
+  const { data: per } = await db.from('br_fin_periods').insert({ org_id: O, label: 'January–November 2026', period_start: '2026-01-01', period_end: '2026-11-30', status: 'approved', source_note: DEMO_PACKAGE_FILE, source_file: DEMO_PACKAGE_FILE, import_report: pkg.report }).select('id').single();
+  await db.from('br_fin_lines').insert(pkg.lines.map((l) => ({ org_id: O, period_id: per!.id, ...l, mapping_approved: true })));
 
   // Reserve study (illustrative)
   await db.from('br_reserve_settings').insert({ org_id: O, reserve_cents: $(310000), committed_cents: $(40000), annual_contribution_cents: $(172800), floor_cents: $(150000), inflation_pct: 3.5, interest_pct: 2, member_units: 360 });

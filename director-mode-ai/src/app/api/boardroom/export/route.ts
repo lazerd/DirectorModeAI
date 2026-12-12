@@ -3,6 +3,7 @@ import { getSession } from '@/lib/boardroom/access';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { SAMPLE_LABEL } from '@/lib/boardroom/demo/sample';
 import { groupInForce, replacedChain, type Dec } from '@/lib/boardroom/inForce';
+import { buildManifest, classifyVotes, EXPORT_SCHEMA_VERSION, motionRecords, redactSampleAudit } from '@/lib/boardroom/exportRecord';
 
 /**
  * "Your board's records are yours. Export anytime." Everything the club has put into Boardroom, as one
@@ -35,7 +36,9 @@ const GUIDE: Record<string, string> = {
   sections: 'Each document version split into numbered sections.', rules: 'Voting, quorum and approval rules the board verified, with the exact quoted text.',
   meetings: 'Board meetings.', agenda_items: 'Agenda items for each meeting.', attendance: 'Who was present at each meeting.',
   minutes: 'Minutes, draft and approved, with version numbers.', motions: 'Motions, including the final result and vote counts (result).',
-  motion_versions: 'Every version of each motion’s text.', votes: 'Votes by name (roll call, written consent).',
+  motion_versions: 'Every version of each motion’s text.',
+  votes: 'One row per director per motion version. record_kind says what it is: binding_vote (confirmed at the meeting), written_consent (signed; signed_text is the exact text consented to), or advance_indication (a non-binding preference before the meeting, never counted). binding_vote holds the vote that counts; advance_indication holds the preference; choice is filled only for binding votes and consents.',
+  motion_records: 'Derived, for successors: each decided motion with the final text it was decided on, the result, and every confirmed vote or signed consent (with the exact text signed). Advance indications are excluded and only counted.',
   ballots: 'Secret-ballot choices, deliberately not linked to voters.', ballot_turnout: 'Who returned a secret ballot (not how they voted).',
   recusals: 'Directors who stepped aside from a vote.', decisions: 'The decision log. superseded_by points to the decision that replaced it.',
   decisions_in_force: 'Derived: the decisions in force today by topic, with the chain each one replaced.',
@@ -43,7 +46,8 @@ const GUIDE: Record<string, string> = {
   polls: 'Temperature checks (non-binding).', poll_answers: 'Temperature-check answers.', poll_turnout: 'Who answered a temperature check.',
   fin_periods: 'Financial reporting periods.', fin_lines: 'Financial statement lines for each period.', briefs: 'Treasurer’s Briefs.',
   components: 'Reserve study components.', reserve_settings: 'Reserve balance, floor and contribution settings.', objectives: 'Strategic plan objectives.',
-  attachments: 'Board packet papers (bids, recommendations, funding plans).', audit: 'Audit trail of changes made in Boardroom.',
+  attachments: 'Board packet papers (bids, recommendations, funding plans).',
+  audit: 'Audit trail of changes made in Boardroom: who did what, when. On a sample board, guest visitors are shown as "demo visitor (removed)" and their emails are removed.',
 };
 
 function csv(rows: any[]): string {
@@ -60,10 +64,9 @@ export async function GET(req: Request) {
   if (!s) return NextResponse.json({ error: 'Sign in first.' }, { status: 401 });
   if (!s.can.manage) return NextResponse.json({ error: 'Only the president, secretary or an administrator can export the board’s records.' }, { status: 403 });
   const db = getSupabaseAdmin();
-  // A demo board's export says so up front, and leaves out visitors (guest accounts) and the audit trail.
+  // A demo board's export says so up front, leaves out visitors (guest accounts), and keeps the audit trail with visitors removed.
   const out: Record<string, unknown> = { ...(s.org.is_demo ? { sample: `${s.org.settings?.sample_label ?? SAMPLE_LABEL}. Oak Valley is a fictional club made up for the Boardroom demo.` } : {}), club: s.org, exported_at: new Date().toISOString(), exported_by: s.org.is_demo ? 'demo visitor' : s.email };
   for (const t of TABLES) {
-    if (s.org.is_demo && t === 'br_audit') continue;
     const rows: unknown[] = [];
     for (let from = 0; ; from += 1000) {
       const { data, error } = await db.from(t).select('*').eq('org_id', s.org.id).range(from, from + 999);
@@ -78,6 +81,8 @@ export async function GET(req: Request) {
     const ids = new Set(personas.map((p) => p.id));
     out.people = personas;
     out.roles = ((out.roles as any[]) ?? []).filter((r) => ids.has(r.person_id));
+    // The audit trail stays in the file; guest visitors' identities don't.
+    out.audit = redactSampleAudit((out.audit as any[]) ?? [], ids);
   }
   // Executive session stays with the people allowed to see it.
   if (!s.can.restricted) {
@@ -85,7 +90,7 @@ export async function GET(req: Request) {
     for (const k of ['agenda_items', 'motions', 'decisions', 'attachments']) {
       out[k] = ((out[k] as any[]) ?? []).filter((r) => (r.restricted ? (hidden.add(r.id), false) : true));
     }
-    out.action_items = ((out.action_items as any[]) ?? []).filter((a) => !hidden.has(a.decision_id));
+    out.action_items = ((out.action_items as any[]) ?? []).filter((a) => !hidden.has(a.decision_id) && !hidden.has(a.motion_id));
     out.attachments = ((out.attachments as any[]) ?? []).filter((a) => !hidden.has(a.motion_id) && !hidden.has(a.agenda_item_id));
     out.decisions = ((out.decisions as any[]) ?? []).map((d) => (hidden.has(d.superseded_by) ? { ...d, superseded_by: null } : d));
     if (out.audit) out.audit = (out.audit as any[]).filter((a) => !hidden.has(a.target));
@@ -101,6 +106,9 @@ export async function GET(req: Request) {
     }
     out[t.replace(/^br_/, '')] = rows;
   }
+  // Votes: explicit labels, so an advance indication can never be read as a vote.
+  out.votes = classifyVotes(((out.votes as any[]) ?? []), ((out.motions as any[]) ?? []));
+  out.motion_records = motionRecords({ motions: (out.motions as any[]) ?? [], motion_versions: (out.motion_versions as any[]) ?? [], votes: out.votes as any[], people: (out.people as any[]) ?? [] });
   const decs = ((out.decisions as any[]) ?? []) as Dec[];
   out.decisions_in_force = groupInForce(decs).map((g) => ({
     topic: g.label,
@@ -108,6 +116,16 @@ export async function GET(req: Request) {
     turned_down: g.declined.map((d) => ({ id: d.id, title: d.title, decided_on: d.decided_on })),
   }));
   out.guide = GUIDE;
+  const generatedAt = String(out.exported_at);
+  const manifest = buildManifest(out, GUIDE, {
+    generatedAt, sample: !!s.org.is_demo, club: s.org.name,
+    notes: [
+      `Schema version ${EXPORT_SCHEMA_VERSION}. Every collection is listed with its row count; an *_error key means that collection could not be read.`,
+      'Secret ballots are stored without any link between voters (ballot_turnout) and choices (ballots).',
+      ...(s.can.restricted ? [] : ['Executive-session items and anything attached to them are left out for this account.']),
+      ...(s.org.is_demo ? ['Sample board: fictional club. Guest visitor accounts are left out of people and roles, and removed from the audit trail.'] : []),
+    ],
+  });
 
   const url = new URL(req.url);
   const format = url.searchParams.get('format');
@@ -120,5 +138,5 @@ export async function GET(req: Request) {
     return new NextResponse(csv(rows), { headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="${csvName}"` } });
   }
   const name = `${s.org.slug}${s.org.is_demo ? '-sample' : ''}-boardroom-export-${new Date().toISOString().slice(0, 10)}.json`;
-  return new NextResponse(JSON.stringify(out, null, 1), { headers: { 'content-type': 'application/json; charset=utf-8', 'content-disposition': `attachment; filename="${name}"` } });
+  return new NextResponse(JSON.stringify({ manifest, ...out }, null, 1), { headers: { 'content-type': 'application/json; charset=utf-8', 'content-disposition': `attachment; filename="${name}"` } });
 }

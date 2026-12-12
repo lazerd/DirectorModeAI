@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { checkRows, dueStatus, fundingScenario, guessQuoteComponent, projectReserves, requiredContribution, reservePlan, type Component, type ReserveSettings } from './reserve';
+import { checkRows, dueStatus, monthlyProjection, parseMonthYear, fundingScenario, guessQuoteComponent, projectReserves, requiredContribution, reservePlan, type Component, type ReserveSettings } from './reserve';
 
 /** The demo club's reserve study (src/lib/boardroom/demo/seed.ts), in cents. */
 const $ = (d: number) => Math.round(d * 100);
@@ -97,5 +97,68 @@ describe('demo reserve plan reconciles', () => {
     expect(dueStatus({ ...CS[0], condition: 'fair' }, 2026)).toBe('past_life');
     expect(dueStatus({ ...CS[0], remaining_life_override: 0 }, 2026)).toBe('inspected_due');
     expect(dueStatus({ ...CS[0], remaining_life_override: 3 }, 2026)).toBe('ok');
+  });
+});
+
+describe('month by month, next 24 months', () => {
+  // Just the courts, so every figure can be checked by hand.
+  const courts: Component[] = [{ id: 'k', name: 'Courts 1–8 acrylic resurfacing', category: 'tennis', install_year: 2018, useful_life: 7, remaining_life_override: null, cost_cents: $(121200), condition: 'poor', cost_year: 2027 }];
+  const quote = { cents: $(400000), componentId: 'k' };
+  const plan = reservePlan(courts, S, PLAN_YEAR, { quote });
+  const march = { quote: { year: 2027, month: 3 } };
+
+  test('contributions arrive as annual ÷ 12 and add back to the year', () => {
+    const m = monthlyProjection(plan.baseline.rows, S, plan.startCash, { paymentMonths: march });
+    expect(m.rows).toHaveLength(24);
+    expect(m.rows.slice(0, 12).reduce((a, r) => a + r.contribution, 0)).toBe(plan.baseline.rows[0].contribution);
+    expect(m.rows[0].contribution).toBe($(14400));
+  });
+
+  test('a $400,000 quote paid in March: Jan $284,850, Feb $299,724.75, low −$100,275.25 in March', () => {
+    const m = monthlyProjection(plan.baseline.rows, S, plan.startCash, { paymentMonths: march });
+    expect(m.rows[0].interest).toBe($(450));
+    expect(m.rows[0].end).toBe($(284850));
+    expect(m.rows[1].end).toBe($(299724.75));
+    expect(m.lowest!.label).toBe('Mar 2027');
+    expect(m.lowest!.low).toBe($(-100275.25));
+    expect(m.rows[2].end).toBe($(-100275.25) + $(14400) + $(499.54));
+    expect(m.passes).toBe(false);
+    expect(m.resolved).toBe(true);
+  });
+
+  test('a funding option that passes every year end can still break the floor in March', () => {
+    const o = plan.options.find((x) => x.id === 'contribution')!;
+    expect(o.check.passes).toBe(true);
+    const m = monthlyProjection(o.rows, S, plan.startCash, { paymentMonths: march });
+    expect(m.passes).toBe(false);
+    expect(m.below[0].label).toBe('Mar 2027');
+  });
+
+  test('payment month unknown: assumed January and flagged as unresolved', () => {
+    const m = monthlyProjection(plan.baseline.rows, S, plan.startCash);
+    expect(m.rows[0].spend).toBe($(400000));
+    expect(m.rows[0].items[0].known).toBe(false);
+    expect(m.resolved).toBe(false);
+    expect(m.unresolved[0]).toMatch(/assumed paid in January 2027/);
+  });
+
+  test('assessment month: a June assessment arrives in June and earns at most 7 months of interest', () => {
+    const o = plan.options.find((x) => x.id === 'assessment')!;
+    const jan = monthlyProjection(o.rows, S, plan.startCash, { paymentMonths: march, assessmentMonth: 1 });
+    const jun = monthlyProjection(o.rows, S, plan.startCash, { paymentMonths: march, assessmentMonth: 6 });
+    expect(jan.rows[0].assessment).toBe(o.oneTime);
+    expect(jun.rows[5].assessment).toBe(o.oneTime);
+    expect(jun.rows[0].assessment).toBe(0);
+    expect(jun.rows[11].end).toBeLessThan(jan.rows[11].end);
+    expect(jun.lowest!.low).toBeLessThan(jan.lowest!.low);
+    expect(jan.notes.join(' ')).toMatch(/full year of interest/);
+    expect(jun.notes.join(' ')).toMatch(/7 months of interest at most/);
+  });
+
+  test('payment month from a quote or motion', () => {
+    expect(parseMonthYear('Fixed-price bid for March 2027 work (Briarwood Court Surfaces)')).toEqual({ year: 2027, month: 3 });
+    expect(parseMonthYear('with work scheduled for Sept 2027.')).toEqual({ year: 2027, month: 9 });
+    expect(parseMonthYear('Marina 2027 dredging')).toBeNull();
+    expect(parseMonthYear(null)).toBeNull();
   });
 });

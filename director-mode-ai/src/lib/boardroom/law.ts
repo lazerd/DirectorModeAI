@@ -1,7 +1,8 @@
 /**
  * Plain-language background on the statute layer, by entity type. This is guidance for the
- * assistant's reasoning, never quoted as authority (we don't store statute text), and every
- * answer that leans on it tells the board to confirm with counsel.
+ * assistant's reasoning, never quoted as authority, and every answer that leans on it tells the
+ * board to confirm with counsel. The citable, maintained statutory rules (with applicability and
+ * triggers) live in statutes.ts and reach Ask as sources.
  */
 export function lawNotes(org: { entity_form: string; state: string; tax_status: string }): string {
   const n: string[] = [];

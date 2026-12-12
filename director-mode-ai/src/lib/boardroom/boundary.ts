@@ -18,7 +18,8 @@
 export type RoleLike = { role: string; voting: boolean; committee?: string | null; term_start: string; term_end: string | null };
 export type Caps = { vote: boolean; manage: boolean; finance: boolean; restricted: boolean; secretary: boolean; treasurer: boolean; gm: boolean; owner: boolean };
 
-export const todayISO = () => new Date().toISOString().slice(0, 10);
+/** Today's date in club time (Pacific), not UTC: after 4 PM Pacific, UTC is already tomorrow. */
+export const todayISO = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' });
 export const activeRole = (r: { term_start: string; term_end: string | null }, day = todayISO()) => r.term_start <= day && (!r.term_end || r.term_end >= day);
 
 export function capabilities(roles: RoleLike[], owner: boolean): Caps {
@@ -104,6 +105,19 @@ export const minutesForAi = (m: MinutesRow, v: AiViewer) => channelOpen(v) && sa
 export const meetingForAi = (m: MeetingRow | null | undefined, v: AiViewer) => !!m && channelOpen(v) && sameOrg(m, v) && m.kind !== 'executive';
 export const agendaForAi = (a: AgendaRow) => !a.restricted;
 export const motionForAi = (m: MotionRow, v: AiViewer) => channelOpen(v) && sameOrg(m, v) && !m.restricted;
+
+/**
+ * A board-packet paper (bid, recommendation, funding plan, report). Metadata only reaches an AI when
+ * the paper itself and everything it hangs off (meeting, agenda item, motion) are open-session.
+ * Papers for an executive-session meeting, a restricted agenda item or a restricted motion never do.
+ */
+export type AttachmentRow = {
+  org_id?: string; kind: string; title: string; restricted?: boolean | null;
+  meeting?: { kind?: string | null } | null; agenda?: { restricted?: boolean | null } | null; motion?: { restricted?: boolean | null; status?: string | null } | null;
+  [k: string]: any;
+};
+export const attachmentForAi = (a: AttachmentRow, v: AiViewer) =>
+  channelOpen(v) && sameOrg(a, v) && !a.restricted && a.meeting?.kind !== 'executive' && !a.agenda?.restricted && !a.motion?.restricted;
 
 const EXEC_START = /\b(executive|closed)\s+session\b|\bin camera\b/i;
 const EXEC_END = /\b(open|regular|public)\s+session\b|\breconven|\badjourn/i;

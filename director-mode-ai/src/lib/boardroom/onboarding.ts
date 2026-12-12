@@ -3,6 +3,7 @@ import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { sendBilledEmail } from '@/lib/email';
 import { platformOwnerEmails } from '@/lib/platformOwner';
 import { ROLE_LABEL, type Session } from './access';
+import { isDemoPrincipal, DEMO_PRINCIPAL_MESSAGE } from './demo/principal';
 
 /**
  * Boardroom onboarding (12/10/26, Darrin: "the onboarding flow" + "how are board members going to
@@ -34,6 +35,8 @@ export async function startClub(user: { id: string; email: string }, b: StartInp
   const role = START_ROLES.some(([k]) => k === b.role) ? b.role : 'director';
   if (club.length < 2) throw new Error('Enter your club’s name.');
   if (name.length < 2) throw new Error('Enter your name.');
+  // A demo-only login (shared by strangers) must never own a real club.
+  if (await isDemoPrincipal(user)) throw new Error(DEMO_PRINCIPAL_MESSAGE);
   const db = getSupabaseAdmin();
 
   // A person can start a few boards (some sit on two clubs), not dozens.
@@ -56,7 +59,7 @@ export async function startClub(user: { id: string; email: string }, b: StartInp
   }).select('id').single();
   if (error || !org) throw new Error('Could not create the board. Please try again.');
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' });
   const { data: p } = await db.from('br_people').insert({ org_id: org.id, email: user.email, name, joined_at: new Date().toISOString() }).select('id').single();
   const roles = [{ org_id: org.id, person_id: p!.id, role, voting: VOTING.includes(role), term_start: today }];
   // Whoever starts it can set it up, even a treasurer or director: they also get the (non-voting) admin seat.
@@ -85,7 +88,7 @@ export async function sendInvite(s: Session, personId: string): Promise<{ sent: 
   const { count } = await db.from('br_audit').select('id', { count: 'exact', head: true }).eq('org_id', s.org.id).eq('action', 'invite_sent').gte('created_at', since);
   if ((count ?? 0) >= 60) return { sent: false, error: 'That’s a lot of invitations for one day. Try again tomorrow, or email us.' };
 
-  const roles = ((p as any).br_roles ?? []).filter((r: any) => !r.term_end || r.term_end >= new Date().toISOString().slice(0, 10));
+  const roles = ((p as any).br_roles ?? []).filter((r: any) => !r.term_end || r.term_end >= new Date().toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' }));
   const roleText = roles.map((r: any) => (ROLE_LABEL[r.role] ?? r.role) + (r.committee ? `, ${r.committee}` : '')).join(' and ') || 'board member';
   const first = p.name.split(' ')[0];
   const from = s.realPerson?.name ?? s.person.name;

@@ -54,6 +54,13 @@ export default async function Financials({ searchParams }: { searchParams: { p?:
             {brief?.approved_at && <span>Approved {fmtDateTime(brief.approved_at)}{(brief as any).approver?.name ? ` by ${(brief as any).approver.name}` : ''}</span>}
           </div>
 
+          {brief?.reopened && brief.status !== 'approved' && (
+            <div className="rounded-lg border-l-4 border-[#C9962E] bg-[#FFFBF2] px-4 py-3 text-sm">
+              <p className="font-semibold">This brief was {brief.reopened.previous_status === 'approved' ? 'approved' : 'in review'}, then the account mapping changed on {fmtDateTime(brief.reopened.at)}{brief.reopened.by ? ` (${brief.reopened.by})` : ''}. It has been rebuilt and needs the treasurer’s approval again.</p>
+              <ul className="mt-1 text-xs text-[#5C5A55]">{(brief.reopened.changes ?? []).map((c: any) => <li key={c.id}>{c.account}: {c.from_label ?? 'Unmapped'} → {c.to_label ?? 'Unmapped'}</li>)}</ul>
+              <p className="mt-1 text-xs text-[#7A766C]">Until then, directors, the board packet and AI assistants see the last approved brief for another period, or none.</p>
+            </div>
+          )}
           {brief && (
             <Card title="What the board should know">
               <ol className="space-y-4">
@@ -109,7 +116,7 @@ export default async function Financials({ searchParams }: { searchParams: { p?:
 
           <Card title={`Account mapping${unmapped ? ` · ${unmapped} unmapped` : ''}`}>
             <p className="mb-3 text-sm text-[#5C5A55]">Every line in your package mapped to a standard club category (aligned to the Uniform System of Financial Reporting for Clubs), so the ratios mean the same thing from club to club.</p>
-            <MappingTable lines={(lines ?? []).map((l) => ({ id: l.id, account: l.account, statement: l.statement, category: l.category, actual: l.actual_cents, budget: l.budget_cents, prior: l.prior_cents, source_ref: l.source_ref, source_text: l.source_text, flags: l.flags }))} cats={CATS.map((c) => ({ key: c.key, label: c.label, kind: c.kind }))} canEdit={canEdit} periodId={period.id} />
+            <MappingTable lines={(lines ?? []).map((l) => ({ id: l.id, account: l.account, statement: l.statement, category: l.category, actual: l.actual_cents, budget: l.budget_cents, prior: l.prior_cents, source_ref: l.source_ref, source_text: l.source_text, flags: l.flags }))} cats={CATS.map((c) => ({ key: c.key, label: c.label, kind: c.kind }))} canEdit={canEdit} periodId={period.id} briefStatus={brief?.status ?? null} />
           </Card>
         </>
       )}

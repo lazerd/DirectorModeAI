@@ -78,12 +78,17 @@ export function computeMetrics(lines: Line[], ctx: Context): { metrics: Metric[]
   const payrollP = add(get(t, 'payroll', 'prior'), get(t, 'payroll_burden', 'prior'));
   const opRevP = sumKind(t, 'op_rev', 'prior');
   const dues = get(t, 'dues');
+  const opExpP = sumKind(t, 'op_exp', 'prior');
   const result = opRev != null && opExp != null ? opRev - opExp : null;
   const resultB = opRevB != null && opExpB != null ? opRevB - opExpB : null;
+  const resultP = opRevP != null && opExpP != null ? opRevP - opExpP : null;
 
   const m: Metric[] = [];
-  m.push({ id: 'operating_result', label: 'Operating result (before depreciation, interest and capital)', value: result, unit: 'USD', state: result == null ? 'missing' : 'verified', formula: 'Operating revenue − operating expenses', budget: resultB });
-  m.push(ratio('operating_margin', 'Operating margin', result, opRev, 'Operating result ÷ operating revenue'));
+  m.push({ id: 'operating_result', label: 'Operating result (before depreciation, interest and capital)', value: result, unit: 'USD', state: result == null ? 'missing' : 'verified', formula: 'Operating revenue − operating expenses', budget: resultB, prior: resultP });
+  const margin = ratio('operating_margin', 'Operating margin', result, opRev, 'Operating result ÷ operating revenue');
+  if (resultB != null && opRevB) margin.budget = resultB / opRevB;
+  if (resultP != null && opRevP) margin.prior = resultP / opRevP;
+  m.push(margin);
   m.push(ratio('dues_dependency', 'Dues share of operating revenue', dues, opRev, 'Dues ÷ operating revenue'));
   m.push(ratio('payroll_ratio', 'Payroll cost share of revenue', payroll, opRev, '(Wages + payroll taxes & benefits) ÷ operating revenue. Contract labor is not payroll.'));
   m.push(ratio('payroll_to_dues', 'Payroll relative to dues', payroll, dues, 'Total payroll ÷ dues'));
@@ -141,7 +146,7 @@ const pct = (x: number) => `${(x * 100).toFixed(1)}%`;
 const usd = (c: number) => `${c < 0 ? '−' : ''}$${Math.round(Math.abs(c) / 100).toLocaleString('en-US')}`;
 
 /** The proactive "advice moments". Deterministic triggers; thresholds are starting points a club can tune. */
-export function briefInsights(metrics: Metric[], extra: { reserveFirstShortYear?: number | null; reserveWorstYear?: number | null; reserveGapCents?: number | null; reserveFirstYearGapCents?: number | null; deferredCents?: number; percentFunded?: number | null; balanced: boolean | null; unmapped: number }): Insight[] {
+export function briefInsights(metrics: Metric[], extra: { reserveFirstShortYear?: number | null; reserveWorstYear?: number | null; reserveGapCents?: number | null; reserveFirstYearGapCents?: number | null; deferredCents?: number; percentFunded?: number | null; balanced: boolean | null; unmapped: number; totals?: Totals; targets?: Targets }): Insight[] {
   const by = Object.fromEntries(metrics.map((m) => [m.id, m]));
   const out: Insight[] = [];
   const v = (id: string) => (by[id]?.state === 'verified' ? (by[id].value as number) : null);
@@ -175,11 +180,14 @@ export function briefInsights(metrics: Metric[], extra: { reserveFirstShortYear?
       finding: `Payroll is ${usd(pv)} over budget.`,
       action: 'Ask the GM whether the overage is seasonal staffing or a permanent change, and get a year-end forecast.', basis: 'Actual payroll above the club’s own budget.' });
   }
+  // The headline: the operating result against the club's own budget first, then last year, then any
+  // board target; a generic margin threshold only when the club has none of those.
+  const headline = extra.totals ? operatingInsight(extra.totals, extra.targets) : null;
   const om = v('operating_margin');
-  if (om != null && om < 0) {
+  if (!headline && om != null && om < 0) {
     out.push({ id: 'op_loss', severity: 'act', metric_id: 'operating_margin', value: om,
       finding: `Operations are running at a ${pct(om)} margin (a loss before capital and depreciation).`,
-      action: 'Ask the treasurer for a revised forecast and the GM for options that don’t cut member service blindly.', basis: 'Operating revenue below operating expenses for the period.' });
+      action: 'Ask the treasurer for a revised forecast and the GM for options that don’t cut member service blindly.', basis: 'Operating revenue below operating expenses for the period. No budget or prior year was imported to compare with.' });
   }
   const re = v('reinvestment');
   if (re != null && re < 1) {
@@ -205,11 +213,91 @@ export function briefInsights(metrics: Metric[], extra: { reserveFirstShortYear?
       finding: `Nonmember income is ${pct(nm)} of gross receipts, near the IRS social-club guideline (15% from public use).`,
       action: 'Ask the club’s CPA to review nonmember programs and camps before year end.', basis: 'IRS Publication 557: no more than 15% of gross receipts from nonmember use of facilities. Flagged from 12%.' });
   }
-  if (om != null && om > 0.03) {
+  if (!headline && om != null && om > 0.03) {
     out.push({ id: 'op_good', severity: 'good', metric_id: 'operating_margin', value: om,
-      finding: `Operations are ahead: a ${pct(om)} margin before capital.`,
-      action: 'Decide whether the surplus goes to reserves before it gets absorbed into next year’s budget.', basis: 'Operating margin above 3% (a starting threshold the club can change).' });
+      finding: `Operating margin is ${pct(om)} before capital.`,
+      action: 'Decide whether the surplus goes to reserves before it gets absorbed into next year’s budget.', basis: 'No budget or prior year was imported, so this uses a generic starting point: an operating margin above 3%. Import the budget to compare with the club’s own plan.' });
   }
   const order = { act: 0, watch: 1, good: 2 } as const;
-  return out.sort((a, b) => order[a.severity] - order[b.severity]).slice(0, 5);
+  const sorted = out.sort((a, b) => order[a.severity] - order[b.severity]);
+  // Data problems first, then the operating result, then everything else by severity.
+  const tie = sorted.filter((i) => i.id === 'tieout');
+  return [...tie, ...(headline ? [headline] : []), ...sorted.filter((i) => i.id !== 'tieout')].slice(0, 5);
+}
+
+/** Board-approved financial targets, if the club has set any. */
+export type Targets = { operating_result_cents?: number | null };
+
+/** Expense categories grouped the way a GM talks about them, for "mostly payroll, repairs and utilities". */
+const EXPENSE_GROUPS: [string, string[]][] = [
+  ['payroll', ['payroll', 'payroll_burden']], ['repairs', ['maintenance']], ['utilities', ['utilities']], ['insurance', ['insurance']],
+  ['administration', ['admin']], ['aquatics costs', ['aquatics_exp']], ['racquets costs', ['racquets_exp']], ['food & beverage costs', ['fnb_exp']],
+  ['marketing', ['marketing']], ['property taxes', ['property_tax']], ['other expenses', ['other_exp']],
+];
+const REVENUE_GROUPS: [string, string[]][] = [
+  ['dues', ['dues']], ['guest fees', ['guest_fees']], ['racquets', ['racquets_rev']], ['aquatics', ['aquatics_rev']], ['food & beverage', ['fnb_rev']],
+  ['events & camps', ['events_rev']], ['nonmember programs', ['nonmember_rev']], ['other revenue', ['other_rev']],
+];
+const list = (xs: string[]) => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
+
+/** The groups that explain most of a variance: up to three, each at least a tenth of it. "Mostly" only if they cover half. */
+export function varianceDrivers(t: Totals, groups: [string, string[]][], direction: 1 | -1): { names: string[]; amounts: number[]; covers: number } {
+  const total = groups.reduce((a, [, ks]) => a + ks.reduce((b, k) => b + (t[k] && t[k].budget != null ? t[k].actual - t[k].budget! : 0), 0), 0);
+  const vs = groups.map(([name, ks]) => ({ name, v: direction * ks.reduce((b, k) => b + (t[k] && t[k].budget != null ? t[k].actual - t[k].budget! : 0), 0) }))
+    .filter((x) => x.v > 0).sort((a, b) => b.v - a.v);
+  const whole = Math.abs(total) || 1;
+  const top = vs.filter((x) => x.v >= whole * 0.1).slice(0, 3);
+  return { names: top.map((x) => x.name), amounts: top.map((x) => x.v), covers: top.reduce((a, x) => a + x.v, 0) / whole };
+}
+
+/**
+ * The operating headline. Comparison order: approved budget, then the same period last year, then
+ * board targets. Peer benchmarks can't be used here (Form 990s don't separate operating results),
+ * and a generic margin threshold is used only when none of the club's own comparisons exist.
+ * The margin is reported on its own in the basis, never as the verdict.
+ */
+export function operatingInsight(t: Totals, targets?: Targets): Insight | null {
+  const rev = sumKind(t, 'op_rev'), exp = sumKind(t, 'op_exp');
+  if (rev == null || exp == null) return null;
+  const revB = sumKind(t, 'op_rev', 'budget'), expB = sumKind(t, 'op_exp', 'budget');
+  const revP = sumKind(t, 'op_rev', 'prior'), expP = sumKind(t, 'op_exp', 'prior');
+  const res = rev - exp;
+  const resB = revB != null && expB != null ? revB - expB : null;
+  const resP = revP != null && expP != null ? revP - expP : null;
+  const target = targets?.operating_result_cents ?? null;
+  const margin = rev ? res / rev : null;
+  const noun = res >= 0 ? 'surplus' : 'loss';
+  const vs = (d: number, what: string) => (d === 0 ? `on ${what}` : `${usd(Math.abs(d))} ${d < 0 ? 'below' : 'above'} ${what}`);
+
+  const parts: string[] = [];
+  if (resB != null) parts.push(vs(res - resB, 'budget'));
+  if (resP != null) parts.push(vs(res - resP, 'last year'));
+  if (target != null) parts.push(vs(res - target, 'the board’s target'));
+  let finding = `Operating ${noun} is ${usd(Math.abs(res))}${parts.length ? `, ${list(parts)}` : ''}.`;
+
+  if (revB != null && expB != null) {
+    const rv = rev - revB, ev = exp - expB;
+    const over = varianceDrivers(t, EXPENSE_GROUPS, 1), short = varianceDrivers(t, REVENUE_GROUPS, -1);
+    const why = (d: ReturnType<typeof varianceDrivers>) => (d.names.length && d.covers >= 0.5 ? `, mostly ${list(d.names)}` : d.names.length ? `, spread across many lines (largest: ${d.names[0]})` : '');
+    const revText = rv >= 0 ? `Revenue beat budget by ${usd(rv)}` : `Revenue came in ${usd(-rv)} under budget${why(short)}`;
+    const expText = ev > 0 ? `expenses ran ${usd(ev)} over${why(over)}` : ev < 0 ? `expenses were ${usd(-ev)} under budget` : 'expenses were on budget';
+    finding += ` ${revText}${(rv >= 0) === (ev > 0) ? ', but ' : ' and '}${expText}.`;
+  }
+
+  const behind = resB != null ? res < resB : resP != null ? res < resP : target != null ? res < target : null;
+  const alsoBehind = resB != null && resP != null && res < resP;
+  const severity: Insight['severity'] = res < 0 ? 'act' : behind == null ? (margin != null && margin > 0.03 ? 'good' : 'watch') : behind ? (alsoBehind || resP == null ? 'act' : 'watch') : 'good';
+  const overrun = revB != null && expB != null && exp > expB;
+  const action = behind
+    ? `Ask management how much of the ${overrun ? 'expense overrun' : 'shortfall'} is temporary, and what the projected year-end ${noun === 'surplus' ? 'surplus' : 'result'} is.`
+    : behind === false ? `Decide whether the ${noun === 'surplus' ? 'surplus' : 'result'} ahead of plan goes to reserves before it is absorbed into next year’s budget.`
+    : res < 0 ? 'Ask the treasurer for a revised forecast and the GM for options that don’t cut member service blindly.'
+    : 'Import the approved budget so the result can be judged against the club’s own plan.';
+  const fmtM = (x: number | null) => (x == null ? null : pct(x));
+  const mB = resB != null && revB ? fmtM(resB / revB) : null, mP = resP != null && revP ? fmtM(resP / revP) : null;
+  const compared = [resB != null ? `the approved budget (${usd(resB)})` : null, resP != null ? `the same period last year (${usd(resP)})` : null, target != null ? `the board’s target (${usd(target)})` : null].filter(Boolean) as string[];
+  const basis = (compared.length ? `Compared with ${list(compared)}, in that order.` : 'No budget, prior year or board target was imported, so this uses a generic starting point: an operating margin above 3%.')
+    + (margin != null ? ` Operating margin ${pct(margin)}${mB || mP ? ` (${[mB ? `budget ${mB}` : null, mP ? `last year ${mP}` : null].filter(Boolean).join(', ')})` : ''}, reported separately.` : '')
+    + ' Before depreciation, interest and capital.';
+  return { id: 'op_result', severity, metric_id: 'operating_result', value: res, finding, action, basis };
 }

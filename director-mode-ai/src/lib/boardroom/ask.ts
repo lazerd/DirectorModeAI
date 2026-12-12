@@ -9,10 +9,14 @@ import { CAT } from './usfrc';
 import { capitalSnapshot } from './brief';
 import { isOverdue, remainingLife, planText } from './reserve';
 import { votingDirectors, todayISO } from './access';
-import { tallyFor } from './motions';
+import { readinessFor, tallyFor } from './motions';
+import { statutesFor, statutesCovered, type Statute } from './statutes';
+import { currentInsights, dedupeAgainst, packetText, type PacketMotion } from './askContext';
+import { computeMetrics, type Line } from './finance';
+import { ROLE_LABEL } from './access';
 import {
-  aiViewer, asksAboutRestricted, bestExcerpt, channelOpen, fmtDay, plainSectionLabel, plainTally, retrieveForAi, scrubInternal,
-  RESTRICTED_NOTICE, RESTRICTED_REPLY, type AiChannel, type DecisionRow, type Retrieved,
+  aiViewer, asksAboutRestricted, attachmentForAi, bestExcerpt, channelOpen, fmtDay, plainSectionLabel, plainTally, retrieveForAi, scrubInternal,
+  RESTRICTED_NOTICE, RESTRICTED_REPLY, type AiChannel, type AiViewer, type DecisionRow, type Retrieved,
 } from './boundary';
 
 /**
@@ -44,14 +48,19 @@ export type AskAnswer = {
   costMicro: number;
 };
 
-export type Source = { id: string; kind: 'bylaws' | 'decision' | 'minutes' | 'finance' | 'business'; label: string; text: string; href: string };
+export type Source = { id: string; kind: 'bylaws' | 'statute' | 'decision' | 'minutes' | 'finance' | 'business' | 'packet'; label: string; text: string; href: string };
 
 const $ = (cents: number | null | undefined) => (cents == null ? 'n/a' : `${cents < 0 ? '-' : ''}$${Math.round(Math.abs(cents) / 100).toLocaleString('en-US')}`);
 
 export const SYSTEM = `You are the governance assistant for a private club's board of directors, inside ClubMode Boardroom.
-You answer ONLY from the SOURCES provided: the club's governing documents, its recorded decisions, approved minutes, current board business (agenda, open votes, assignments) and approved financial statements, brief and capital plan. You are not the club's lawyer or accountant.
+You answer ONLY from the SOURCES provided: the club's governing documents, maintained summaries of the state statutes that apply to the club (STATE LAW), its recorded decisions, approved minutes, current board business (agenda, open votes, assignments), the board packet (papers attached, what is still missing and who owes it) and approved financial statements, brief and capital plan. You are not the club's lawyer or accountant.
 
 Rules:
+- STATE LAW outranks the bylaws and past decisions. When the question is whether the board (or anyone) may do something, check the STATE LAW sources FIRST, before the bylaws' vote thresholds: if a statute takes the action outside the board's power, lead with that (for example "No. California Corporations Code §7150(a)(4) ..."), then mention the bylaws only as far as they still matter. Cite a statute by name, "California Corporations Code §7150", never as the club's bylaws. A quote from a STATE LAW source must be copied from its summary text.
+- If the question turns on whether state law allows something and no STATE LAW source covers it, say plainly that the club's own documents can't establish whether state law permits it, and recommend counsel.
+- Board packet sources list the papers actually in the packet (bids with amounts, recommendations, funding plans) and what is still missing, with owners. Use them to say exactly what is in the packet and what someone still has to bring. When the person asking is an owner named there, speak to them directly ("your written recommendation").
+- Name every vote threshold with its full denominator, exactly as the source states it: "a majority of the votes cast by the Regular Members", "two-thirds of the directors in office", "a majority of the directors present". Never shorten to "a majority of the members", "a majority of the board" or "two-thirds of the board".
+- Say each fact once. When provisions conflict, explain the conflict (both provisions and their thresholds) ONLY in "conflict"; "why" may say the documents disagree but must not restate the competing thresholds; "detail" must not repeat "why" or "conflict".
 - Every factual claim about what the bylaws say, what was decided, or a number must be backed by a citation: an exact, word-for-word quote copied from one SOURCE (keep each quote short: one sentence or clause). Never paraphrase inside a quote.
 - Read related provisions before concluding (exceptions often sit in another section). If two provisions conflict, say both in plain words in "conflict", set "rule_resolved" to false and recommend the secretary or counsel confirm which applies. Quoting the words exactly is not the same as knowing which rule governs.
 - Past decisions show past practice; they do not override the bylaws. Note a decision's status (rescinded, superseded) when it matters.
@@ -98,7 +107,7 @@ export async function gatherSources(s: Session, question: string, opts: { channe
       : Promise.resolve({ data: [] as any[] }),
     searchMinutes(orgId, question, { limit: 8 }),
     db.from('br_meetings').select('id, org_id, title, kind, starts_at, location, br_agenda_items(title, kind, presenter, ord, restricted)').eq('org_id', orgId).neq('kind', 'executive').gte('starts_at', new Date(Date.now() - 6 * 3600_000).toISOString()).order('starts_at').limit(1).maybeSingle(),
-    db.from('br_motions').select('id, org_id, title, body, method, version, status, amount_cents, closes_at, restricted, meeting_id').eq('org_id', orgId).eq('restricted', false).in('status', ['open', 'draft']),
+    db.from('br_motions').select('id, org_id, title, body, method, version, status, amount_cents, closes_at, restricted, meeting_id, category, params').eq('org_id', orgId).eq('restricted', false).in('status', ['open', 'draft']),
   ]);
   const got = retrieveForAi({
     decisions: [...((decRows ?? []) as DecisionRow[]), ...((restrictedRows ?? []) as DecisionRow[])],
@@ -118,19 +127,39 @@ export async function gatherSources(s: Session, question: string, opts: { channe
   for (const d of got.decisions) sources.push({ id: next(), kind: 'decision', label: decisionLabel(d), text: decisionText(d), href: `/boardroom/app/decisions#${d.id}` });
   for (const m of got.minutes) sources.push({ id: next(), kind: 'minutes', label: `Approved minutes: ${m.title ?? fmtDay(m.meeting_date)}`, text: bestExcerpt(m.body, question, 1500), href: `/boardroom/app/meetings#minutes-${m.id}` });
 
+  // State law that applies to this club and this question (summaries; see statutes.ts).
+  for (const st of statutesFor(question, s.org)) sources.push(statuteSource(st, next()));
+
   sources.push(...(await businessSources(s, got, mt as any, sources.length)));
+  sources.push(...(await packetSources(s, v, got, sources.length)));
 
   if (got.finance) {
-    const { data: brief } = await db.from('br_briefs').select('id, period_id, insights, metrics, gm_note, br_fin_periods!inner(label, period_start, period_end)').eq('org_id', orgId).eq('status', 'approved').order('created_at', { ascending: false }).limit(1).maybeSingle();
+    const { data: brief } = await db.from('br_briefs').select('id, period_id, insights, metrics, gm_note, br_fin_periods!inner(label, period_start, period_end, status)').eq('org_id', orgId).eq('status', 'approved').order('created_at', { ascending: false }).limit(1).maybeSingle();
     if (brief) {
       const per = (brief as any).br_fin_periods;
-      const ins = (brief.insights as any[]).map((i) => `- ${i.finding} Recommended: ${i.action}`).join('\n');
-      const mets = Object.values((brief.metrics as any) ?? {}).filter((m: any) => m.state === 'verified').map((m: any) => `${m.label}: ${m.unit === 'ratio' ? (m.value * 100).toFixed(1) + '%' : m.unit === 'USD' || m.unit === 'USD_per_unit' ? $(m.value) : Math.round(m.value)}`).join('; ');
-      sources.push({ id: `S${sources.length + 1}`, kind: 'finance', label: `Treasurer's Brief (${per.label})`, text: `Approved Treasurer's Brief.\n${ins}\nMetrics: ${mets}${brief.gm_note ? `\nManagement note: ${brief.gm_note}` : ''}`, href: '/boardroom/app/financials' });
+      // Read the lines and their CURRENT mapping at question time: the brief's stored figures were
+      // computed when it was built, and a later remapping (an account moved between departments)
+      // would make them wrong. Every department figure below is recomputed from today's mapping.
+      const { data: lines } = await db.from('br_fin_lines').select('account, statement, category, mapping_approved, actual_cents, budget_cents, prior_cents').eq('period_id', brief.period_id).order('account');
+      const all = ((lines ?? []) as any[]).map((l) => ({ ...l, actual_cents: Number(l.actual_cents), budget_cents: l.budget_cents == null ? null : Number(l.budget_cents), prior_cents: l.prior_cents == null ? null : Number(l.prior_cents) }));
+      const pending = all.filter((l) => l.category && l.mapping_approved === false);
+      const L = all.map((l) => (l.mapping_approved === false ? { ...l, category: null } : l));
+      const days = Math.max(1, Math.round((new Date(per.period_end).getTime() - new Date(per.period_start).getTime()) / 86_400_000) + 1);
+      const live = computeMetrics(L as Line[], { periodDays: days, memberUnits: null }).metrics;
+      const liveById = new Map(live.map((m) => [m.id, m]));
+      const { keep, dropped } = currentInsights((brief.insights as any[]) ?? [], live);
+      const fmtMetric = (m: any) => `${m.label}: ${m.unit === 'ratio' ? (m.value * 100).toFixed(1) + '%' : m.unit === 'USD' || m.unit === 'USD_per_unit' ? $(m.value) : Math.round(m.value)}`;
+      // Live figures for everything computeMetrics knows; stored ones only for capital metrics it doesn't compute.
+      const stored = Object.values((brief.metrics as any) ?? {}).filter((m: any) => m.state === 'verified' && !liveById.has(m.id));
+      const mets = [...live.filter((m) => m.state === 'verified'), ...stored].map(fmtMetric).join('; ');
+      const ins = keep.map((i) => `- ${i.finding}${i.action ? ` Recommended: ${i.action}` : ''}`).join('\n');
+      const depts = ['racquets_net', 'aquatics_net', 'fnb_net'].map((k) => liveById.get(k)).filter((m) => m && m.state === 'verified').map((m) => `${m!.label.replace(/ \(revenue − direct expense\)/, '')}: ${$(m!.value)}`).join('; ');
+      const notes = [
+        dropped.length ? `${dropped.length} finding${dropped.length === 1 ? '' : 's'} in the brief no longer match the current account mapping and ${dropped.length === 1 ? 'is' : 'are'} left out; the figures below are recomputed from the current mapping.` : '',
+        pending.length ? `Mapping not yet approved by the treasurer (left out of the totals and department results): ${pending.map((l) => l.account).join(', ')}.` : '',
+      ].filter(Boolean).join('\n');
+      sources.push({ id: `S${sources.length + 1}`, kind: 'finance', label: `Treasurer's Brief (${per.label})`, text: `Approved Treasurer's Brief, figures recomputed from the current approved account mapping.\n${ins}${depts ? `\nDepartment results (direct revenue minus direct department expense; payroll and shared overhead are not allocated): ${depts}` : ''}\nMetrics: ${mets}${brief.gm_note ? `\nManagement note: ${brief.gm_note}` : ''}${notes ? `\n${notes}` : ''}`, href: '/boardroom/app/financials' });
 
-      // The statements themselves, so line-item questions ("what did we spend on repairs?") have an answer.
-      const { data: lines } = await db.from('br_fin_lines').select('account, statement, category, actual_cents, budget_cents, prior_cents').eq('period_id', brief.period_id).order('account');
-      const L = (lines ?? []) as any[];
       const kindOf = (l: any) => CAT[l.category ?? '']?.kind ?? (l.statement === 'bs' ? 'bs' : 'other');
       const row = (l: any) => `${l.account}: actual ${$(l.actual_cents)}${l.budget_cents != null ? `; budget ${$(l.budget_cents)}; variance ${$(l.actual_cents - l.budget_cents)}` : ''}${l.prior_cents != null ? `; prior year ${$(l.prior_cents)}` : ''}`;
       const sum = (ks: string[], f: 'actual_cents' | 'budget_cents' | 'prior_cents') => L.filter((l) => ks.includes(kindOf(l))).reduce((a, l) => a + (l[f] ?? 0), 0);
@@ -160,6 +189,46 @@ ${spend}`, href: '/boardroom/app/capital' });
     }
   }
   return { sources, got };
+}
+
+/** A state-law rule as a source: cited by statute, never as the club's bylaws. */
+function statuteSource(st: Statute, id: string): Source {
+  return { id, kind: 'statute', label: `${st.citation} (summary)`, text: `STATE LAW (maintained summary; applies to this club's state and entity form). ${st.title}.\n${st.summary}`, href: st.url };
+}
+
+/**
+ * The board packet as an AI may see it: for each undecided, non-restricted motion, the papers attached
+ * (kind, title, amount, short summary), where it sits on the agenda, and the readiness check with
+ * owners (the same readiness the motion page shows). Restricted papers, papers for an executive
+ * session, restricted agenda items and restricted motions never appear (boundary.ts attachmentForAi).
+ */
+async function packetSources(s: Session, v: AiViewer, got: Retrieved, start: number): Promise<Source[]> {
+  const ms = (got.motions as any[]).filter((m) => m.id);
+  if (!ms.length) return [];
+  const db = getSupabaseAdmin();
+  const O = s.org.id;
+  const ids = ms.map((m) => m.id);
+  const meetingIds = Array.from(new Set(ms.map((m) => m.meeting_id).filter(Boolean)));
+  const [{ data: papers, error }, { data: meetings }] = await Promise.all([
+    db.from('br_attachments').select('id, org_id, kind, title, amount_cents, body, restricted, meeting_id, motion_id, created_at, meeting:br_meetings(kind), agenda:br_agenda_items(title, restricted), motion:br_motions(restricted, status)')
+      .eq('org_id', O).eq('restricted', false).in('motion_id', ids).order('created_at'),
+    meetingIds.length ? db.from('br_meetings').select('id, title, kind, starts_at').eq('org_id', O).in('id', meetingIds) : Promise.resolve({ data: [] as any[] }),
+  ]);
+  if (error) return []; // table missing on an older database: nothing confirmed, nothing said
+  const allowed = ((papers ?? []) as any[]).filter((a) => attachmentForAi(a, v));
+  const out: Source[] = [];
+  for (const m of ms) {
+    const mine = allowed.filter((a) => a.motion_id === m.id);
+    const mt = ((meetings ?? []) as any[]).find((x) => x.id === m.meeting_id && x.kind !== 'executive') ?? null;
+    let readiness: PacketMotion['readiness'] = null;
+    try { readiness = await readinessFor(O, { id: m.id, title: m.title, body: m.body, category: m.category, amount_cents: m.amount_cents == null ? null : Number(m.amount_cents), params: m.params, status: m.status, method: m.method, meeting_id: m.meeting_id, restricted: m.restricted }); } catch { readiness = null; }
+    const open = readiness?.items.some((i) => i.state !== 'info') ?? false;
+    if (!mine.length && !open) continue;
+    const agendaTitle = mine.find((a) => a.agenda?.title)?.agenda.title ?? null;
+    const text = packetText({ title: m.title, status: m.status, method: m.method, amount_cents: m.amount_cents, meeting: mt, agendaTitle, papers: mine, readiness }, { finance: got.finance });
+    out.push({ id: `S${start + out.length + 1}`, kind: 'packet', label: `Board packet: ${m.title}`, text, href: mt ? `/boardroom/app/meetings/${mt.id}/packet` : `/boardroom/app/motions/${m.id}` });
+  }
+  return out;
 }
 
 /** Current business: the next meeting's agenda, open motions (counts only), assignments and straw polls. */
@@ -218,10 +287,13 @@ Background on the governing law (general guidance, not a source you can quote): 
 
 SOURCES (governing documents):
 ${fmt(docs)}`;
-  const user = `MORE SOURCES (decisions, minutes, current business, financials):
+  const asker = `${s.person.name || 'A board member'}${s.roles.length ? ` (${s.roles.map((r) => ROLE_LABEL[r.role] ?? r.role).join(', ')})` : ''}`;
+  const lawCovered = statutesCovered(s.org);
+  const user = `MORE SOURCES (state law, decisions, minutes, current business, board packet, financials):
 ${fmt(rest) || '(none)'}
-
+${lawCovered ? '' : `\nNo STATE LAW summaries are maintained for this club's state and entity form (${s.org.state}, ${s.org.entity_form}). If the answer depends on what state law allows, say the club's documents can't establish it and recommend counsel.\n`}
 Today: ${todayISO()}.
+Asked by: ${asker}.
 QUESTION: ${question}`;
   const { text, costMicro } = await claude({ system: SYSTEM, cachedPrefix: prefix, user, maxTokens: 1400 });
   type Parsed = { headline?: string; why?: string; next_step?: string; detail?: string; conflict?: string; rule_resolved?: boolean; answer?: string; status?: AskAnswer['status']; citations?: { source_id: string; quote: string }[] };
@@ -229,10 +301,12 @@ QUESTION: ${question}`;
   const warnings: string[] = [];
   const clean = (x?: string) => scrubInternal(x ?? '');
   let headline = clean(parsed?.headline) || clean(parsed?.answer).split('\n')[0] || clean(text).slice(0, 300);
-  const why = clean(parsed?.why);
-  const next_step = clean(parsed?.next_step).replace(/^next step:\s*/i, '');
-  const detail = clean(parsed?.detail);
   const conflict = clean(parsed?.conflict);
+  // A conflict is explained once, in "conflict": drop sentences elsewhere that restate it.
+  const why0 = clean(parsed?.why);
+  const why = (conflict ? dedupeAgainst(why0, [conflict]) : why0) || (conflict ? 'Two provisions of the governing documents disagree on this point (both below).' : '');
+  const next_step = clean(parsed?.next_step).replace(/^next step:\s*/i, '');
+  const detail = dedupeAgainst(clean(parsed?.detail), [headline, why, conflict]);
   const rule_resolved = parsed?.rule_resolved !== false && !conflict;
   let status: AskAnswer['status'] = parsed?.status && parsed.status !== 'restricted' ? parsed.status : 'partial';
   const claims = (parsed?.citations ?? []).filter((c) => c && c.source_id && c.quote);
@@ -244,6 +318,18 @@ QUESTION: ${question}`;
   if (status === 'supported' && !ok.length) { status = 'partial'; warnings.push('No verified quotation supports this answer.'); }
   if (!rule_resolved && status === 'supported') status = 'review_required';
   if (got.notice) warnings.push(RESTRICTED_NOTICE);
+  // Backstop for the statutory layer: a rule that takes the action away from the board alone is
+  // stated even if the model leaned on the bylaws' thresholds instead.
+  const said = `${headline} ${why} ${detail} ${conflict}`;
+  for (const st of statutesFor(question, s.org)) {
+    if (st.key === 'ca_7150_new_class' && !/7150/.test(said)) {
+      warnings.push('California Corporations Code §7150(a)(4): authorizing a new class of membership is outside the board’s power to amend the bylaws on its own, even by a unanimous vote; the members must approve it, and §7150(b)(6) also calls for class approval. Confirm with counsel.');
+      if (status === 'supported') status = 'review_required';
+    }
+  }
+  if (!lawCovered && /\b(legal|lawful|allowed|permitted|authority|statute|state law)\b/i.test(question)) {
+    warnings.push('ClubMode doesn’t maintain state-law rules for this club’s entity type yet, so this answer comes from the club’s own records. They can’t establish what state law allows; confirm with counsel.');
+  }
   const byId = new Map(sources.map((x) => [x.id, x]));
   const citations: Citation[] = ok.map((c) => ({ source_id: c.source_id, quote: c.quote, label: byId.get(c.source_id)?.label, kind: byId.get(c.source_id)?.kind, href: byId.get(c.source_id)?.href }));
   headline = headline || 'I couldn’t put together an answer.';
@@ -260,7 +346,7 @@ QUESTION: ${question}`;
 export async function recordsForConnector(s: Session, question: string): Promise<{ blocked: boolean; notice: boolean; records: { kind: string; title: string; text: string; url_path: string }[] }> {
   const { sources, got } = await gatherSources(s, question, { channel: 'connector', wholeDocs: false, maxSections: 8 });
   if (got.blocked) return { blocked: true, notice: false, records: [] };
-  const KIND: Record<string, string> = { bylaws: 'governing document', decision: 'decision', minutes: 'approved minutes', finance: 'approved financial summary', business: 'current board business' };
+  const KIND: Record<string, string> = { bylaws: 'governing document', statute: 'state law (maintained summary)', decision: 'decision', minutes: 'approved minutes', finance: 'approved financial summary', business: 'current board business', packet: 'board packet' };
   return {
     blocked: false, notice: got.notice,
     records: sources.map((x) => ({ kind: KIND[x.kind] ?? x.kind, title: x.label, text: x.text.length > 3000 ? `${x.text.slice(0, 3000)}…` : x.text, url_path: x.href })),

@@ -108,9 +108,18 @@ function isHeaderRow(r: SourceRow): boolean {
 
 type Cols = { account: number; actual: number; budget: number; prior: number; statement: number };
 
+/** A column-header cell: short, and a column word ("Actual", "Prior Year"), not a title like "Budget vs. Actuals, January – November". */
+const headerCell = (c: string) => c.trim().length <= 24 && HEADER_WORDS.test(c.trim());
+
 function findHeader(rows: SourceRow[]): { idx: number; cols: Cols } {
-  const isHeader = isHeaderRow;
-  let idx = rows.findIndex(isHeader);
+  // The best header row, not the first: a title split by a comma ("Budget vs. Actuals, Jan - Nov 2026")
+  // can look like a header, but the real one has more column words, and usually an "Account" column.
+  let idx = -1, best = 0;
+  rows.forEach((r, i) => {
+    if (!isHeaderRow(r)) return;
+    const score = r.cells.filter(headerCell).length * 2 + (r.cells.some((c) => /^(account|description|name|line item)s?$/i.test(c.trim())) ? 1 : 0);
+    if (score > best) { best = score; idx = i; }
+  });
   const h = idx >= 0 ? rows[idx].cells.map((c) => c.trim().toLowerCase()) : [];
   const find = (re: RegExp) => h.findIndex((c) => re.test(c));
   let account = find(/account|description|category|name|line item|^line$/);
@@ -122,6 +131,8 @@ function findHeader(rows: SourceRow[]): { idx: number; cols: Cols } {
     prior: find(/prior|last year|^py\b|previous/),
     statement: find(/^statement$|^type$/),
   };
+  if (cols.budget === cols.actual) cols.budget = -1;
+  if (cols.prior === cols.actual) cols.prior = -1;
   if (cols.actual < 0) cols.actual = idx >= 0 ? h.findIndex((_, i) => i !== cols.account && i !== cols.budget && i !== cols.prior && i !== cols.statement) : 1;
   if (idx < 0) { idx = -1; cols.account = 0; cols.actual = 1; }
   return { idx, cols };
@@ -187,10 +198,11 @@ export function importFinancials(input: string | SourceRow[], statementHint: 'pl
       const st: 'pl' | 'bs' = cols.statement >= 0 && /bs|balance/i.test(r.cells[cols.statement] ?? '') ? 'bs' : cols.statement >= 0 && /pl|p&l|income/i.test(r.cells[cols.statement] ?? '') ? 'pl' : section;
       const clean = account.replace(/^\d+[\s.·:-]+/, '').trim();
       const flags: string[] = [];
-      if (actual == null) flags.push('No actual figure in the file; imported as $0');
-      if ((actual ?? 0) < 0) flags.push(`Negative amount (${usd(actual!)}): check it’s a credit or refund, not a sign error`);
-      if (lines.some((l) => l.statement === st && norm(l.account) === norm(clean))) flags.push('This account appears more than once in the file');
       const category = guessCategory(clean, st);
+      if (actual == null) flags.push('No actual figure in the file; imported as $0');
+      // Accumulated depreciation is normally printed as a negative (a contra-asset): not worth a flag.
+      if ((actual ?? 0) < 0 && category !== 'accum_depreciation') flags.push(`Negative amount (${usd(actual!)}): check it’s a credit or refund, not a sign error`);
+      if (lines.some((l) => l.statement === st && norm(l.account) === norm(clean))) flags.push('This account appears more than once in the file');
       const expenseSection = stack.some((x) => /expens|cost/.test(x.name));
       raw.push({ actual: actual ?? 0, budget, prior, expenseSection });
       lines.push({ account: clean, statement: st, category, actual_cents: actual ?? 0, budget_cents: budget, prior_cents: prior, source_ref: r.ref, source_text: text, flags });
@@ -289,8 +301,8 @@ export async function pdfRows(buf: Buffer | ArrayBuffer | Uint8Array): Promise<S
       }
       const texts = cells.map((c) => c.s.trim());
       const ref = `Page ${p} line ${li + 1}`;
-      if (texts.some((t) => HEADER_WORDS.test(t)) && texts.every((t) => !NUMERIC.test(t) || /^(19|20)\d\d$/.test(t))) {
-        header = cells.filter((c) => HEADER_WORDS.test(c.s.trim()) || /^(19|20)\d\d$/.test(c.s.trim())).map((c) => ({ name: c.s.trim(), right: c.right }));
+      if (texts.some(headerCell) && texts.every((t) => !NUMERIC.test(t) || /^(19|20)\d\d$/.test(t))) {
+        header = cells.filter((c) => headerCell(c.s) || /^(19|20)\d\d$/.test(c.s.trim())).map((c) => ({ name: c.s.trim(), right: c.right }));
         out.push({ ref, cells: ['Account', ...header.map((h) => h.name)] });
         return;
       }
@@ -308,4 +320,32 @@ export async function pdfRows(buf: Buffer | ArrayBuffer | Uint8Array): Promise<S
     });
   }
   return out;
+}
+
+type Cmp = { account: string; statement: string; actual_cents: number | string; budget_cents: number | string | null; prior_cents: number | string | null };
+const lineKey = (l: { account: string; statement: string }) => `${l.statement}|${l.account.toLowerCase()}`;
+/**
+ * What a revised import changed, line by line (keyed by statement and account name). An account
+ * listed twice is compared by its total, so removing a duplicate shows as a change, not a mystery.
+ */
+export function revisionDiff(before: Cmp[], after: Cmp[]) {
+  const roll = (xs: Cmp[]) => {
+    const m = new Map<string, { account: string; actual: number; budget: number | null; prior: number | null; n: number }>();
+    for (const l of xs) {
+      const k = lineKey(l);
+      const x = m.get(k) ?? { account: l.account, actual: 0, budget: null as number | null, prior: null as number | null, n: 0 };
+      x.actual += Number(l.actual_cents);
+      if (l.budget_cents != null) x.budget = (x.budget ?? 0) + Number(l.budget_cents);
+      if (l.prior_cents != null) x.prior = (x.prior ?? 0) + Number(l.prior_cents);
+      x.n++;
+      m.set(k, x);
+    }
+    return m;
+  };
+  const b = roll(before), a = roll(after);
+  const changed = Array.from(a.entries()).filter(([k, x]) => { const o = b.get(k); return o && (o.actual !== x.actual || o.budget !== x.budget || o.prior !== x.prior || o.n !== x.n); })
+    .map(([k, x]) => ({ account: x.account, before: b.get(k)!.actual, after: x.actual }));
+  const added = Array.from(a.entries()).filter(([k]) => !b.has(k)).map(([, x]) => x.account);
+  const removed = Array.from(b.entries()).filter(([k]) => !a.has(k)).map(([, x]) => x.account);
+  return { changed, added, removed, key: lineKey };
 }

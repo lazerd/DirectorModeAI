@@ -3,6 +3,17 @@ import { audit, getSession } from '@/lib/boardroom/access';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { isPlatformOwnerEmail } from '@/lib/platformOwner';
 import { ATTACHMENT_KIND } from '@/lib/boardroom/packet';
+import { readinessFor } from '@/lib/boardroom/motions';
+
+/** A paper changed: recheck readiness so linked assignments open or close with it. */
+async function resync(orgId: string, motionId: string | null, agendaItemId: string | null) {
+  const db = getSupabaseAdmin();
+  let id = motionId;
+  if (!id && agendaItemId) id = (await db.from('br_agenda_items').select('motion_id').eq('id', agendaItemId).maybeSingle()).data?.motion_id ?? null;
+  if (!id) return;
+  const { data: m } = await db.from('br_motions').select('*').eq('id', id).eq('org_id', orgId).maybeSingle();
+  if (m) await readinessFor(orgId, m, { sync: true }).catch(() => null);
+}
 
 /**
  * Board packet papers: attach a bid, the GM's recommendation or a funding plan to a meeting's
@@ -50,14 +61,16 @@ export async function POST(req: Request) {
     }).select('id').single();
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
     await audit(s, 'packet_paper_added', data.id, { title, kind: b.kind });
+    await resync(s.org.id, b.motion_id || null, b.agenda_item_id || null);
     return NextResponse.json({ ok: true, id: data.id });
   }
 
   if (b.op === 'remove') {
-    const { data: a } = await db.from('br_attachments').select('id, title, restricted').eq('id', b.id).eq('org_id', s.org.id).maybeSingle();
+    const { data: a } = await db.from('br_attachments').select('id, title, restricted, motion_id, agenda_item_id').eq('id', b.id).eq('org_id', s.org.id).maybeSingle();
     if (!a || (a.restricted && !s.can.restricted)) return NextResponse.json({ error: 'Not available.' }, { status: 404 });
     await db.from('br_attachments').delete().eq('id', a.id);
     await audit(s, 'packet_paper_removed', a.id, { title: a.title });
+    await resync(s.org.id, a.motion_id, a.agenda_item_id);
     return NextResponse.json({ ok: true });
   }
   return NextResponse.json({ error: 'Unknown request.' }, { status: 400 });

@@ -5,6 +5,7 @@ import { CopyUrl } from '@/components/boardroom/CopyUrl';
 import { ConnectStatus, ConnectorSetting } from '@/components/boardroom/ConnectStatus';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { connectorMode, CONNECTOR_MODES } from '@/lib/boardroom/boundary';
+import { AssistantPreview } from '@/components/boardroom/AssistantPreview';
 
 export const dynamic = 'force-dynamic';
 
@@ -34,7 +35,7 @@ export default async function Connect() {
 
   return (
     <div className="max-w-3xl space-y-6 text-[16px] leading-relaxed">
-      <PageHead eyebrow="Optional" title="Connect ChatGPT or Claude" />
+      <PageHead eyebrow="Optional" title={s.org.is_demo ? "See how ChatGPT and Claude work" : "Connect ChatGPT or Claude"} />
       <p className="text-[#3F3D39]">
         You don’t need to do this. Everything works inside Boardroom, including <a href="/boardroom/app/ask" className="font-semibold text-[#7A5C2E] underline">Ask the Club</a>.
         Connecting simply lets you ask your own ChatGPT or Claude about {s.org.name.replace(' (Sample)', '')}’s bylaws, decisions and next meeting from wherever you use it. It can read, never vote or change anything.
@@ -44,6 +45,16 @@ export default async function Connect() {
         <Card title="Your club keeps its records inside Boardroom">
           <p className="text-[#5C5A55]">{s.org.name} has chosen not to share board records with personal AI assistants. Please use Ask the Club inside Boardroom instead.</p>
         </Card>
+      ) : s.org.is_demo ? (
+        <>
+          <p className="rounded-lg bg-[#FBF6EC] px-4 py-3 text-[#5C5A55]">This is the sample club, so there’s nothing to connect. Here’s what it looks like when a director connects on their own club.</p>
+          <Card id="chatgpt" title="See how ChatGPT works"><AssistantPreview host="chatgpt" /></Card>
+          <Card id="claude" title="See how Claude works"><AssistantPreview host="claude" /></Card>
+          <Card title="What your assistant can read">
+            <p className="text-[#5C5A55]">{CONNECTOR_MODES.find((m) => m.key === mode)?.detail} It sees only what the director’s own role can see.</p>
+            <p className="mt-3 rounded-lg bg-[#FBF9F5] p-3 text-sm text-[#5C5A55]"><b>Never shared with any AI</b>, Boardroom’s own or yours: executive-session records, draft minutes, unapproved financials, and how any director voted.</p>
+          </Card>
+        </>
       ) : (
         <>
           <Card title="Is it connected?"><ConnectStatus initialAt={me?.mcp_connected_at ?? null} initialClient={me?.mcp_client ?? null} demo={s.org.is_demo} /></Card>

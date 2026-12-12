@@ -29,7 +29,7 @@ export async function GET(_req: Request, { params }: { params: { token: string }
   const since = new Date(Date.now() - 90 * 86400_000).toISOString();
   const [{ data: meetings }, { data: motions }, { data: actions }] = active ? await Promise.all([
     db.from('br_meetings').select('id, title, kind, starts_at, location, status').eq('org_id', p.org_id).gte('starts_at', since).order('starts_at'),
-    db.from('br_motions').select('id, title, closes_at').eq('org_id', p.org_id).eq('status', 'open').eq('restricted', false).not('closes_at', 'is', null),
+    db.from('br_motions').select('id, title, closes_at, method, meeting_id').eq('org_id', p.org_id).eq('status', 'open').eq('restricted', false).not('closes_at', 'is', null),
     db.from('br_action_items').select('id, title, due_date').eq('org_id', p.org_id).eq('owner_id', p.id).neq('status', 'completed').not('due_date', 'is', null),
   ]) : [{ data: [] }, { data: [] }, { data: [] }] as any;
 
@@ -47,7 +47,11 @@ export async function GET(_req: Request, { params }: { params: { token: string }
   for (const v of motions ?? []) {
     const end = new Date(v.closes_at);
     ev.push('BEGIN:VEVENT', `UID:vote-${v.id}@clubmode.ai`, `DTSTAMP:${now}`, `DTSTART:${stamp(new Date(end.getTime() - 30 * 60_000))}`, `DTEND:${stamp(end)}`,
-      fold(`SUMMARY:${esc(`Vote closes: ${v.title}`)}`), fold(`DESCRIPTION:${esc(`Cast your vote: ${APP_URL}/boardroom/app/motions/${v.id}`)}`), 'END:VEVENT');
+      // A meeting motion's early responses are advance indications, not votes; written consent is a real vote.
+      ...((v.method !== 'written_consent' && v.meeting_id)
+        ? [fold(`SUMMARY:${esc(`Advance indications close: ${v.title}`)}`), fold(`DESCRIPTION:${esc(`Give an advance indication (not a vote; the vote is taken at the meeting): ${APP_URL}/boardroom/app/motions/${v.id}`)}`)]
+        : [fold(`SUMMARY:${esc(`Vote closes: ${v.title}`)}`), fold(`DESCRIPTION:${esc(`Cast your vote: ${APP_URL}/boardroom/app/motions/${v.id}`)}`)]),
+      'END:VEVENT');
   }
   for (const a of actions ?? []) {
     ev.push('BEGIN:VEVENT', `UID:task-${a.id}@clubmode.ai`, `DTSTAMP:${now}`, `DTSTART;VALUE=DATE:${day(a.due_date)}`, `DTEND;VALUE=DATE:${nextDay(a.due_date)}`,

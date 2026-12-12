@@ -48,10 +48,10 @@ for (const [ein, o] of seen) {
     for (const f of (d.filings_with_data ?? []).slice(0, 3)) {
       if (!f.totrevenue || f.totrevenue < 250000) continue; // tiny associations aren't clubs with a clubhouse
       await db.query(
-        `insert into br_benchmarks (ein, tax_year, name, city, state, club_type, revenue, expenses, assets, liabilities, net_assets, program_revenue, investment_income, salaries, payroll_tax, mortgage, fetched_at)
-         values ($1,$2,$3,$4,$5,'golf_country',$6,$7,$8,$9,$10,$11,$12,$13,$14,$15, now())
+        `insert into br_benchmarks (ein, tax_year, name, city, state, club_type, revenue, expenses, assets, liabilities, net_assets, program_revenue, investment_income, salaries, payroll_tax, mortgage, filing_url, fetched_at)
+         values ($1,$2,$3,$4,$5,'golf_country',$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16, now())
          on conflict (ein, tax_year) do nothing`,
-        [ein, f.tax_prd_yr, org.name ?? o.name, org.city ?? o.city, org.state ?? o.state, f.totrevenue, f.totfuncexpns, f.totassetsend, f.totliabend, f.totnetassetend, f.totprgmrevnue, f.invstmntinc, (f.othrsalwages ?? 0) + (f.compnsatncurrofcr ?? 0), f.payrolltx, f.secrdmrtgsend],
+        [ein, f.tax_prd_yr, org.name ?? o.name, org.city ?? o.city, org.state ?? o.state, f.totrevenue, f.totfuncexpns, f.totassetsend, f.totliabend, f.totnetassetend, f.totprgmrevnue, f.invstmntinc, (f.othrsalwages ?? 0) + (f.compnsatncurrofcr ?? 0), f.payrolltx, f.secrdmrtgsend, f.pdf_url ?? null],
       );
       saved++; any = true;
     }

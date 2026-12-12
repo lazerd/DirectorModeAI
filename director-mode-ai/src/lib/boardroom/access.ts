@@ -3,7 +3,7 @@ import { cookies } from 'next/headers';
 import { createClient } from '@/lib/supabase/server';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { isPlatformOwnerEmail } from '@/lib/platformOwner';
-import { DEMO_VISITOR_COOKIE } from './demo/sample';
+import { DEMO_VISITOR_COOKIE, SHARED_DEMO_EMAIL } from './demo/sample';
 
 /**
  * Who is this, which board are they on, and what may they see?
@@ -79,7 +79,8 @@ export async function getSession(): Promise<Session | null> {
   }
   if (!orgIds.length) return null;
   const { data: orgRows } = await db.from('br_orgs').select('*').in('id', orgIds).order('name');
-  const orgs = (orgRows ?? []) as Org[];
+  // The shared demo login (every logged-out demo visitor) never reaches a real club, even if someone adds its email to one.
+  const orgs = ((orgRows ?? []) as Org[]).filter((o) => o.is_demo || user.email !== SHARED_DEMO_EMAIL);
   if (!orgs.length) return null;
 
   const jar = await cookies();

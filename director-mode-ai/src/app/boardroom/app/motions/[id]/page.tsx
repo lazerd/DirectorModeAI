@@ -4,8 +4,8 @@ import { getSession } from '@/lib/boardroom/access';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { evaluateMotion, readinessFor } from '@/lib/boardroom/motions';
 import { authoritySummary, CATEGORIES } from '@/lib/boardroom/preflight';
-import { canSeeNamedChoices, isMeetingMotion, legalReviewMissing, voteVisibility } from '@/lib/boardroom/voting';
-import { Badge, Card, PageHead, STATUS_TONE, fmtDateTime, label, usd } from '@/components/boardroom/kit';
+import { canSeeNamedChoices, isMeetingMotion, legalReviewMissing, showsResult, stageNotice, voteStage, voteVisibility } from '@/lib/boardroom/voting';
+import { Badge, Card, PageHead, STATUS_TONE, fmtDate, fmtDateTime, label, usd } from '@/components/boardroom/kit';
 import PreflightPanel, { AuthorityPanel, ReadinessPanel } from '@/components/boardroom/PreflightPanel';
 import MotionControls from '@/components/boardroom/MotionControls';
 import RoomVote from '@/components/boardroom/RoomVote';
@@ -31,7 +31,14 @@ export default async function MotionPage({ params }: { params: { id: string } })
   const ev = await evaluateMotion(m, m.status !== 'open');
   const pf = ev.pf;
   const live = ['draft', 'open'].includes(m.status);
-  const readiness = live ? await readinessFor(s.org.id, m) : null;
+  // The same readiness the board packet shows; open items with an owner become linked assignments.
+  const readiness = live ? await readinessFor(s.org.id, m, { preflight: pf, sync: true }) : null;
+  const { data: tasks } = await db.from('br_action_items').select('id, title, status, due_date, source_key, br_people(name)').eq('motion_id', m.id).like('source_key', 'readiness:%');
+  const stage = voteStage(m, meeting);
+  const notice = stageNotice(stage, meeting ? fmtDateTime(meeting.starts_at) : null);
+  // Attendance comes only from a real meeting that has started (or, once decided, from the recorded result).
+  const presentShown = live ? ev.present : (m.result?.present ?? null);
+  const presentAtStartShown = live ? ev.presentAtStart : (m.result?.presentAtStart ?? null);
   const authority = authoritySummary(pf, ev.voters.length);
   const vis = voteVisibility(s.org.settings);
   const viewer = { roles: s.roles.map((r) => r.role), voting: s.can.vote, owner: s.can.owner };
@@ -104,7 +111,7 @@ export default async function MotionPage({ params }: { params: { id: string } })
           />
 
           {/* Before / during the meeting: advance indications are shown apart from votes, and never as a result. */}
-          {live && meetingMotion && !secret && (
+          {live && meetingMotion && !secret && stage !== 'draft' && (
             <Card title="Advance indications (not votes)">
               <p className="text-sm text-[#5C5A55]">{advanceCount} of {ev.voters.length} directors have given a non-binding advance indication on version {m.version}. Nothing is decided until the vote is taken at the meeting{ev.phase === 'before_meeting' && meeting ? `, ${fmtDateTime(meeting.starts_at)}` : ''}.</p>
               <div className="mt-3 grid grid-cols-4 gap-3 text-center">
@@ -122,9 +129,12 @@ export default async function MotionPage({ params }: { params: { id: string } })
             </Card>
           )}
 
-          <Card title={consent ? 'Written consents' : live && meetingMotion && ev.phase === 'before_meeting' ? 'Result' : 'Votes'}>
-            {live && meetingMotion && ev.phase === 'before_meeting' ? (
-              <p className="text-sm">Not decided. The board votes at the meeting. Attendance is taken once it starts; quorum and the result are worked out from the directors actually present.</p>
+          <Card title={consent ? 'Written consents' : showsResult(stage) ? 'Votes' : 'Result'}>
+            {!showsResult(stage) && notice ? (
+              <div className="text-sm" role="status">
+                <p className="font-semibold"><Badge tone="gray">{notice.title}</Badge></p>
+                <p className="mt-2 text-[#5C5A55]">{notice.body}</p>
+              </div>
             ) : (
               <>
                 <div className="grid grid-cols-4 gap-3 text-center">
@@ -135,7 +145,7 @@ export default async function MotionPage({ params }: { params: { id: string } })
                 <div className="mt-4 rounded-lg border border-[#EFE9DE] p-3 text-sm">
                   {consent ? <p>{ev.tally.yes} of {ev.voters.length} directors have consented. It takes all {ev.voters.length}{s.org.state === 'CA' ? ' (Corp. Code §7211(b))' : ''}.</p>
                     : <p><b>{ev.result.requiredYes}</b> yes vote{ev.result.requiredYes === 1 ? '' : 's'} needed{pf.threshold ? `: ${pf.threshold}` : ''}.</p>}
-                  {ev.present != null && !consent && <p className="mt-1 text-[#5C5A55]">{ev.present} of {ev.voters.length} directors present for the vote{ev.presentAtStart != null && ev.presentAtStart > ev.present ? ` (${ev.presentAtStart - ev.present} left during the meeting)` : ''}{ev.result.quorum.required ? `; quorum is ${ev.result.quorum.required}` : ''}.</p>}
+                  {presentShown != null && !consent && <p className="mt-1 text-[#5C5A55]">{presentShown} of {live ? ev.voters.length : m.result?.inOffice ?? ev.voters.length} directors present for the vote{presentAtStartShown != null && presentAtStartShown > presentShown ? ` (${presentAtStartShown - presentShown} left during the meeting)` : ''}{ev.result.quorum.required ? `; quorum is ${ev.result.quorum.required}` : ''}.</p>}
                   <p className="mt-1">{live ? 'Result so far' : 'Result'}: <Badge tone={STATUS_TONE[outcome] ?? 'amber'}>{OUTCOME_LABEL[outcome] ?? label(outcome)}</Badge></p>
                   {ev.result.notes.map((n, i) => <p key={i} className="mt-2 text-xs text-[#8A5A00]">{n}</p>)}
                 </div>
@@ -162,7 +172,24 @@ export default async function MotionPage({ params }: { params: { id: string } })
 
         <div className="space-y-6 lg:col-span-2">
           <Card title="Who decides"><AuthorityPanel a={authority} /></Card>
-          {readiness && <Card title="Ready to decide?"><ReadinessPanel r={readiness} /></Card>}
+          {readiness && (
+            <Card title="Ready to decide?">
+              <ReadinessPanel r={readiness} />
+              {(tasks ?? []).length > 0 && (
+                <div className="mt-4 border-t border-[#EFE9DE] pt-3 text-sm">
+                  <p className="text-xs font-semibold text-[#7A766C]">Assignments from this list</p>
+                  <ul className="mt-1 space-y-1">
+                    {(tasks ?? []).map((t: any) => (
+                      <li key={t.id} className="flex items-center justify-between gap-2">
+                        <Link href={`/boardroom/app/actions#a-${t.id}`} className="hover:underline">{t.br_people?.name ?? 'Unassigned'}: {t.title.split(':')[0]}{t.due_date ? `, due ${fmtDate(t.due_date)}` : ''}</Link>
+                        <Badge tone={STATUS_TONE[t.status]}>{t.status}</Badge>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </Card>
+          )}
           <Card title="Rules check"><PreflightPanel pf={pf} /></Card>
           {m.result && (
             <Card title="Recorded result">

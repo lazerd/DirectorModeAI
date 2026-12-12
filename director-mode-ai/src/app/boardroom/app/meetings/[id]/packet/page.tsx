@@ -3,10 +3,11 @@ import { notFound } from 'next/navigation';
 import type { ReactNode } from 'react';
 import { activeRole, getSession, votingDirectors } from '@/lib/boardroom/access';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
-import { orgRules, preflightFor } from '@/lib/boardroom/motions';
+import { orgRules, preflightFor, readinessFor } from '@/lib/boardroom/motions';
+import { shortRef, type ReadinessItem, type VoteStep } from '@/lib/boardroom/preflight';
 import { fundingScenario } from '@/lib/boardroom/reserve';
 import { quorumRequired } from '@/lib/boardroom/rules';
-import { AGENDA_KIND, ATTACHMENT_KIND, authorizedStepOnly, bidsRequired, dateInTitle, matchMotions, packetReadiness, relatedDecisions, type ReadinessItem } from '@/lib/boardroom/packet';
+import { AGENDA_KIND, ATTACHMENT_KIND, bidsRequired, dateInTitle, matchMotions, relatedDecisions } from '@/lib/boardroom/packet';
 import { sourceSentence } from '@/lib/boardroom/inForce';
 import { fmtDate, fmtDateTime, usd } from '@/components/boardroom/kit';
 import { AttachPaper, PrintButton, RemovePaper } from '@/components/boardroom/PacketClient';
@@ -22,7 +23,7 @@ export const dynamic = 'force-dynamic';
 
 const ROUTE: Record<string, string> = {
   board_meeting: 'The board, by vote at this meeting', delegated: 'Management, within its delegated authority', written_consent: 'The board, by unanimous written consent',
-  multiple_steps: 'The board first, then the members', members: 'The members', committee_recommendation: 'A committee recommends, then the board decides', needs_review: 'Not settled yet: the secretary needs to check the rules',
+  multiple_steps: 'The board recommends, then the members decide', members: 'The members', committee_recommendation: 'A committee recommends, then the board decides', needs_review: 'Not settled yet: the secretary needs to check the rules',
 };
 
 const PRINT_CSS = `
@@ -115,19 +116,15 @@ export default async function Packet({ params }: { params: { id: string } }) {
     const m = matched.get(a.id) ?? null;
     const myPapers = ((papers ?? []) as any[]).filter((p) => p.agenda_item_id === a.id || (m && p.motion_id === m.id));
     if (!m) return { a, m, papers: myPapers, pf: null, related: [], readiness: null, money: null, priorStep: null, bidsWanted: null };
-    const pf = m.status === 'draft' || !m.preflight ? await preflightFor(O, m) : m.preflight;
+    const pf = ['draft', 'open'].includes(m.status) || !m.preflight ? await preflightFor(O, m) : m.preflight;
     const related = relatedDecisions(m, decisions);
     const prior = related.find((r) => r.why.startsWith('Earlier step'))?.d ?? null;
-    const fromReserve = /reserve/i.test(m.body);
     const sc = finance && reserve && m.amount_cents ? fundingScenario({ reserve_cents: Number(reserve.reserve_cents), committed_cents: Number(reserve.committed_cents), quote_cents: Number(m.amount_cents), floor_cents: Number(reserve.floor_cents), units: Number(reserve.member_units), months: 12 }) : null;
     const bidsWanted = bidsRequired(related.map((r) => r.d.resolution));
-    const readiness = packetReadiness({
-      category: m.category, draft: m.status === 'draft', amount_cents: m.amount_cents, rulesUnresolved: pf.unresolved ?? [], rulesStatus: pf.status,
-      priorStep: prior ? { title: prior.title, decided_on: fmtDate(prior.decided_on, 'long'), resolution: prior.resolution } : null,
-      bidsWanted, bids: myPapers.filter((p) => p.kind === 'bid').length,
-      wantsRecommendation: related.some((r) => /recommendation/i.test(r.d.resolution)), hasRecommendation: myPapers.some((p) => p.kind === 'recommendation'),
-      fromReserve, floorGapCents: sc ? sc.gap : null, hasFundingPlan: myPapers.some((p) => p.kind === 'funding_plan'), owners,
-    });
+    // The same readiness the motion page shows. readinessFor already counts papers on the motion and on
+    // agenda items linked to it; papers on this (title-matched) item are added here.
+    const extra = myPapers.filter((p) => p.motion_id !== m.id && a.motion_id !== m.id).map((p) => ({ title: p.title, kind: p.kind, href: p.url }));
+    const readiness = await readinessFor(O, m, { preflight: pf, evidence: extra.length ? extra : undefined, sync: true });
     return { a, m, papers: myPapers, pf, related, readiness, money: sc, priorStep: prior, bidsWanted };
   }));
   const decisionIds = new Set(decisionItems.map((x) => x.a.id));
@@ -224,8 +221,9 @@ export default async function Packet({ params }: { params: { id: string } }) {
       )}
 
       {!execMeeting && decisionItems.map(({ a, m, papers: ps, pf, related, readiness, money, priorStep, bidsWanted }) => {
-        const outstanding = readiness?.items.filter((x) => x.state !== 'done') ?? [];
+        const outstanding = readiness?.items.filter((x) => x.state === 'missing' || x.state === 'not_confirmed') ?? [];
         const next = outstanding.find((x) => x.owner);
+        const checks = readiness?.items.filter((x) => x.state !== 'info') ?? [];
         return (
           <Section key={a.id} id={`item-${a.id}`} kicker={`Item ${num.get(a.id)}, ${(AGENDA_KIND[a.kind] ?? a.kind).toLowerCase()}`} title={a.title}>
             {!m ? (
@@ -246,14 +244,18 @@ export default async function Packet({ params }: { params: { id: string } }) {
                   <div className="pk-keep rounded-lg border border-[#EFE9DE] p-4">
                     <H3>Who decides</H3>
                     <p className="mt-1 font-semibold">{ROUTE[pf.route] ?? pf.route}</p>
-                    {pf.quorum && <p className="text-sm text-[#5C5A55]">Quorum: {pf.quorum}.</p>}
-                    {pf.threshold && <p className="text-sm text-[#5C5A55]">Vote needed: {pf.threshold}.</p>}
+                    {(pf.votes ?? []).length > 0 ? <div className="mt-2 space-y-3">{(pf.votes as VoteStep[]).map((v, i) => <VoteBlock key={i} v={v} />)}</div> : (
+                      <>
+                        {pf.quorum && <p className="text-sm text-[#5C5A55]">Quorum: {pf.quorum}.</p>}
+                        {pf.threshold && <p className="text-sm text-[#5C5A55]">Vote needed: {pf.threshold}.</p>}
+                      </>
+                    )}
                     {delegated?.params.limit_cents != null && m.category === 'spend' && m.amount_cents != null && m.amount_cents > delegated.params.limit_cents && <p className="text-sm text-[#5C5A55]">Above the GM’s {usd(delegated.params.limit_cents)} spending authority, so the board decides.</p>}
-                    {pf.steps?.length > 0 && <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-[#5C5A55]">{pf.steps.map((x: string) => <li key={x}>{x}</li>)}</ul>}
+                    {pf.steps?.length > 0 && !(pf.votes ?? []).some((v: VoteStep) => v.body === 'members') && <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-[#5C5A55]">{pf.steps.map((x: string) => <li key={x}>{x}</li>)}</ul>}
                   </div>
                   <div className="pk-keep rounded-lg border border-[#EFE9DE] p-4">
-                    <div className="flex flex-wrap items-center gap-2"><H3>Ready to decide?</H3>{readiness && (readiness.outstanding ? <Pill tone="amber">{readiness.outstanding} open {readiness.outstanding === 1 ? 'item' : 'items'}</Pill> : <Pill tone="green">Ready</Pill>)}</div>
-                    <ul className="mt-2 space-y-2 text-sm">{readiness?.items.map((x) => <ReadyRow key={x.label} x={x} />)}</ul>
+                    <div className="flex flex-wrap items-center gap-2"><H3>Ready to decide?</H3>{readiness && (outstanding.length ? <Pill tone="amber">{outstanding.length} open {outstanding.length === 1 ? 'item' : 'items'}</Pill> : <Pill tone="green">Ready</Pill>)}</div>
+                    <ul className="mt-2 space-y-2 text-sm">{checks.map((x) => <ReadyRow key={x.key} x={x} />)}</ul>
                     {next && <p className="mt-3 text-sm"><b>Next step:</b> {next.owner} to {next.todo ?? next.label.charAt(0).toLowerCase() + next.label.slice(1)}.</p>}
                   </div>
                 </div>
@@ -343,13 +345,30 @@ export default async function Packet({ params }: { params: { id: string } }) {
 }
 
 function ReadyRow({ x }: { x: ReadinessItem }) {
-  const mark = x.state === 'done' ? { t: 'Done', c: 'text-[#2F5D45]' } : x.state === 'missing' ? { t: 'Missing', c: 'text-[#8E3A28]' } : { t: 'Not confirmed', c: 'text-[#8A5A00]' };
+  const mark = x.state === 'met' ? { t: 'Done', c: 'text-[#2F5D45]' } : x.state === 'missing' ? { t: 'Missing', c: 'text-[#8E3A28]' } : { t: 'Not confirmed', c: 'text-[#8A5A00]' };
   return (
     <li>
       <span className={`mr-2 font-semibold ${mark.c}`}>{mark.t}.</span>{x.label}
       {x.detail && <span className="block text-[#7A766C]">{x.detail}</span>}
-      {x.owner && x.state !== 'done' && <span className="block text-[#7A766C]">Owner: {x.owner}</span>}
+      {x.owner && x.state !== 'met' && <span className="block text-[#7A766C]">Owner: {x.owner}</span>}
     </li>
+  );
+}
+
+/** One vote, in full: who votes, quorum, what it's counted against, abstentions, votes needed. */
+function VoteBlock({ v }: { v: VoteStep }) {
+  return (
+    <div className="text-sm text-[#5C5A55]">
+      <p className="font-semibold text-[#0B1B2B]">{v.body === 'board' ? 'Board vote' : 'Member vote'}: {v.rule}{v.ref ? <span className="font-normal text-[#7A766C]"> ({shortRef(v.ref)})</span> : null}</p>
+      <p>{v.purpose}</p>
+      <ul className="mt-1 list-disc space-y-0.5 pl-5">
+        <li>Who votes: {v.explain.eligible}</li>
+        <li>Quorum: {v.explain.quorum}</li>
+        <li>{v.explain.counts}</li>
+        <li>{v.explain.abstentions}</li>
+        <li>{v.explain.needed}</li>
+      </ul>
+    </div>
   );
 }
 
@@ -367,12 +386,12 @@ function Fig({ label, value, note, tone }: { label: string; value: string; note?
 function expectedPapers(items: ReadinessItem[], ps: any[], want: number): string[] {
   const out: string[] = [];
   for (const x of items) {
-    if (x.state !== 'missing') continue;
-    if (/bid/.test(x.label)) {
+    if (x.state !== 'missing' && x.state !== 'not_confirmed') continue;
+    if (x.key === 'bid_comparison') {
       const have = ps.filter((p) => p.kind === 'bid').length;
       for (let i = have; i < want; i++) out.push(`Vendor bid ${i + 1}`);
-    } else if (/recommendation/i.test(x.label)) out.push('GM recommendation');
-    else if (/funding plan/i.test(x.label)) out.push('Treasurer’s funding plan');
+    } else if (x.key === 'gm_recommendation') out.push('GM’s written recommendation');
+    else if (x.key === 'funding_plan') out.push('Treasurer’s funding plan');
   }
   return out;
 }

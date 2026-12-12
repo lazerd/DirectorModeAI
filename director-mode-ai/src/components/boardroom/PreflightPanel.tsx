@@ -1,5 +1,22 @@
 import { Badge, STATUS_TONE, label } from './kit';
-import { ROUTE_LABEL, type AuthoritySummary, type Readiness } from '@/lib/boardroom/preflight';
+import { ROUTE_LABEL, shortRef, type AuthoritySummary, type Readiness, type VoteStep } from '@/lib/boardroom/preflight';
+
+/** One vote, in full and in the same words everywhere: who votes, quorum, denominator, abstentions, votes needed. */
+export function VoteStepBlock({ v }: { v: VoteStep }) {
+  return (
+    <div className="rounded-md bg-white p-2.5 ring-1 ring-[#EFE9DE]">
+      <p className="text-xs font-semibold">{v.body === 'board' ? 'Board vote' : 'Member vote'}: {v.rule}{v.ref && <span className="font-normal text-[#7A766C]"> ({shortRef(v.ref)})</span>}</p>
+      <p className="mt-1 text-[13px]">{v.purpose}</p>
+      <dl className="mt-1.5 grid gap-0.5 text-xs text-[#5C5A55]">
+        <div><dt className="inline text-[#7A766C]">Who votes: </dt><dd className="inline">{v.explain.eligible}</dd></div>
+        <div><dt className="inline text-[#7A766C]">Quorum: </dt><dd className="inline">{v.explain.quorum}</dd></div>
+        <div><dd>{v.explain.counts}</dd></div>
+        <div><dd>{v.explain.abstentions}</dd></div>
+        <div><dt className="inline text-[#7A766C]">Votes needed: </dt><dd className="inline">{v.explain.needed}</dd></div>
+      </dl>
+    </div>
+  );
+}
 
 /** Authority labels. Never a bare "eligible": authority is one question, readiness is another. */
 export const PF_STATUS_LABEL: Record<string, string> = {
@@ -15,8 +32,12 @@ export default function PreflightPanel({ pf }: { pf: any }) {
         <Badge tone={PF_TONE[pf.status] ?? STATUS_TONE[pf.status]}>{PF_STATUS_LABEL[pf.status] ?? label(pf.status)}</Badge>
       </div>
       {pf.restricted && <p className="rounded-md bg-[#FBF1EE] px-2.5 py-1.5 text-xs text-[#8E3A28]">Executive session, set automatically: directors only. Kept out of AI processing, member letters and ordinary packets.</p>}
-      {pf.quorum && <p><span className="text-[#7A766C]">Quorum:</span> {pf.quorum}</p>}
-      {pf.threshold && <p><span className="text-[#7A766C]">To pass:</span> {pf.threshold}</p>}
+      {pf.votes?.length > 0 ? <div className="space-y-2">{pf.votes.map((v: VoteStep, i: number) => <VoteStepBlock key={i} v={v} />)}</div> : (
+        <>
+          {pf.quorum && <p><span className="text-[#7A766C]">Quorum:</span> {pf.quorum}</p>}
+          {pf.threshold && <p><span className="text-[#7A766C]">To pass:</span> {pf.threshold}</p>}
+        </>
+      )}
       {pf.competing?.length > 0 && (
         <div className="space-y-2">
           <p className="text-xs font-semibold text-[#8E3A28]">Two provisions disagree. ClubMode doesn’t choose between them.</p>
@@ -28,7 +49,12 @@ export default function PreflightPanel({ pf }: { pf: any }) {
           ))}
         </div>
       )}
-      {pf.steps?.length > 0 && <ol className="list-decimal space-y-1 pl-5">{pf.steps.map((x: string, i: number) => <li key={i}>{x}</li>)}</ol>}
+      {(() => {
+        // Steps the vote blocks above already say in full aren't repeated.
+        const said = (pf.votes ?? []).map((v: VoteStep) => v.purpose);
+        const steps = (pf.steps ?? []).filter((x: string) => !said.some((p: string) => x.startsWith(p)));
+        return steps.length > 0 && <ol className="list-decimal space-y-1 pl-5">{steps.map((x: string, i: number) => <li key={i}>{x}</li>)}</ol>;
+      })()}
       {pf.counsel?.length > 0 && (
         <div className="rounded-md border border-[#E8C9A0] bg-[#FFF8EC] p-2.5">
           <p className="text-xs font-semibold text-[#8A5A00]">Confirm with counsel</p>
@@ -60,8 +86,11 @@ export function AuthorityPanel({ a }: { a: AuthoritySummary }) {
   return (
     <dl className="space-y-2 text-sm">
       <div><dt className="text-xs text-[#7A766C]">Decided by</dt><dd className="font-semibold">{a.decider}</dd></div>
-      {a.quorum && <div><dt className="text-xs text-[#7A766C]">Quorum</dt><dd>{a.quorum}</dd></div>}
-      {a.votesNeeded && <div><dt className="text-xs text-[#7A766C]">Votes needed</dt><dd>{a.votesNeeded}</dd></div>}
+      {a.quorum && <div><dt className="text-xs text-[#7A766C]">Board quorum</dt><dd>{a.quorum}</dd></div>}
+      {a.votesNeeded && <div><dt className="text-xs text-[#7A766C]">{a.votes.some((v) => v.body === 'members') ? 'Board vote needed (to put it to the members)' : 'Votes needed'}</dt><dd>{a.votesNeeded}</dd></div>}
+      {a.votes.filter((v) => v.body === 'members').map((v, i) => (
+        <div key={i}><dt className="text-xs text-[#7A766C]">Then the members decide</dt><dd>{`Approval needs ${v.rule}${v.ref ? ` (${shortRef(v.ref)})` : ''}. ${v.explain.needed}`}</dd></div>
+      ))}
       {a.sources.length > 0 && <div><dt className="text-xs text-[#7A766C]">Source</dt><dd className="text-xs">{a.sources.map((s) => s.ref ?? s.label).filter((x, i, arr) => arr.indexOf(x) === i).join(' · ')}</dd></div>}
       {!a.settled && <p className="text-xs text-[#8E3A28]">Not settled until the review records which provision governs.</p>}
     </dl>

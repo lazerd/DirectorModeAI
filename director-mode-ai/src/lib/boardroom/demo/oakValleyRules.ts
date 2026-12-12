@@ -1,4 +1,5 @@
 import type { RuleRow } from '../preflight';
+import type { MemberVote } from '../rules';
 
 /**
  * The demo club's governance rules, taken from the fictional Oak Valley sample bylaws
@@ -17,6 +18,16 @@ const A = {
   general: 'Article XIII – General Provisions',
 };
 const MEMBERS = 'a majority of the votes cast by the Regular Members';
+/**
+ * The members' vote, structured so every screen states the same denominator: §5.5 (one vote per
+ * Regular Membership in good standing), §2.2 (at most 360), §5.4 (quorum 25% of the voting power),
+ * §5.7 (written ballot needs the same quorum in ballots returned), and "votes cast", not "all members".
+ */
+const MEMBER_VOTE: MemberVote = {
+  voters: 'Regular Members in good standing, one vote per Regular Membership', voters_short: 'Regular Members',
+  max_memberships: 360, quorum_pct: 25, threshold: { kind: 'majority_votes_cast' }, how: 'at a meeting of members or by written ballot',
+};
+const AMEND_MEMBER_VOTE: MemberVote = { ...MEMBER_VOTE, min_turnout_pct: 40 };
 
 export const DEMO_RULES: RuleRow[] = [
   {
@@ -46,25 +57,25 @@ export const DEMO_RULES: RuleRow[] = [
   },
   {
     key: 'dues_increase_cap', label: 'Dues increases above 5%', route: 'members', status: 'verified',
-    params: { cap_pct: 5, member_threshold: MEMBERS },
+    params: { cap_pct: 5, member_threshold: MEMBERS, member_vote: MEMBER_VOTE },
     section_ref: `${A.dues} › Section 3.3 Limit on Dues Increases`,
     quote: 'The Board may increase the annual dues for Regular Memberships by not more than five percent (5%) in any fiscal year. Any larger increase requires the approval of a majority of the votes cast by the Regular Members, at a meeting of members or by written ballot.',
   },
   {
     key: 'assessment', label: 'Assessments', route: 'members', status: 'verified',
-    params: { member_threshold: MEMBERS },
+    params: { member_threshold: MEMBERS, member_vote: MEMBER_VOTE },
     section_ref: `${A.dues} › Section 3.4 Assessments`,
     quote: 'No assessment may be levied without the approval of a majority of the votes cast by the Regular Members, at a meeting of members or by written ballot.',
   },
   {
     key: 'borrowing', label: 'Borrowing beyond the operating line of credit', route: 'members', status: 'verified',
-    params: { member_threshold: MEMBERS },
+    params: { member_threshold: MEMBERS, member_vote: MEMBER_VOTE },
     section_ref: `${A.board} › Section 6.2 Limits on the Board's Powers`,
     quote: '(c) borrow money, except under an operating line of credit for ordinary operating expenses not exceeding one hundred thousand dollars ($100,000) outstanding at any time; or',
   },
   {
     key: 'real_property', label: 'Sell or encumber real property', route: 'members', status: 'verified',
-    params: { member_threshold: MEMBERS },
+    params: { member_threshold: MEMBERS, member_vote: MEMBER_VOTE },
     section_ref: `${A.board} › Section 6.2 Limits on the Board's Powers`,
     quote: '(d) sell, mortgage, lease for a term of more than five (5) years, or otherwise encumber any real property of the Corporation or any substantial improvement on it.',
   },
@@ -82,7 +93,7 @@ export const DEMO_RULES: RuleRow[] = [
   },
   {
     key: 'bylaw_amendment_members', label: 'Bylaw amendment by the members', route: 'members', status: 'verified',
-    params: { member_threshold: 'a majority of the votes cast, with votes cast equal to at least 40% of the Regular Memberships' },
+    params: { member_threshold: 'a majority of the votes cast, with votes cast equal to at least 40% of the Regular Memberships', member_vote: AMEND_MEMBER_VOTE },
     section_ref: `${A.amend} › Section 12.2 Amendment by the Members`,
     quote: 'An amendment is approved by a majority of the votes cast, provided that the number of votes cast is at least forty percent (40%) of the Regular Memberships.',
   },

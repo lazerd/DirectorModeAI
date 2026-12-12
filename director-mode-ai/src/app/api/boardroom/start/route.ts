@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { currentUser, ORG_COOKIE, AS_COOKIE } from '@/lib/boardroom/access';
 import { startClub } from '@/lib/boardroom/onboarding';
+import { isDemoPrincipal, DEMO_PRINCIPAL_MESSAGE } from '@/lib/boardroom/demo/principal';
 
 /** "Start your club's Boardroom": the signed-in visitor creates the board and lands on setup. */
 export const dynamic = 'force-dynamic';
@@ -8,6 +9,8 @@ export const dynamic = 'force-dynamic';
 export async function POST(req: Request) {
   const user = await currentUser();
   if (!user) return NextResponse.json({ error: 'Sign in first.' }, { status: 401 });
+  // The shared demo login (and any demo-link login) can never own a real club.
+  if (await isDemoPrincipal(user)) return NextResponse.json({ error: DEMO_PRINCIPAL_MESSAGE, demo: true }, { status: 403 });
   const b = await req.json().catch(() => ({}));
   try {
     const id = await startClub(user, b);

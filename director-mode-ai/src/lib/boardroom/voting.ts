@@ -18,6 +18,40 @@ export const meetingStarted = (m: MeetingLike | null | undefined, now = Date.now
 export const isMeetingMotion = (m: { method: string; meeting_id?: string | null }) => m.method !== 'written_consent' && !!m.meeting_id;
 
 /**
+ * Where a motion stands, for display. Attendance, a tally and a pass/fail result exist only once
+ * voting has actually begun: a draft, or a meeting motion before its meeting, has no result at all.
+ *  - draft: not yet put to a vote (unless its meeting has started, when the secretary can record the room's vote)
+ *  - awaiting_meeting: open, decided at a meeting that hasn't started
+ *  - unscheduled: open, not written consent, and not linked to a meeting, so it can't be voted on yet
+ *  - in_meeting: its meeting has started; attendance and votes come from the room
+ *  - consent_open: written consent collecting signatures
+ *  - decided / withdrawn
+ */
+export type VoteStage = 'draft' | 'awaiting_meeting' | 'unscheduled' | 'in_meeting' | 'consent_open' | 'decided' | 'withdrawn';
+
+export function voteStage(m: { status: string; method: string; meeting_id?: string | null }, meeting: MeetingLike | null | undefined, now = Date.now()): VoteStage {
+  if (m.status === 'withdrawn') return 'withdrawn';
+  if (!['draft', 'open'].includes(m.status)) return 'decided';
+  if (m.method === 'written_consent') return m.status === 'draft' ? 'draft' : 'consent_open';
+  if (m.meeting_id && meeting && meetingStarted(meeting, now)) return 'in_meeting';
+  if (m.status === 'draft') return 'draft';
+  return m.meeting_id ? 'awaiting_meeting' : 'unscheduled';
+}
+
+/** Show attendance, the tally and a result? Only once voting has begun (or it's decided). */
+export const showsResult = (stage: VoteStage) => stage === 'in_meeting' || stage === 'consent_open' || stage === 'decided';
+
+/** The plain line shown instead of a result before voting begins. */
+export function stageNotice(stage: VoteStage, meetingWhen?: string | null): { title: string; body: string } | null {
+  switch (stage) {
+    case 'draft': return { title: 'Draft · No vote taken', body: 'This motion hasn’t been put to a vote. There is no attendance, tally or result until it is.' };
+    case 'awaiting_meeting': return { title: 'Not decided · No vote taken', body: `The board votes at the meeting${meetingWhen ? `, ${meetingWhen}` : ''}. Attendance is taken once it starts; quorum and the result are worked out from the directors actually present.` };
+    case 'unscheduled': return { title: 'No vote taken', body: 'This motion isn’t linked to a meeting. Link it to the meeting where the board will vote, or use written consent.' };
+    default: return null;
+  }
+}
+
+/**
  * May the chair record a binding outcome now? Server and UI both use this.
  * Meeting motions: only once the meeting has started. Written consent: any time (closing early
  * without every consent means it did not pass).

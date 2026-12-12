@@ -12,8 +12,14 @@ export const SAMPLE_LABEL = 'Sample club — all records are fictional';
  */
 export const DEMO_VISITOR_COOKIE = 'br_demo_visitor';
 
+/**
+ * Visitors with no ClubMode login share this account on the demo board (see /boardroom/demo). It must
+ * never own or join a real club: see isDemoPrincipal.
+ */
+export const SHARED_DEMO_EMAIL = 'boardroom-demo@clubmode.ai';
+
 /** Year-end figures the demo's Benchmarks page compares, as if the club had typed them in (it has no 990). */
-export const DEMO_BENCHMARK_FIGURES = { rev: '2350000', pay: '1120000', debt: '1610000', assets: '3640000', liab: '1730000' };
+export const DEMO_BENCHMARK_FIGURES = { rev: '2350000', exp: '2190000', pay: '1120000', debt: '1610000', assets: '3640000', liab: '1730000' };
 
 /**
  * What a demo visitor may do on the demo board: read-only work (Ask, previews, drafts) and

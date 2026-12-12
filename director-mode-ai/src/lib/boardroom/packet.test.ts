@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { authorizedStepOnly, bidsRequired, dateInTitle, matchMotions, packetReadiness, relatedDecisions } from './packet';
+import { authorizedStepOnly, bidsRequired, dateInTitle, matchMotions, relatedDecisions } from './packet';
+import { motionReadiness } from './preflight';
 import { groupInForce, replacedChain, sourceSentence, topicOf, type Dec } from './inForce';
 
 const D = (x: Partial<Dec> & { id: string; title: string }): Dec => ({ resolution: x.title, decided_on: '2025-01-01', status: 'adopted', tags: [], superseded_by: null, restricted: false, ...x });
@@ -47,21 +48,28 @@ describe('board packet', () => {
     expect(m.get('a2')?.id).toBe('m2');
     expect(m.has('a3')).toBe(false);
   });
+  // The packet uses the motion page's readiness (motionReadiness via readinessFor); there is no second copy.
+  const people = { gm: 'Chris Walker', treasurer: 'Morgan Ellis', secretary: 'Casey Brooks' };
+  const reserve = { reserve_cents: 31_000_000, committed_cents: 4_000_000, floor_cents: 15_000_000 };
+  const decs = [{ ...bids, tally: { yes: 7, no: 2 } }, { ...floor, title: 'Capital reserve floor of $150,000', resolution: 'The club maintains a minimum capital reserve balance of $150,000 at all times; no capital project is approved that would take reserves below that floor without a funding plan.' }] as any[];
   it('readiness: missing bids, recommendation and funding plan are outstanding with owners; authority is separate', () => {
-    const r = packetReadiness({
-      category: 'spend', amount_cents: 12_120_000, rulesUnresolved: [], rulesStatus: 'eligible',
-      priorStep: { title: bids.title, decided_on: 'May 14, 2026', resolution: bids.resolution }, bidsWanted: 3, bids: 0,
-      wantsRecommendation: true, hasRecommendation: false, fromReserve: true, floorGapCents: 100_000_00, hasFundingPlan: false,
-      owners: { gm: 'Chris Walker', treasurer: 'Morgan Ellis', secretary: 'Casey Brooks' },
-    });
-    expect(r.items[0].state).toBe('done');
-    expect(r.outstanding).toBe(3);
-    expect(r.items.find((x) => /bids/.test(x.label))?.owner).toBe('Chris Walker');
-    expect(r.items.find((x) => /Funding plan/.test(x.label))?.owner).toBe('Morgan Ellis');
+    const r = motionReadiness({ motion: { ...courts, status: 'open' }, decisions: decs, evidence: [], reserve, people, rules: { unresolved: [], status: 'eligible' } });
+    expect(r.items.find((x) => x.key === 'rules')!.state).toBe('met');
+    const open = r.items.filter((x) => x.state === 'missing' || x.state === 'not_confirmed');
+    expect(open.map((x) => x.key).sort()).toEqual(['bid_comparison', 'funding_plan', 'gm_recommendation']);
+    expect(r.items.find((x) => x.key === 'bid_comparison')!.label).toBe('Three bids attached');
+    expect(r.items.find((x) => x.key === 'bid_comparison')!.ownerRole).toBe('gm');
+    expect(r.items.find((x) => x.key === 'funding_plan')!.owner).toBe('Morgan Ellis (treasurer)');
   });
-  it('readiness: unknown reserve effect is unconfirmed, not assumed fine', () => {
-    const r = packetReadiness({ category: 'spend', amount_cents: 100, rulesUnresolved: [], rulesStatus: 'eligible', priorStep: null, bidsWanted: null, bids: 1, wantsRecommendation: false, hasRecommendation: false, fromReserve: true, floorGapCents: null, hasFundingPlan: false, owners: { gm: null, treasurer: null, secretary: null } });
-    expect(r.items.map((x) => x.state)).toEqual(['done', 'done', 'unconfirmed']);
+  it('readiness: three bid papers satisfy "three bids"; the GM and treasurer items stay open', () => {
+    const ev = [1, 2, 3].map((i) => ({ title: `Bid ${i}`, kind: 'bid' }));
+    const r = motionReadiness({ motion: { ...courts, status: 'open' }, decisions: decs, evidence: ev, reserve, people });
+    expect(r.items.find((x) => x.key === 'bid_comparison')!.state).toBe('met');
+    expect(r.items.filter((x) => x.state === 'not_confirmed').map((x) => x.key).sort()).toEqual(['funding_plan', 'gm_recommendation']);
+  });
+  it('readiness: unknown reserve effect is not confirmed, not assumed fine', () => {
+    const r = motionReadiness({ motion: { ...courts, status: 'open' }, decisions: decs, evidence: [], reserve: null, people });
+    expect(r.items.find((x) => x.key === 'funding')!.state).toBe('not_confirmed');
   });
   it('reads the date out of a minutes approval item', () => {
     expect(dateInTitle('Approve minutes of November 18, 2026')).toBe('2026-11-18');

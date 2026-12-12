@@ -2,6 +2,7 @@
 
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
+import { mappingConflict } from '@/lib/boardroom/usfrc';
 import { Button, ErrorLine, Field, inputCls, usd, useAct } from './ui';
 
 export function PeriodPicker({ periods, current }: { periods: { id: string; label: string }[]; current?: string }) {
@@ -34,14 +35,29 @@ export function BriefControls({ brief, periodId, can }: { brief: { id: string; s
 }
 
 type L = { id: string; account: string; statement: string; category: string | null; actual: number; budget: number | null; prior: number | null; source_ref?: string | null; source_text?: string | null; flags?: string[] | null };
-export function MappingTable({ lines, cats, canEdit, periodId }: { lines: L[]; cats: { key: string; label: string; kind: string }[]; canEdit: boolean; periodId: string }) {
+export function MappingTable({ lines, cats, canEdit, briefStatus }: { lines: L[]; cats: { key: string; label: string; kind: string }[]; canEdit: boolean; periodId: string; briefStatus: string | null }) {
   const { run, busy, error } = useAct();
   const [m, setM] = useState<Record<string, string>>({});
+  const [confirming, setConfirming] = useState(false);
   const [show, setShow] = useState<'all' | 'pl' | 'bs'>('pl');
-  const changed = Object.keys(m).length;
+  const catLabel = (k: string | null | undefined) => cats.find((c) => c.key === k)?.label ?? 'Unmapped';
+  // Only real changes count: picking the same category again is not a change.
+  const edits = lines.filter((l) => m[l.id] !== undefined && (m[l.id] || null) !== (l.category ?? null)).map((l) => ({ l, to: m[l.id] || null, conflict: mappingConflict(l.account, m[l.id] || null) }));
+  const changed = edits.length;
+  const conflicts = lines.filter((l) => mappingConflict(l.account, m[l.id] ?? l.category));
   const rows = lines.filter((l) => show === 'all' || l.statement === show);
+  async function save() {
+    if (await run('fin_map', { mappings: edits.map((x) => ({ id: x.l.id, category: x.to })), confirmed: true })) { setM({}); setConfirming(false); }
+  }
   return (
     <div>
+      {conflicts.length > 0 && (
+        <div className="mb-3 rounded-lg border-l-4 border-[#A24936] bg-[#FBF1EE] px-4 py-3 text-sm">
+          <p className="font-semibold">{conflicts.length} line{conflicts.length === 1 ? ' is' : 's are'} mapped to a different department than {conflicts.length === 1 ? 'its' : 'their'} name suggests.</p>
+          <ul className="mt-1 text-xs text-[#5C5A55]">{conflicts.map((l) => <li key={l.id}><b>{l.account}</b> ({usd(l.actual)}): {mappingConflict(l.account, m[l.id] ?? l.category)}</li>)}</ul>
+          <p className="mt-1 text-xs text-[#5C5A55]">Department results, the brief and Ask all use this mapping. Fix it below, or leave it if the line really belongs there.</p>
+        </div>
+      )}
       <div className="mb-2 flex gap-1 text-xs">{(['pl', 'bs', 'all'] as const).map((k) => <button key={k} onClick={() => setShow(k)} className={`rounded-full px-3 py-1 font-semibold ${show === k ? 'bg-[#0B1B2B] text-white' : 'bg-[#F1EEE8]'}`}>{k === 'pl' ? 'Income statement' : k === 'bs' ? 'Balance sheet' : 'All'}</button>)}</div>
       <div className="max-h-[480px] overflow-auto rounded-lg border border-[#EFE9DE]">
         <table className="w-full text-sm">
@@ -53,6 +69,7 @@ export function MappingTable({ lines, cats, canEdit, periodId }: { lines: L[]; c
                   {l.account}
                   {l.source_ref && <span className="block text-[11px] text-[#8A857B]" title={l.source_text ?? undefined}>{l.source_ref}</span>}
                   {l.flags?.map((x) => <span key={x} className="block text-[11px] text-[#8A5A00]">{x}</span>)}
+                  {mappingConflict(l.account, m[l.id] ?? l.category) && <span className="block text-[11px] font-semibold text-[#A24936]">Check the department: {mappingConflict(l.account, m[l.id] ?? l.category)}</span>}
                 </td>
                 <td className="px-3 py-1.5">
                   {canEdit ? (
@@ -70,8 +87,32 @@ export function MappingTable({ lines, cats, canEdit, periodId }: { lines: L[]; c
           </tbody>
         </table>
       </div>
-      {canEdit && changed > 0 && (
-        <Button className="mt-3" busy={!!busy} onClick={async () => { if (await run('fin_map', { mappings: Object.entries(m).map(([id, category]) => ({ id, category })) }, { refresh: false })) { await run('brief_build', { period_id: periodId }); setM({}); } }}>Save {changed} mapping{changed === 1 ? '' : 's'} &amp; rebuild brief</Button>
+      {canEdit && changed > 0 && !confirming && (
+        <div className="mt-3 flex gap-2">
+          <Button onClick={() => setConfirming(true)}>Review {changed} mapping change{changed === 1 ? '' : 's'}</Button>
+          <Button kind="ghost" onClick={() => setM({})}>Undo</Button>
+        </div>
+      )}
+      {canEdit && changed > 0 && confirming && (
+        <div className="mt-3 rounded-lg border-l-4 border-[#C9962E] bg-[#FFFBF2] px-4 py-3 text-sm">
+          <p className="font-semibold">Confirm {changed === 1 ? 'this change' : `these ${changed} changes`}</p>
+          <ul className="mt-1 space-y-1">
+            {edits.map((x) => (
+              <li key={x.l.id}><b>{x.l.account}</b> ({usd(x.l.actual)}): {catLabel(x.l.category)} → {catLabel(x.to)}
+                {x.conflict && <span className="block text-xs font-semibold text-[#A24936]">{x.conflict}</span>}
+              </li>
+            ))}
+          </ul>
+          <p className="mt-2 text-[#5C5A55]">
+            {briefStatus && briefStatus !== 'draft'
+              ? `The Treasurer’s Brief for this period is ${briefStatus === 'approved' ? 'approved' : 'in management review'}. Saving sends it back to draft and rebuilds it from the new mapping. Directors, the board packet and AI assistants stop seeing it until the treasurer approves it again.`
+              : 'Saving rebuilds the draft Treasurer’s Brief from the new mapping.'}
+          </p>
+          <div className="mt-2 flex gap-2">
+            <Button busy={!!busy} onClick={save}>{briefStatus === 'approved' ? 'Confirm, reopen and rebuild the brief' : 'Confirm and rebuild the brief'}</Button>
+            <Button kind="ghost" onClick={() => setConfirming(false)}>Keep editing</Button>
+          </div>
+        </div>
       )}
       <ErrorLine error={error} />
     </div>

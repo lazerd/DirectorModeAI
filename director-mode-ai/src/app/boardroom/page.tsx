@@ -3,14 +3,14 @@ import LeadForm from '@/components/boardroom/LeadForm';
 
 export const metadata = {
   title: 'ClubMode Boardroom: software for private club boards',
-  description: 'Your club board’s bylaws, votes, decisions and finances in one place. Any director can ask a question and get the answer from your own bylaws. $99 a month for the whole board.',
+  description: 'Your club board’s bylaws, votes, decisions and finances in one place. Directors and the GM ask questions and see the records behind every answer. $99 a month for the whole board.',
   openGraph: { title: 'ClubMode Boardroom', description: 'Software for private club boards. Know the rules, vote properly, see money trouble coming.' },
 };
 
 const PROBLEMS = [
   {
     pain: 'Every two years, a new board that doesn’t know the rules.',
-    fix: 'Any director asks a question in plain English and gets the answer straight from your bylaws, with the exact sentence quoted.',
+    fix: 'Any director or your GM asks a question in plain English. The answer quotes the exact sentence from your bylaws or minutes, so anyone can check it.',
   },
   {
     pain: 'Big decisions made by reply-all email.',
@@ -45,14 +45,14 @@ export default function Landing() {
 
         <div className="mx-auto grid max-w-6xl items-center gap-12 px-6 pb-24 pt-14 lg:grid-cols-[1.1fr_1fr]">
           <div>
-            <p className="font-br-serif text-xl text-[#D8BE8C]">Boards change. Your club remembers.</p>
-            <h1 className="mt-3 font-br-serif text-5xl font-semibold leading-[1.05] sm:text-6xl">Software for your club’s board of directors.</h1>
-            <p className="mt-6 max-w-xl text-xl leading-relaxed text-white/80">Your bylaws, votes, decisions and finances in one place. Any director can ask a question and get the right answer, straight from your own rules.</p>
+            <p className="text-sm font-semibold text-[#D8BE8C]">Governance software for private clubs</p>
+            <h1 className="mt-3 font-br-serif text-5xl font-semibold leading-[1.05] sm:text-6xl">Boards change. Your club remembers.</h1>
+            <p className="mt-6 max-w-xl text-xl leading-relaxed text-white/80">Give every director and your general manager instant access to your club’s bylaws, past decisions and financial history. Connect your own ChatGPT or Claude, or ask right inside Boardroom. Every answer shows the records behind it.</p>
             <div className="mt-9 flex flex-wrap gap-3">
               <Link href="/boardroom/demo" className="rounded-lg bg-[#B08D57] px-6 py-3.5 text-lg font-semibold hover:bg-[#9A7843] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white">Try the demo board</Link>
-              <a href="#start" className="rounded-lg px-6 py-3.5 text-lg font-semibold ring-1 ring-white/30 hover:bg-white/5">Get started</a>
+              <Link href="/boardroom/start" className="rounded-lg px-6 py-3.5 text-lg font-semibold ring-1 ring-white/30 hover:bg-white/5">Get started</Link>
             </div>
-            <p className="mt-5 text-sm text-white/60">$99 a month for the whole board. No signup needed for the demo.</p>
+            <p className="mt-5 text-sm text-white/60">$99 a month for your entire board. No signup needed to explore.</p>
           </div>
 
           <div className="rounded-2xl bg-white p-6 text-[#0B1B2B] shadow-2xl">
@@ -60,7 +60,7 @@ export default function Landing() {
             <p className="mt-2 ml-auto w-fit max-w-[90%] rounded-2xl rounded-br-sm bg-[#0B1B2B] px-4 py-2.5 text-[15px] text-white">Can the board raise dues 6% next year on its own?</p>
             <p className="mt-4 text-sm text-[#7A766C]">Boardroom answers</p>
             <div className="mt-2 rounded-2xl rounded-tl-sm border border-[#E4DDD0] p-4 text-[15px]">
-              <p className="leading-relaxed"><strong>No.</strong> The board can raise dues up to 5% a year on its own. A 6% increase needs a majority vote of the members.</p>
+              <p className="leading-relaxed"><strong>No.</strong> The board can raise dues by up to 5% a year on its own. A 6% increase needs the approval of “a majority of the votes cast by the Regular Members,” at a meeting of members or by written ballot.</p>
               <figure className="mt-3 rounded-lg bg-[#FBF9F5] px-3 py-2.5">
                 <blockquote className="font-br-serif text-[14px] italic leading-snug">“The Board may increase the annual dues for Regular Memberships by not more than five percent (5%) in any fiscal year. Any larger increase requires the approval of a majority of the votes cast by the Regular Members, at a meeting of members or by written ballot.”</blockquote>
                 <figcaption className="mt-1 text-xs text-[#7A766C]">Quoted word for word from the bylaws (sample club, Section 3.3)</figcaption>

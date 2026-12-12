@@ -13,12 +13,13 @@
 
 export const MIN_COHORT = 15;
 
-export type BenchRow = { ein: string; tax_year: number; name: string; state: string | null; club_type: string | null; revenue: number | null; expenses: number | null; assets: number | null; liabilities: number | null; net_assets: number | null; program_revenue: number | null; investment_income: number | null; salaries: number | null; payroll_tax: number | null; mortgage: number | null };
+export type BenchRow = { ein: string; tax_year: number; name: string; state: string | null; club_type: string | null; revenue: number | null; expenses: number | null; assets: number | null; liabilities: number | null; net_assets: number | null; program_revenue: number | null; investment_income: number | null; salaries: number | null; payroll_tax: number | null; mortgage: number | null; filing_url?: string | null };
 
 export const TYPE_LABEL: Record<string, string> = { swim_tennis: 'Swim, tennis & recreation clubs', tennis: 'Tennis & racquet clubs', golf_country: 'Golf & country clubs', yacht: 'Yacht clubs', athletic: 'Athletic & city clubs', other: 'Other social clubs' };
 
 export function classifyClub(name: string): string {
   const n = name.toLowerCase();
+  if (/\bnud(e|ist)|naturist/.test(n)) return 'other'; // "recreation" in a naturist club's name isn't a swim club
   if (/yacht|sailing|boat|marina/.test(n)) return 'yacht';
   if (/golf|country club|\bcc\b|links/.test(n)) return 'golf_country';
   if (/swim|aquatic|pool/.test(n) && /tennis|racquet/.test(n)) return 'swim_tennis';
@@ -30,6 +31,13 @@ export function classifyClub(name: string): string {
 
 /** ProPublica's page for a club, which lists each filing with the full return. */
 export const filingUrl = (ein: string) => `https://projects.propublica.org/nonprofits/organizations/${ein.replace(/\D/g, '')}`;
+
+/** The exact return a row was read from (ProPublica's copy of that filing) when we have it, else the club's page. */
+export const returnLink = (r: Pick<BenchRow, 'ein' | 'filing_url'>) => ({ url: r.filing_url || filingUrl(r.ein), exact: !!r.filing_url });
+
+/** Default recency: each club's latest return must be for one of the last 3 tax years. */
+export const RECENT_YEARS = 3;
+export const recentFrom = (years = RECENT_YEARS, now = new Date()) => now.getFullYear() - years;
 
 type Ratio = {
   id: string; label: string; f: (r: BenchRow) => number | null; fmt: 'pct' | 'usd'; better: 'higher' | 'lower' | 'neither'; note: string;
@@ -107,12 +115,14 @@ export function universeCounts(rows: BenchRow[]): UniverseCounts {
 }
 
 export type PeerStat = { id: string; label: string; fmt: 'pct' | 'usd'; note: string; definition: string; context: string; better: string; n: number; missing: number; p25: number | null; median: number | null; p75: number | null; club: number | null; percentile: number | null };
-export type PeerRef = { ein: string; name: string; state: string | null; tax_year: number; url: string };
+export type PeerRef = { ein: string; name: string; state: string | null; tax_year: number; url: string; exact: boolean };
 
-export function peerStats(rows: BenchRow[], club: BenchRow | null, opts: { type?: string | null; revenueBand?: [number, number] | null; states?: string[] | null }) {
+export function peerStats(rows: BenchRow[], club: BenchRow | null, opts: { type?: string | null; revenueBand?: [number, number] | null; states?: string[] | null; minYear?: number | null }) {
   const universe = peerUniverse(rows);
-  const excluded = { self: 0, type: 0, area: 0, size: 0 };
+  const excluded = { self: 0, old: 0, type: 0, area: 0, size: 0 };
   let peers = universe.filter((r) => (r.ein === club?.ein ? (excluded.self++, false) : true));
+  // A club whose latest return is older than the cutoff is left out, not compared on an old year.
+  if (opts.minYear) peers = peers.filter((r) => (r.tax_year >= opts.minYear! ? true : (excluded.old++, false)));
   if (opts.type) peers = peers.filter((r) => (r.club_type === opts.type ? true : (excluded.type++, false)));
   if (opts.states?.length) peers = peers.filter((r) => (!!r.state && opts.states!.includes(r.state) ? true : (excluded.area++, false)));
   if (opts.revenueBand) peers = peers.filter((r) => (r.revenue! >= opts.revenueBand![0] && r.revenue! <= opts.revenueBand![1] ? true : (excluded.size++, false)));
@@ -129,6 +139,6 @@ export function peerStats(rows: BenchRow[], club: BenchRow | null, opts: { type?
       club: v, percentile: ok && v != null ? xs.filter((x) => x <= v).length / xs.length : null,
     };
   });
-  const list: PeerRef[] = suppressed ? [] : peers.map((p) => ({ ein: p.ein, name: p.name, state: p.state, tax_year: p.tax_year, url: filingUrl(p.ein) })).sort((a, b) => a.name.localeCompare(b.name));
+  const list: PeerRef[] = suppressed ? [] : peers.map((p) => ({ ein: p.ein, name: p.name, state: p.state, tax_year: p.tax_year, ...returnLink(p) })).sort((a, b) => a.name.localeCompare(b.name));
   return { n: peers.length, unique: new Set(peers.map((p) => p.ein)).size, universe: universe.length, excluded, years, suppressed, stats, peers: list };
 }

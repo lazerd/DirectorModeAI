@@ -15,7 +15,7 @@ const STATUS: Record<string, [string, string]> = {
   supported: ['green', 'Backed by your records'], partial: ['amber', 'Partly established'], not_found: ['gray', 'Not in your records'], review_required: ['amber', 'Secretary or counsel should confirm'],
   restricted: ['gray', 'Restricted record'],
 };
-const KIND: Record<string, string> = { bylaws: 'Governing document', decision: 'Decision', minutes: 'Approved minutes', finance: 'Financials', business: 'Current board business' };
+const KIND: Record<string, string> = { bylaws: 'Governing document', statute: 'State law (ClubMode summary, not the official text)', decision: 'Decision', minutes: 'Approved minutes', finance: 'Financials', business: 'Current board business', packet: 'Board packet' };
 
 export default function AskClient({ initialQ, history }: { initialQ: string; history: { q: string; a: Answer }[] }) {
   const [turns, setTurns] = useState<Turn[]>(history);

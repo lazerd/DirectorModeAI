@@ -3,18 +3,19 @@ import { cookies } from 'next/headers';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { AS_COOKIE, ORG_COOKIE, audit, getSession, votingDirectors, type Session } from '@/lib/boardroom/access';
 import { askTheClub } from '@/lib/boardroom/ask';
-import { castVote, closeMotion, nudgeNonVoters, preflightFor, recordLegalReview, recordRoomVote } from '@/lib/boardroom/motions';
+import { castVote, closeMotion, closeReadinessAssignments, nudgeNonVoters, preflightFor, recordLegalReview, recordRoomVote } from '@/lib/boardroom/motions';
 import { mustBeRestricted } from '@/lib/boardroom/preflight';
 import { meetingStarted } from '@/lib/boardroom/voting';
 import { committeeRecommendation, draftMinutes, extractDecisions, extractRules, memberCommunication, onboardingBrief, suggestCategory } from '@/lib/boardroom/generate';
 import { parseSections } from '@/lib/boardroom/sections';
-import { importFinancials } from '@/lib/boardroom/finImport';
-import { buildBrief, capitalSnapshot } from '@/lib/boardroom/brief';
+import { importFinancials, revisionDiff } from '@/lib/boardroom/finImport';
+import { buildBrief, capitalSnapshot, remapLines } from '@/lib/boardroom/brief';
 import { fundingScenario, reservePlan } from '@/lib/boardroom/reserve';
 import { ROLE_LABEL } from '@/lib/boardroom/access';
 import { isPlatformOwnerEmail } from '@/lib/platformOwner';
 import { sendInvite } from '@/lib/boardroom/onboarding';
 import { DEMO_VISITOR_OPS, demoNotSavedMessage } from '@/lib/boardroom/demo/sample';
+import { isSharedDemoEmail } from '@/lib/boardroom/demo/principal';
 
 /** Switched off on the demo board for everyone but the platform owner. (Visitors are limited further by DEMO_VISITOR_OPS below.) */
 const DEMO_LOCKED = new Set(['person_save', 'person_invite','role_end', 'doc_upload', 'rules_extract', 'rule_verify', 'reserve_settings', 'fin_import', 'fin_map', 'brief_stage', 'component_save', 'decision_status']);
@@ -59,7 +60,7 @@ const OPS: Record<string, Handler> = {
   /* ---------- motions ---------- */
   async motion_suggest(s, b) { return suggestCategory(String(b.title ?? ''), String(b.body ?? '')); },
   async motion_preflight(s, b) {
-    return preflightFor(s.org.id, { category: b.category, amount_cents: cents(b.amount), params: { dues_pct: b.dues_pct === '' || b.dues_pct == null ? null : Number(b.dues_pct) }, method: b.method });
+    return preflightFor(s.org.id, { category: b.category, amount_cents: cents(b.amount), params: { dues_pct: b.dues_pct === '' || b.dues_pct == null ? null : Number(b.dues_pct) }, method: b.method, title: b.title ?? null, body: b.body ?? null });
   },
   async motion_create(s, b) {
     need(s.can.vote || s.can.manage || s.can.gm, 'Only directors, the secretary or the GM can propose motions.');
@@ -69,7 +70,7 @@ const OPS: Record<string, Handler> = {
     const forced = mustBeRestricted(b.category);
     if (forced) need(s.can.restricted, 'Member discipline is handled in executive session. Ask the president or secretary to propose it.');
     const params = { dues_pct: b.dues_pct === '' || b.dues_pct == null ? null : Number(b.dues_pct), rationale: b.rationale || null, ...(forced ? { discipline: true, no_ai: true } : {}) };
-    const pf = await preflightFor(s.org.id, { category: b.category, amount_cents: cents(b.amount), params, method: b.method });
+    const pf = await preflightFor(s.org.id, { category: b.category, amount_cents: cents(b.amount), params, method: b.method, title: b.title ?? null, body: b.body ?? null });
     const { data, error } = await db.from('br_motions').insert({
       org_id: s.org.id, meeting_id: b.meeting_id || null, title: String(b.title).slice(0, 200), body: String(b.body).slice(0, 5000),
       category: b.category, amount_cents: cents(b.amount), method: b.method, status: 'draft', preflight: pf, params,
@@ -88,7 +89,7 @@ const OPS: Record<string, Handler> = {
     if (!['draft', 'open'].includes(m.status)) throw new Error('Only draft or open motions can be amended.');
     const version = m.version + 1;
     await db.from('br_motion_versions').insert({ motion_id: m.id, version, title: b.title, body: b.body, amount_cents: cents(b.amount), created_by: s.person.id || null });
-    const pf = await preflightFor(s.org.id, { category: m.category, amount_cents: cents(b.amount), params: m.params, method: m.method });
+    const pf = await preflightFor(s.org.id, { category: m.category, amount_cents: cents(b.amount), params: m.params, method: m.method, title: b.title ?? null, body: b.body ?? null });
     await db.from('br_motions').update({ title: b.title, body: b.body, amount_cents: cents(b.amount), version, preflight: pf }).eq('id', m.id);
     await audit(s, 'motion_amended', m.id, { version, note: 'Earlier votes stay as history; directors vote again on the new text.' });
     return { version };
@@ -125,6 +126,7 @@ const OPS: Record<string, Handler> = {
     if (m!.status === 'withdrawn') return { ok: true, duplicate: true };
     if (!['draft', 'open'].includes(m!.status)) throw new Error('A decided motion can’t be withdrawn. Rescind or amend it by a new motion.');
     await db.from('br_motions').update({ status: 'withdrawn', decided_at: new Date().toISOString() }).eq('id', b.id).in('status', ['draft', 'open']);
+    await closeReadinessAssignments(b.id, 'Closed when the motion was withdrawn.');
     await audit(s, 'motion_withdrawn', b.id);
     return { ok: true };
   },
@@ -381,12 +383,8 @@ const OPS: Record<string, Handler> = {
     if (dup && !b.revise) return { duplicate: { id: dup.id, label: dup.label, revision: dup.revision ?? 1, status: dup.status, imported_at: dup.created_at } };
     if (dup) {
       const { data: old } = await db.from('br_fin_lines').select('account, statement, category, mapping_approved, actual_cents, budget_cents, prior_cents').eq('period_id', dup.id);
-      const key = (l: { account: string; statement: string }) => `${l.statement}|${l.account.toLowerCase()}`;
+      const { changed, added, removed, key } = revisionDiff(old ?? [], parsed.lines);
       const before = new Map((old ?? []).map((l) => [key(l), l]));
-      const after = new Map(parsed.lines.map((l) => [key(l), l]));
-      const changed = parsed.lines.filter((l) => { const o = before.get(key(l)); return o && (Number(o.actual_cents) !== l.actual_cents || (o.budget_cents == null ? null : Number(o.budget_cents)) !== l.budget_cents || (o.prior_cents == null ? null : Number(o.prior_cents)) !== l.prior_cents); }).map((l) => ({ account: l.account, before: Number(before.get(key(l))!.actual_cents), after: l.actual_cents }));
-      const added = parsed.lines.filter((l) => !before.has(key(l))).map((l) => l.account);
-      const removed = (old ?? []).filter((l) => !after.has(key(l))).map((l) => l.account);
       const revision = (dup.revision ?? 1) + 1;
       await db.from('br_fin_lines').delete().eq('period_id', dup.id).eq('org_id', s.org.id);
       await db.from('br_fin_lines').insert(parsed.lines.map((l) => {
@@ -405,9 +403,10 @@ const OPS: Record<string, Handler> = {
   },
   async fin_map(s, b) {
     need(s.can.treasurer || s.can.manage);
-    const db = getSupabaseAdmin();
-    for (const m of (b.mappings ?? []) as { id: string; category: string | null }[]) await db.from('br_fin_lines').update({ category: m.category || null, mapping_approved: true }).eq('id', m.id).eq('org_id', s.org.id);
-    return { ok: true };
+    // Confirmation required; an approved brief goes back to draft and is rebuilt (brief.ts remapLines).
+    const r = await remapLines(s.org.id, s.person.name || s.email, ((b.mappings ?? []) as { id: string; category: string | null }[]).slice(0, 500), b.confirmed === true);
+    if (r.changes.length) await audit(s, 'fin_mapping_changed', undefined, { changes: r.changes, briefs_reopened: r.reopened });
+    return { ok: true, ...r };
   },
   async brief_build(s, b) { need(s.can.treasurer || s.can.manage); return { id: await buildBrief(s.org.id, b.period_id) }; },
   async brief_stage(s, b) {
@@ -486,6 +485,7 @@ const OPS: Record<string, Handler> = {
     const db = getSupabaseAdmin();
     const email = String(b.email ?? '').trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Enter a valid email.');
+    if (isSharedDemoEmail(email)) throw new Error('That’s the sample club’s shared demo login. Use the person’s own email.');
     const { data: p } = await db.from('br_people').upsert({ org_id: s.org.id, email, name: String(b.name).trim() }, { onConflict: 'org_id,email' }).select('id').single();
     if (b.role) await db.from('br_roles').insert({ org_id: s.org.id, person_id: p!.id, role: b.role, voting: ['president', 'vice_president', 'secretary', 'treasurer', 'director'].includes(b.role), committee: b.committee || null, term_start: b.term_start || new Date().toISOString().slice(0, 10), term_end: b.term_end || null });
     await audit(s, 'person_saved', p!.id, { role: b.role });

@@ -62,7 +62,7 @@ export function PollCard({ poll, canAnswer, canManage, voters }: { poll: any; ca
  * "Take your boardroom with you." Shown on Home until the person connects their own AI or says not now.
  * Dismissal is stored per person (and in this browser, for sample-club visitors who share a login).
  */
-export function ConnectCard({ club }: { club: string }) {
+export function ConnectCard({ club, demo = false }: { club: string; demo?: boolean }) {
   const [hidden, setHidden] = useState(false);
   useEffect(() => { try { if (localStorage.getItem('br_connect_card_dismissed')) setHidden(true); } catch { /* private mode */ } }, []);
   if (hidden) return null;
@@ -74,12 +74,14 @@ export function ConnectCard({ club }: { club: string }) {
   return (
     <section aria-label="Connect your AI assistant" className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#E3D2B0] bg-[#FBF6EC] px-5 py-4">
       <div className="max-w-xl">
-        <p className="font-br-serif text-lg font-semibold">Take your boardroom with you: connect ChatGPT or Claude</p>
-        <p className="text-sm text-[#5C5A55]">Ask your own AI assistant about {club.replace(' (Sample)', '')}’s bylaws, decisions and next meeting, wherever you are. Optional: everything also works right here in Boardroom.</p>
+        <p className="font-br-serif text-lg font-semibold">Take your boardroom with you: {demo ? 'ChatGPT or Claude' : 'connect ChatGPT or Claude'}</p>
+        <p className="text-sm text-[#5C5A55]">{demo
+          ? 'On your own club, each director can ask their own AI assistant about the bylaws, decisions and next meeting, wherever they are. See an example conversation with the sample club’s records.'
+          : <>Ask your own AI assistant about {club}’s bylaws, decisions and next meeting, wherever you are. Optional: everything also works right here in Boardroom.</>}</p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <Link href="/boardroom/app/connect#chatgpt" className="rounded-lg bg-[#0B1B2B] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#1A2F45]">Connect ChatGPT</Link>
-        <Link href="/boardroom/app/connect#claude" className="rounded-lg bg-[#0B1B2B] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#1A2F45]">Connect Claude</Link>
+        <Link href="/boardroom/app/connect#chatgpt" className="rounded-lg bg-[#0B1B2B] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#1A2F45]">{demo ? 'See how ChatGPT works' : 'Connect ChatGPT'}</Link>
+        <Link href="/boardroom/app/connect#claude" className="rounded-lg bg-[#0B1B2B] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#1A2F45]">{demo ? 'See how Claude works' : 'Connect Claude'}</Link>
         <button type="button" onClick={dismiss} className="px-2 text-sm text-[#7A766C] underline hover:text-[#0B1B2B]">Not now</button>
       </div>
     </section>

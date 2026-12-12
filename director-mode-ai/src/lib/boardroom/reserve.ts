@@ -274,7 +274,8 @@ export function reservePlan(cs: Component[], s: ReserveSettings, planYear: numbe
     `Starting cash on January 1, ${planYear}: ${usdText(startCash)} (reserve cash ${usdText(s.reserve_cents)}${asOf ? ` as of ${asOf}` : ''} less ${usdText(s.committed_cents)} already committed). Assumes no other reserve spending or deposits before then.`,
     `Contributions arrive during each year, the first in January ${planYear}. A one-time assessment is collected before the first ${planYear} project is paid.`,
     `Interest: ${s.interest_pct}% on the balance at the start of each year. Construction inflation: ${s.inflation_pct}% a year from each estimate's cost year. A quote is a fixed price and is not inflated.`,
-    `Each year's closing balance is tested against the ${usdText(floor)} floor. Spending within a year is not timed: if a project is paid before that year's contributions arrive, cash dips lower during the year.`,
+    `Each year's closing balance is tested against the ${usdText(floor)} floor. That is a year-end test only: if a project is paid before that year's contributions arrive, cash dips lower during the year. The month-by-month view covers the next 24 months.`,
+    `A one-time assessment is counted from January 1 of ${planYear}, so in this year-end table it earns a full year of interest. It only does that if it is actually collected in early January and stays in the account.`,
     quote ? (quoteComp ? `The ${usdText(quote.cents)} quote replaces the ${quoteComp.name} estimate, so it is counted once.` : `The ${usdText(quote.cents)} quote is not linked to a component, so it is added on top of the scheduled work in ${planYear}.`) : '',
   ].filter(Boolean);
 
@@ -327,4 +328,87 @@ export function guessQuoteComponent(cs: Component[], quoteCents: number, name?: 
     if (hit) return hit.id;
   }
   return null;
+}
+
+
+/* ---------- Month by month: the first 24 months ---------- */
+
+export const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+/** "March 2027" (or "Mar 2027") anywhere in a quote, motion or cost note → { year, month }. */
+export function parseMonthYear(text?: string | null): { year: number; month: number } | null {
+  const m = String(text ?? '').match(/\b(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\.?\s+(20\d\d)\b/i);
+  if (!m) return null;
+  return { year: Number(m[2]), month: MONTHS.findIndex((x) => x.toLowerCase().startsWith(m[1].toLowerCase())) + 1 };
+}
+
+export type MonthTiming = {
+  /** When each project is paid, keyed by component id, or 'quote' for the quoted project. Anything not listed is assumed paid in January of its year, the most cautious case. */
+  paymentMonths?: Record<string, { year: number; month: number } | null | undefined>;
+  /** Month (1–12) of the plan year a one-time assessment is collected. Default January. */
+  assessmentMonth?: number;
+};
+export type MonthRow = {
+  year: number; month: number; label: string; start: number; assessment: number; contribution: number; interest: number; spend: number;
+  items: { name: string; cents: number; known: boolean }[];
+  /** Lowest point in the month: after any project is paid, before that month's contribution and interest arrive. */
+  low: number; end: number; below: boolean;
+};
+export type MonthlyCheck = {
+  rows: MonthRow[]; floor: number; lowest: MonthRow | null; below: MonthRow[]; passes: boolean;
+  /** Every project payment month in the window is known (from a quote, motion or cost note). Contribution receipts are always an assumption. */
+  resolved: boolean; unresolved: string[]; notes: string[];
+};
+
+/**
+ * Re-time the first 24 months of a year-end projection month by month, to test a floor that must
+ * hold "at all times". Same rows, same totals: contributions arrive as annual ÷ 12 each month (any
+ * rounding in the last month), the assessment in its month, each project in its payment month
+ * (January if unknown), and interest monthly at the annual rate ÷ 12 on the balance at the start of
+ * the month (after any assessment). Within a month the project is paid before that month's
+ * contribution arrives, so the low point is never flattered.
+ */
+export function monthlyProjection(rows: YearRow[], s: Pick<ReserveSettings, 'interest_pct' | 'floor_cents'>, startCash: number, timing: MonthTiming = {}, months = 24): MonthlyCheck {
+  const rate = Number(s.interest_pct) / 100 / 12;
+  const floor = s.floor_cents;
+  const aMonth = Math.min(12, Math.max(1, Math.round(timing.assessmentMonth ?? 1)));
+  const out: MonthRow[] = [];
+  const unresolved: string[] = [];
+  let bal = startCash;
+  for (let i = 0; i < months; i++) {
+    const yr = rows[Math.floor(i / 12)];
+    if (!yr) break;
+    const month = (i % 12) + 1;
+    const share = Math.floor(yr.contribution / 12);
+    const contribution = month === 12 ? yr.contribution - share * 11 : share;
+    const assessment = month === aMonth ? yr.oneTime : 0;
+    const items: MonthRow['items'] = [];
+    for (const x of yr.spends) {
+      const isQuote = x.basis.startsWith('Contractor quote');
+      const when = (isQuote ? timing.paymentMonths?.quote : null) ?? (x.componentId ? timing.paymentMonths?.[x.componentId] : null);
+      const known = !!when && when.year === yr.year;
+      const pay = known ? when!.month : 1;
+      if (pay !== month) continue;
+      items.push({ name: x.name, cents: x.cents, known });
+      if (!known) unresolved.push(`${x.name} (${usdText(x.cents)}, ${yr.year}): payment month not known, so it is assumed paid in January ${yr.year}, the most cautious case.`);
+    }
+    const spend = items.reduce((a, x) => a + x.cents, 0);
+    const start = bal;
+    const interest = Math.round(Math.max(0, start + assessment) * rate);
+    const low = start + assessment - spend;
+    bal = low + contribution + interest;
+    out.push({ year: yr.year, month, label: `${MONTHS[month - 1].slice(0, 3)} ${yr.year}`, start, assessment, contribution, interest, spend, items, low, end: bal, below: Math.min(low, bal) < floor });
+  }
+  let lowest: MonthRow | null = null;
+  for (const r of out) if (!lowest || Math.min(r.low, r.end) < Math.min(lowest.low, lowest.end)) lowest = r;
+  const below = out.filter((r) => r.below);
+  const a = rows[0]?.oneTime ?? 0;
+  const notes = [
+    'Contributions are assumed to arrive evenly, one twelfth of the annual amount each month. Actual receipt dates are not on file: if dues are billed quarterly or annually, cash is lower before each billing.',
+    a > 0 ? (aMonth === 1
+      ? `The ${usdText(a)} assessment is collected in January. It earns interest only while it stays in the account: once the project is paid, only what is left earns interest. The year-end table gives it a full year of interest (${usdText(Math.round(a * Number(s.interest_pct) / 100))}).`
+      : `The ${usdText(a)} assessment is collected in ${MONTHS[aMonth - 1]}, so it earns ${13 - aMonth} months of interest at most, not the full year the year-end table gives it.`) : '',
+    'Interest is credited monthly here and yearly in the year-end table, so the two December balances differ slightly.',
+  ].filter(Boolean);
+  return { rows: out, floor, lowest, below, passes: below.length === 0, resolved: unresolved.length === 0, unresolved: Array.from(new Set(unresolved)), notes };
 }

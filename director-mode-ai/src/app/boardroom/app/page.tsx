@@ -26,7 +26,9 @@ export default async function Home() {
   const iVote = voters.some((v) => v.id === s.person.id);
   const open = await Promise.all((motions ?? []).filter((m) => !m.restricted || s.can.restricted).map(async (m) => {
     const t = await tallyFor(m.id, m.version, m.method);
-    return { ...m, meetingStartsAt: (m.br_meetings as any)?.starts_at as string | undefined, votedCount: t.voted.size, iVoted: t.voted.has(s.person.id) };
+    // At a meeting, responses before the vote is recorded are advance indications, not votes. Written consent is a real vote.
+    const advance = m.method !== 'written_consent' && !!m.meeting_id;
+    return { ...m, advance, meetingStartsAt: (m.br_meetings as any)?.starts_at as string | undefined, votedCount: t.voted.size, iVoted: t.voted.has(s.person.id) };
   }));
   const today = todayISO();
   const mine = (actions ?? []).filter((a) => a.owner_id === s.person.id);
@@ -40,6 +42,8 @@ export default async function Home() {
   }));
   const next = meetings?.[0];
   const needMe = open.filter((m) => iVote && !m.iVoted);
+  const needVote = needMe.filter((m) => !m.advance);
+  const needRead = needMe.filter((m) => m.advance);
   const onDocket = next ? open.filter((m) => m.meeting_id === next.id) : [];
   const elsewhere = open.filter((m) => !onDocket.includes(m));
   const when = next ? meetingParts(next.starts_at) : null;
@@ -62,9 +66,27 @@ export default async function Home() {
         <p className="font-br-serif text-[15px] text-[#8A6A3A]">{s.org.name}</p>
         <h1 className="mt-0.5 font-br-serif text-[34px] font-semibold leading-tight">Good {greeting()}{s.person.id ? `, ${s.person.name.split(' ')[0]}` : ''}.</h1>
         <p className="mt-1 text-[#5C5A55]">
-          {needMe.length ? <><b className="text-[#0B1B2B]">{needMe.length} vote{needMe.length === 1 ? '' : 's'} waiting on you.</b> </> : 'You’re caught up on votes. '}
+          {/* Directors vote; the GM and other non-voting roles see what the board is waiting on from them instead. */}
+          {iVote ? (
+            <>
+              {needVote.length ? <><b className="text-[#0B1B2B]">{needVote.length} vote{needVote.length === 1 ? '' : 's'} waiting on you.</b> </> : null}
+              {needRead.length ? <><b className="text-[#0B1B2B]">{needRead.length} motion{needRead.length === 1 ? '' : 's'} to read before the meeting.</b> </> : null}
+              {needMe.length ? null : 'You’re caught up on votes. '}
+            </>
+          ) : (mine.length ? <><b className="text-[#0B1B2B]">{mine.length} item{mine.length === 1 ? '' : 's'} the board is waiting on from you.</b> </> : 'Nothing is assigned to you right now. ')}
           {when ? `The board meets ${when.rel.toLowerCase()}.` : 'No meeting is scheduled.'}
         </p>
+        {!iVote && mine.length > 0 && (
+          <ul className="mt-3 space-y-1.5">
+            {mine.slice(0, 4).map((a) => (
+              <li key={a.id} className="flex flex-wrap items-baseline gap-x-2 text-[15px]">
+                <Link href="/boardroom/app/actions" className="font-semibold text-[#0B1B2B] hover:underline">{a.title}</Link>
+                {a.due_date && <span className={`text-sm ${a.due_date < today ? 'font-semibold text-[#8E3A28]' : 'text-[#7A766C]'}`}>{a.due_date < today ? 'overdue, was due' : 'due'} {fmtDate(a.due_date)}</span>}
+              </li>
+            ))}
+            {mine.length > 4 && <li><Link href="/boardroom/app/actions" className="text-sm font-semibold text-[#7A5C2E] hover:underline">See all {mine.length}</Link></li>}
+          </ul>
+        )}
       </header>
 
       {next && when ? (
@@ -96,7 +118,7 @@ export default async function Home() {
                           <Link href={`/boardroom/app/motions/${m.id}`} className="font-semibold hover:underline">{m.title}{m.amount_cents ? <span className="font-normal text-white/65">, {usd(m.amount_cents)}</span> : null}</Link>
                           <span className="text-xs text-white/60">{m.votedCount} of {voters.length} advance indications (not votes){iVote ? (m.iVoted ? ', including yours' : '') : ''}</span>
                         </div>
-                        <SeatPips voted={m.votedCount} total={voters.length} dark className="mt-2.5" />
+                        <SeatPips voted={m.votedCount} total={voters.length} advance={m.advance} dark className="mt-2.5" />
                         {iVote && !m.iVoted && <Link href={`/boardroom/app/motions/${m.id}`} className="mt-3 inline-block text-sm font-semibold text-[#E6D0A6] hover:underline">Read the motion</Link>}
                       </li>
                     ))}
@@ -110,7 +132,7 @@ export default async function Home() {
         <Empty>No meeting is scheduled. The secretary can add one under Meetings &amp; Minutes.</Empty>
       )}
 
-      {showConnect && <ConnectCard club={s.org.name} />}
+      {showConnect && <ConnectCard club={s.org.name} demo={s.org.is_demo} />}
 
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="lg:col-span-2"><AskBox /></div>
@@ -121,10 +143,10 @@ export default async function Home() {
                 <li key={m.id}>
                   <div className="flex items-start justify-between gap-3">
                     <Link href={`/boardroom/app/motions/${m.id}`} className="text-sm font-semibold leading-snug hover:underline">{m.title}</Link>
-                    {iVote && (m.iVoted ? <Badge tone="green">Voted</Badge> : <Link href={`/boardroom/app/motions/${m.id}`} className="shrink-0 rounded-lg bg-[#0B1B2B] px-3 py-1 text-xs font-semibold text-white">Vote</Link>)}
+                    {iVote && (m.iVoted ? <Badge tone="green">{m.advance ? 'Indicated' : 'Voted'}</Badge> : <Link href={`/boardroom/app/motions/${m.id}`} className="shrink-0 rounded-lg bg-[#0B1B2B] px-3 py-1 text-xs font-semibold text-white">{m.advance ? 'Read' : 'Vote'}</Link>)}
                   </div>
-                  <SeatPips voted={m.votedCount} total={voters.length} className="mt-2" />
-                  <p className="mt-1.5 text-xs text-[#7A766C]">{label(m.method)}, {m.votedCount} of {voters.length} responded, {whenDecided(m.closes_at, m.meetingStartsAt)}</p>
+                  <SeatPips voted={m.votedCount} total={voters.length} advance={m.advance} className="mt-2" />
+                  <p className="mt-1.5 text-xs text-[#7A766C]">{label(m.method)}, {m.votedCount} of {voters.length} {m.advance ? 'advance indications (not votes)' : 'voted'}, {whenDecided(m.closes_at, m.meetingStartsAt)}</p>
                 </li>
               ))}
             </ul>

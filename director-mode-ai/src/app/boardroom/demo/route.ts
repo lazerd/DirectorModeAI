@@ -2,13 +2,10 @@ import { NextResponse } from 'next/server';
 import { currentUser, AS_COOKIE, ORG_COOKIE } from '@/lib/boardroom/access';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { DEMO_SLUG } from '@/lib/boardroom/demo/seed';
-import { DEMO_VISITOR_COOKIE } from '@/lib/boardroom/demo/sample';
+import { DEMO_VISITOR_COOKIE, SHARED_DEMO_EMAIL } from '@/lib/boardroom/demo/sample';
 import { cookies } from 'next/headers';
 import { signInAs } from '@/lib/demo/session';
 import { isPlatformOwnerEmail } from '@/lib/platformOwner';
-
-/** Visitors with no ClubMode login share this account, so the demo needs no signup. It owns nothing. */
-const SHARED_DEMO_EMAIL = 'boardroom-demo@clubmode.ai';
 
 async function signInSharedDemo(): Promise<boolean> {
   if (isPlatformOwnerEmail(SHARED_DEMO_EMAIL)) return false;
