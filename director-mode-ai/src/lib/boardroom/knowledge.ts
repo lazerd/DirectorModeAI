@@ -85,3 +85,13 @@ export async function searchMinutes(orgId: string, q: string, opts: { from?: str
   const ts = terms(q);
   return ((data ?? []) as MinutesHit[]).map((m) => ({ m, sc: score(m.body, ts) })).sort((a, b) => b.sc - a.sc).slice(0, opts.limit ?? 6).map((x) => x.m);
 }
+
+/**
+ * Everyone on the club's roster, by name: aiSafeText (boundary.ts) uses it to take named voting
+ * choices out of every text an AI receives. Includes former directors and staff: a past vote is
+ * still a vote.
+ */
+export async function rosterNames(orgId: string): Promise<string[]> {
+  const { data } = await getSupabaseAdmin().from('br_people').select('name').eq('org_id', orgId);
+  return ((data ?? []) as { name: string | null }[]).map((p) => p.name ?? '').filter((n) => n.trim().length > 2);
+}

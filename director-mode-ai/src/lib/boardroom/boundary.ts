@@ -10,7 +10,8 @@
  *
  * Human-only, whatever the role or setting: executive-session (restricted) records, draft minutes,
  * unapproved financials and how any individual voted. They are filtered out BEFORE anything is
- * retrieved for an AI, so no title, date, snippet or citation can leak.
+ * retrieved for an AI, so no title, date, snippet or citation can leak. Individual votes written into
+ * otherwise shareable text (approved minutes, decision excerpts, papers) are taken out by aiSafeText.
  */
 
 /* ---------------- people and roles ---------------- */
@@ -140,6 +141,223 @@ export function redactForAi(body: string): string {
   return out.join('\n');
 }
 
+/* ---------------- individual votes never reach an AI ---------------- */
+
+/**
+ * Approved minutes, decision excerpts and papers can record how each director voted in ordinary prose
+ * ("Riley Chen voted no", a roll call, "carried 7-1, Chen dissenting"). People with access read the
+ * original; every text an AI receives goes through aiSafeText first. Tallies stay ("7 in favor,
+ * 1 opposed", "7-1"); who voted which way, roll calls, identifiable dissent or abstention, and a named
+ * voter's stated reasons do not. This is deterministic: it doesn't depend on the model behaving.
+ */
+export const VOTES_REDACTED = 'Individual voting choices are not available to Boardroom’s AI';
+export const VOTES_PROMPT_RULE = 'Individual voting choices (who voted yes, no or abstained, roll calls, who dissented and why) are never in your sources and must never be stated or guessed. Give the recorded count only, for example "by a vote of 7–1", and say: "Individual voting choices are unavailable to Ask." Passages about individual votes were removed before you saw the record, so never say the minutes or records contain no reasons, names or details about a vote: say those details are unavailable to Ask.';
+
+const NUMW = '(?:\\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|zero|no)';
+const TALLY_WORD = '(?:in\\s+favou?r|opposed|against|abstaining|abstained|abstentions?|recused|recusals?|yes|no|ayes?|nays?|yeas?|for|votes?\\s+(?:for|against|in\\s+favou?r))';
+/** "7 in favor, 1 opposed", "7-1", "7 to 1", "7-1-1", "unanimously": counts, never names. */
+const TALLY_RE = new RegExp(
+  `\\b${NUMW}\\s+${TALLY_WORD}(?:\\s*(?:,|;|and)\\s*(?:with\\s+)?${NUMW}\\s+${TALLY_WORD})*\\b` +
+  `|(?<![\\d/–-])\\b\\d{1,2}\\s*(?:[-–—]|\\bto\\b)\\s*\\d{1,2}(?:\\s*(?:[-–—]|\\bto\\b)\\s*\\d{1,2})?\\b(?![\\d/–-]|\\s*(?:pm|am|p\\.m|a\\.m|years?|months?|weeks?|days?|%))` +
+  `|\\bunanimous(?:ly)?\\b`, 'gi');
+const OUTCOME_RE = /\b(carried|passed|failed|adopted|defeated|approved|rejected|was\s+approved|was\s+adopted|was\s+defeated|was\s+rejected)\b/i;
+
+/** A vote choice or a vote-revealing act, after tallies have been taken out of the sentence. */
+const VOTE_RE = new RegExp([
+  '\\bvoted\\b',
+  '\\bvot(?:es|ing)\\s+(?:yes|no|aye|nay|yea|for|against|in\\s+favou?r|in\\s+the\\s+(?:negative|affirmative)|to\\s+(?:approve|adopt|oppose|reject|deny|abstain))\\b',
+  '\\bdissent\\w*',
+  '\\bopposed\\b', '\\bopposing\\b', '\\bin\\s+opposition\\b',
+  '\\bobject(?:ed|ing)\\b', '\\bobjections?\\s+(?:of|by|from)\\b',
+  '\\babstain\\w*', '\\babstention\\w*',
+  '\\brecus(?:ed|al|ing)\\b',
+  '\\bcast\\s+(?:the\\s+|a\\s+|an\\s+)?(?:\\w+\\s+){0,2}(?:vote|ballot)\\b',
+  '\\b(?:ayes?|nays?|yeas?)\\b',
+  '\\bin\\s+favou?r\\b(?!\\s+of\\s+(?!the\\s+(?:motion|proposal|resolution|amendment|measure)|it\\b))',
+  '\\bagainst(?=\\s*(?:[,;.)]|$|the\\s+(?:motion|proposal|resolution|amendment|measure)|it\\b))',
+  '\\b(?:withheld|gave|signed)\\s+(?:his|her|their)?\\s*consent\\b', '\\bconsented\\b',
+  '\\bin\\s+the\\s+(?:minority|majority|negative|affirmative)\\b',
+  '\\b(?:the\\s+)?(?:lone|only|sole)\\s+(?:no|dissent\\w*|holdout|vote)\\b',
+  '[:(|–—-]\\s*(?:yes|no|aye|nay|yea|y|n|abstain\\w*|recus\\w*)\\s*(?:[),;.|]|$)',
+  '\\b(?:yes|no|ayes?|nays?|yeas?|for|against|opposed|abstain\\w*|abstentions?|in\\s+favou?r|recus\\w*)\\s*[:–—]',
+].join('|'), 'i');
+
+/** Stated positions or reasons: redacted when attached to a person identified as a voter. */
+const OPINION_RE = /\b(?:preferred|prefers|would\s+have\s+preferred|favou?red|favou?rs|supported|supports|argued|urged|objected|disagreed|questioned|criticized|criticised|wanted|asked\s+to\s+delay|expressed\s+(?:concerns?|reservations|support|opposition|doubts?)|raised\s+(?:concerns?|objections?)|was\s+(?:against|in\s+favou?r|opposed|concerned|reluctant|skeptical)|spoke\s+(?:against|in\s+favou?r|in\s+support|in\s+opposition))\b/i;
+const NEGATIVE_RE = /\b(?:no|nay|against|opposed|opposing|dissent\w*|abstain\w*|abstention\w*|recus\w*|negative|minority|objected|withheld|absent)\b/i;
+const POSITIVE_RE = /\b(?:voted\s+(?:yes|aye|for|in\s+favou?r|to\s+approve|to\s+adopt)|in\s+favou?r|aye|yea|affirmative|consented)\b/i;
+const PROCEDURAL_RE = /^\s*(?:present|absent|also\s+present|attendance|attending|directors\s+present|guests?)\s*:|\b(?:moved|seconded|elected|appointed|reported|presented|called\s+the\s+meeting|adjourned|introduced|nominated|thanked|welcomed|attended|chaired|presided|was\s+absent|were\s+absent)\b/i;
+
+/** Office titles identify one person: "the Treasurer voted no" is a named vote. */
+const TITLE_ID = '(?:the\\s+)?(?:president|vice[\\s-]president|treasurer|secretary|chair(?:man|woman|person)?|general\\s+manager|gm|commodore|club\\s+captain)';
+/** Pronouns that point at one person named earlier. */
+const PRONOUN_ID = '\\b(?:he|she|him|her|his)\\b';
+
+const MONTHS = 'January February March April May June July August September October November December Monday Tuesday Wednesday Thursday Friday Saturday Sunday';
+const NOT_A_NAME = new Set((`${MONTHS} The A An All Any Each Every Both Neither Either No None Nobody Noone Everyone Everybody Someone Some Many Most Several Others Other Remaining One Two Three Four Five Six Seven Eight Nine Ten ` +
+  'Member Members Director Directors Board Boards Motion Motions Regular Associate Social Life Honorary Equity Proxy Proxies Owners Officers Officer Committee Committees Club Clubs Section Sections Article Articles Bylaws Policy Policies Rules ' +
+  'It He She They We I You Who Whom Those These This That There Here Upon After Before On In At By With Following When Where While If Then Also However Therefore Thus Discussion Action Note Notes Resolved Resolution Whereas Result Results ' +
+  'Vote Votes Voting Voted Yes Ayes Aye Nays Nay Yea Yeas Opposed Abstaining Abstentions Abstention Abstain Abstained Recused Absent Present Quorum Moved Seconded Carried Passed Failed Unanimous Unanimously Roll Call Minutes Meeting ' +
+  'Treasurer Secretary President Vice Chair Chairman Chairwoman Chairperson General Manager GM Commodore Captain Courts Court Pool Tennis Golf State California Corporations Code Version Item Items Agenda').split(/\s+/));
+const NAMEWORD = "[A-Z][a-z’'\\-]+";
+
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Every way a roster name can appear: "Riley Chen", "Chen", "Riley", "R. Chen", "Director Chen". */
+export function nameVariants(names: string[]): string[] {
+  const out = new Set<string>();
+  const monthsDays = new Set(MONTHS.split(' '));
+  for (const raw of names ?? []) {
+    const n = String(raw ?? '').replace(/\s*\(.*?\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
+    if (n.length < 3) continue;
+    out.add(n);
+    const parts = n.split(' ').filter((p) => !/^(jr|sr|ii|iii|iv)\.?$/i.test(p));
+    if (parts.length >= 2) {
+      const first = parts[0], last = parts[parts.length - 1];
+      for (const w of [first, last]) if (w.length >= 3 && !monthsDays.has(w)) out.add(w);
+      out.add(`${first[0]}. ${last}`);
+    }
+  }
+  return [...out].sort((a, b) => b.length - a.length);
+}
+
+type Ids = { roster: RegExp | null };
+const rosterRe = (names: string[]) => {
+  const v = nameVariants(names);
+  return v.length ? new RegExp(`(?<![A-Za-z])(?:${v.map(esc).join('|')})(?![a-z])`, 'g') : null;
+};
+
+/** Roster names found in a piece of text. */
+function rosterIn(text: string, ids: Ids): string[] {
+  if (!ids.roster) return [];
+  ids.roster.lastIndex = 0;
+  return Array.from(text.matchAll(ids.roster), (m) => m[0]);
+}
+
+/** An office title or a pronoun counts as a person only right next to a vote: "the Treasurer voted no", "opposed by the Chair", "she abstained". */
+const VOTE_VERB = '(?:voted|votes\\s+(?:yes|no|against)|dissent\\w*|abstain\\w*|objected|recused|cast|opposed|was\\s+opposed|was\\s+the\\s+(?:lone|only|sole))';
+const TITLE_NEAR = new RegExp(`\\b${TITLE_ID}\\s+(?:[a-z]+\\s+){0,2}${VOTE_VERB}|\\b(?:opposed|dissent\\w*|objections?|abstentions?|no\\s+votes?)\\s+(?:of|by|from)\\s+${TITLE_ID}\\b|\\b${TITLE_ID}\\s*[:(–—]\\s*(?:yes|no|aye|nay|abstain\\w*)\\b`, 'i');
+const PRONOUN_NEAR = new RegExp(`${PRONOUN_ID}\\s+(?:[a-z]+\\s+){0,2}${VOTE_VERB}|\\b(?:his|her)\\s+(?:lone\\s+|sole\\s+|dissenting\\s+|no\\s+)?(?:vote|dissent|abstention|objection)\\b`, 'i');
+
+/**
+ * Names not on the roster count only right beside a vote, so a company or a place in the same sentence
+ * ("voted to award the contract to Briarwood Court Surfaces") isn't mistaken for a voter.
+ */
+const G_NAME = `(?:(?:Mr|Mrs|Ms|Mx|Dr|Director|Directors|Trustee|Trustees)\\.?\\s+)?${NAMEWORD}(?:\\s+(?:[A-Z]\\.|${NAMEWORD})){0,2}`;
+const G_LIST = `${G_NAME}(?:\\s*,\\s*(?:and\\s+)?${G_NAME}|\\s+(?:and|&)\\s+${G_NAME})*`;
+const GENERIC_NEAR = [
+  `(${G_LIST})\\s*,?\\s+(?:also\\s+|both\\s+|each\\s+|then\\s+)?(?:voted|dissent\\w*|abstain\\w*|objected|recused|opposed\\b|cast\\b|consented|withheld\\s+(?:his\\s+|her\\s+|their\\s+)?consent|spoke\\s+(?:against|in\\s+favou?r|in\\s+opposition|in\\s+support)|(?:was|were)\\s+(?:opposed|against|the\\s+(?:lone|only|sole)))`,
+  `(?:[Oo]pposed|[Dd]issent\\w*|[Oo]bjections?|[Aa]bstentions?|voted\\s+against|voting\\s+(?:no|against|yes)|no\\s+votes?)\\s+(?:of|by|from)\\s+(${G_LIST})`,
+  `\\b(?:[Ww]ith|[Ii]ncluding|but|and)\\s+(${G_LIST})\\s+(?:opposed|dissenting|abstaining|voting|recused|recusing|objecting|against|in\\s+the\\s+minority)`,
+  `\\b(?:[Ee]xcept(?:\\s+for)?|[Ss]ave(?:\\s+for)?|[Bb]ut\\s+for|[Oo]ther\\s+than)\\s+(${G_LIST})`,
+  `\\b(?:[Yy]es|YES|[Nn]o|NO|[Aa]yes?|AYES?|[Nn]ays?|NAYS?|[Yy]eas?|[Ff]or|[Aa]gainst|[Oo]pposed|[Aa]bstain\\w*|[Aa]bstentions?|[Ii]n\\s+[Ff]avou?r|[Rr]ecus\\w*|[Vv]oting\\s+(?:yes|no|for|against))\\s*[:–—]\\s*(${G_LIST})`,
+  `(${G_LIST})\\s*(?:[:(|–—]|\\s-\\s)\\s*(?:yes|no|aye|nay|yea|y|n|abstain\\w*|recus\\w*)\\b`,
+].map((p) => new RegExp(p, 'g'));
+function genericVoters(s: string): string[] {
+  const out: string[] = [];
+  for (const re of GENERIC_NEAR) {
+    re.lastIndex = 0;
+    for (const m of s.matchAll(re)) {
+      const words = (m[1] ?? '').split(/\s*(?:,|\band\b|&)\s*|\s+/).filter((w) => w && /^[A-Z]/.test(w) && !NOT_A_NAME.has(w.replace(/[’'].*$/, '').replace(/\.$/, '')) && !/^(?:Mr|Mrs|Ms|Mx|Dr)\.?$/.test(w));
+      if (words.length) out.push(...words);
+    }
+  }
+  return out;
+}
+const hasIdentity = (s: string, ids: Ids) => rosterIn(s, ids).length > 0 || genericVoters(s).length > 0 || TITLE_NEAR.test(s) || PRONOUN_NEAR.test(s);
+
+/** Split one line into sentences without breaking on "Mr.", "Dr.", "J. Smith", "No. 3", "v." */
+function splitSentences(line: string): string[] {
+  const protectedLine = line.replace(/\b(Mr|Mrs|Ms|Mx|Dr|St|Jr|Sr|No|vs|v|e\.g|i\.e|Inc|Co|Corp|approx|Sec|Art)\./g, '$1\u0000').replace(/\b([A-Z])\.(?=\s+[A-Z])/g, '$1\u0000');
+  return protectedLine.split(/(?<=[.!?]["”’)]?)\s+(?=["“(\[]?[A-Z0-9])/).map((x) => x.replace(/\u0000/g, '.'));
+}
+
+const withoutTallies = (s: string) => s.replace(TALLY_RE, ' ');
+const tallyOf = (s: string) => {
+  TALLY_RE.lastIndex = 0;
+  const t = s.match(TALLY_RE);
+  return t ? t.map((x) => x.trim()).filter((x, i, a) => a.indexOf(x) === i).join(', ') : '';
+};
+
+/** Does this sentence say how an identifiable person voted? */
+function revealsVote(s: string, ids: Ids): boolean {
+  const core = withoutTallies(s);
+  return VOTE_RE.test(core) && hasIdentity(core, ids);
+}
+
+/** People in a vote sentence whose clause isn't plainly a yes: treated as possible dissenters. */
+function dissentersIn(s: string, ids: Ids): string[] {
+  const out: string[] = [];
+  for (const clause of s.split(/;|,(?=\s*(?:with|while|and\s+(?:director\s+)?[A-Z][a-z]+\s+(?:voted|dissent|abstain|object)))|\bwhile\b|\bbut\b|\bexcept\b/)) {
+    if (!NEGATIVE_RE.test(withoutTallies(clause)) || POSITIVE_RE.test(clause)) continue;
+    out.push(...rosterIn(clause, ids), ...genericVoters(clause));
+  }
+  if (/\bexcept\b/i.test(s)) { const after = s.split(/\bexcept\b/i).slice(1).join(' '); out.push(...rosterIn(after, ids), ...genericVoters(`except ${after}`)); }
+  return out;
+}
+
+function marker(sentence: string): string {
+  const t = tallyOf(sentence);
+  const o = OUTCOME_RE.exec(sentence)?.[1];
+  const head = sentence.includes(':') ? sentence.slice(0, sentence.indexOf(':')).trim() : '';
+  const keepHead = head && head.split(/\s+/).length >= 3 && !/[A-Z][a-z]/.test(head.replace(/^\W*[A-Z][a-z]+/, '')) && !VOTE_RE.test(withoutTallies(head).replace(/\broll[\s-]call\s+vote\b|\bvote\s+was\s+taken\b/gi, '')) ? `${head.replace(/[.,;]+$/, '')}. ` : '';
+  const result = t ? `Result: ${o ? `${o.replace(/^was\s+/i, '')}, ` : ''}${t}. ` : '';
+  return `${keepHead}[${result}${VOTES_REDACTED}.]`;
+}
+
+/**
+ * The AI-safe version of a text: named voting choices, roll calls, identifiable dissent or abstention
+ * and a named voter's stated reasons removed; tallies kept. `people` is the club roster (any format of
+ * name); generic patterns catch names not on it and office titles ("the Treasurer voted no").
+ */
+export function aiSafeText(text: string | null | undefined, people: string[] = []): string {
+  const src = String(text ?? '');
+  if (!src.trim()) return src;
+  const ids: Ids = { roster: rosterRe(people) };
+  const lines = src.split(/(\r?\n)/);
+  // Pass 1: sentences that pair a person with a vote.
+  const voters = new Set<string>();
+  const dissenters = new Set<string>();
+  const pass1 = lines.map((line) => {
+    if (/^\r?\n$/.test(line) || !line.trim()) return line;
+    return splitSentences(line).map((s) => {
+      if (!revealsVote(s, ids)) return s;
+      for (const n of [...rosterIn(s, ids), ...genericVoters(s)]) voters.add(n);
+      for (const n of dissentersIn(s, ids)) dissenters.add(n);
+      return marker(s);
+    }).join(' ');
+  });
+  // Pass 2: a voter's stated position or reasons ("Riley Chen preferred closing after Labor Day"),
+  // and anything said about a possible dissenter outside attendance and procedure.
+  const named = (s: string, set: Set<string>) => [...set].some((n) => new RegExp(`(?<![A-Za-z])${esc(n)}(?![a-z])`).test(s));
+  const pass2 = pass1.map((line) => {
+    if (/^\r?\n$/.test(line) || !line.trim()) return line;
+    return splitSentences(line).map((s) => {
+      if (s.includes(VOTES_REDACTED)) return s;
+      const ppl = rosterIn(s, ids).length > 0 || named(s, voters);
+      if (ppl && OPINION_RE.test(s) && (named(s, voters) || named(s, dissenters) || VOTE_RE.test(withoutTallies(s)) || /\b(motion|proposal|resolution|vote)\b/i.test(s))) return `[${VOTES_REDACTED}.]`;
+      if (dissenters.size && named(s, dissenters) && !PROCEDURAL_RE.test(s)) return `[${VOTES_REDACTED}.]`;
+      return s;
+    }).join(' ');
+  });
+  // One marker for a run of redacted sentences or lines.
+  const m = esc(`[${VOTES_REDACTED}.]`);
+  return pass2.join('')
+    .replace(new RegExp(`(?:${m})(?:[ \\t]*(?:${m}))+`, 'g'), `[${VOTES_REDACTED}.]`)
+    .replace(new RegExp(`(\\[${esc(VOTES_REDACTED)}\\.\\])(?:\\r?\\n(?:\\s*[-*•]\\s*)?\\[${esc(VOTES_REDACTED)}\\.\\])+`, 'g'), '$1');
+}
+
+/** A decision with every free-text field AI-safe (resolution, rationale, the minutes excerpt, title). */
+export function aiSafeDecision<T extends { title?: string; resolution?: string; rationale?: string | null; source_excerpt?: string | null }>(d: T, people: string[]): T {
+  return {
+    ...d,
+    ...(d.title != null ? { title: aiSafeText(d.title, people) } : {}),
+    ...(d.resolution != null ? { resolution: aiSafeText(d.resolution, people) } : {}),
+    ...(d.rationale != null ? { rationale: aiSafeText(d.rationale, people) } : {}),
+    ...(d.source_excerpt != null ? { source_excerpt: aiSafeText(d.source_excerpt, people) } : {}),
+  };
+}
+
 /* ---------------- search scoring (shared with knowledge.ts) ---------------- */
 
 const STOP = new Set('the a an and or of to in on for is are was were be by with can we our do does did has have had what when who how why which this that it its from at as any all may shall should would could will about there their than then not no yes if into under over more less'.split(' '));
@@ -202,7 +420,7 @@ export const RESTRICTED_NOTICE = 'Some of the board’s records on this topic ar
 
 /* ---------------- one place that decides what an AI may retrieve ---------------- */
 
-export type Snapshot = { decisions: DecisionRow[]; minutes: MinutesRow[]; meeting?: (MeetingRow & { agenda?: AgendaRow[] }) | null; motions?: MotionRow[] };
+export type Snapshot = { decisions: DecisionRow[]; minutes: MinutesRow[]; meeting?: (MeetingRow & { agenda?: AgendaRow[] }) | null; motions?: MotionRow[]; /** The club roster's names, for aiSafeText. */ people?: string[] };
 export type Retrieved = { blocked: boolean; notice: boolean; decisions: DecisionRow[]; minutes: MinutesRow[]; agenda: AgendaRow[]; motions: MotionRow[]; finance: boolean };
 
 /**
@@ -213,8 +431,10 @@ export type Retrieved = { blocked: boolean; notice: boolean; decisions: Decision
 export function retrieveForAi(snap: Snapshot, v: AiViewer, q: string, limits: { decisions?: number; minutes?: number } = {}): Retrieved {
   const none: Retrieved = { blocked: true, notice: false, decisions: [], minutes: [], agenda: [], motions: [], finance: false };
   if (!channelOpen(v) || asksAboutRestricted(q)) return none;
-  const decisions = rankDecisions(snap.decisions.filter((d) => decisionForAi(d, v)), q, limits.decisions ?? 12);
-  const minutes = rankMinutes(snap.minutes.filter((m) => minutesForAi(m, v)).map((m) => ({ ...m, body: redactForAi(m.body) })), q, limits.minutes ?? 4);
+  // Text fields are made AI-safe (no named votes) before ranking, so nothing downstream sees the original.
+  const people = snap.people ?? [];
+  const decisions = rankDecisions(snap.decisions.filter((d) => decisionForAi(d, v)).map((d) => aiSafeDecision(d, people)), q, limits.decisions ?? 12);
+  const minutes = rankMinutes(snap.minutes.filter((m) => minutesForAi(m, v)).map((m) => ({ ...m, body: aiSafeText(redactForAi(m.body), people) })), q, limits.minutes ?? 4);
   const meeting = meetingForAi(snap.meeting, v) ? snap.meeting! : null;
   const agenda = meeting ? (meeting.agenda ?? []).filter(agendaForAi) : [];
   const motions = (snap.motions ?? []).filter((m) => motionForAi(m, v));

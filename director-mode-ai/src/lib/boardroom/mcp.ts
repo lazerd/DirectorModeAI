@@ -4,9 +4,9 @@ import { z } from 'zod';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { APP_URL } from '@/lib/appUrl';
 import { sessionForEmail, todayISO, votingDirectors, ROLE_LABEL, type Session } from './access';
-import { allSections, getDecision, getSection, searchDecisions, searchMinutes, searchSections, bestExcerpt } from './knowledge';
+import { allSections, getDecision, getSection, rosterNames, searchDecisions, searchMinutes, searchSections, bestExcerpt } from './knowledge';
 import { recordsForConnector } from './ask';
-import { aiViewer, connectorMode, CONNECTOR_MODES, decisionForAi, financeForAi, plainTally, redactForAi, RESTRICTED_REPLY, RESTRICTED_NOTICE } from './boundary';
+import { aiSafeDecision, aiSafeText, aiViewer, connectorMode, CONNECTOR_MODES, decisionForAi, financeForAi, plainTally, redactForAi, RESTRICTED_REPLY, RESTRICTED_NOTICE, VOTES_PROMPT_RULE } from './boundary';
 import { orgRules, preflightFor, tallyFor } from './motions';
 import { authorityText, CATEGORIES, votesText } from './preflight';
 import { capitalSnapshot } from './brief';
@@ -36,6 +36,7 @@ Rules for using it:
 - Records of kind "board packet" list the papers actually attached for an upcoming decision (bids and amounts) and what is still missing, with owners.
 - State vote thresholds with their full denominator as written ("a majority of the votes cast by the Regular Members"), never "a majority of the members".
 - Executive-session records, draft minutes, unapproved financials and individual votes are never available here. If asked about them, say they are restricted to the board's own records and can't be discussed through this connector.
+- ${VOTES_PROMPT_RULE.replaceAll('unavailable to Ask', 'unavailable through this connector')}
 - This connector is read-only. To vote, propose a motion or change anything, the director uses the Boardroom website (link in each result).
 - You are not the club's lawyer or CPA. Flag anything with legal, tax or fiduciary consequences for counsel or the CPA.`;
 
@@ -165,7 +166,8 @@ export function buildBoardroomServer(email: string): McpServer {
   }, async (a) => guard(async () => {
     const s = await sess(a.club);
     const v = aiViewer(s, 'connector');
-    const ds = (await searchDecisions(s.org.id, a.query ?? '', { restricted: false, from: a.from, to: a.to, limit: 20 })).filter((d) => decisionForAi({ ...d, org_id: s.org.id }, v));
+    const names = await rosterNames(s.org.id);
+    const ds = (await searchDecisions(s.org.id, a.query ?? '', { restricted: false, from: a.from, to: a.to, limit: 20 })).filter((d) => decisionForAi({ ...d, org_id: s.org.id }, v)).map((d) => aiSafeDecision(d, names));
     return ok(`${ds.length} decision(s).`, env(ds.map((d) => ({ id: d.id, date: d.decided_on, title: d.title, resolution: d.resolution, why: d.rationale, status: d.status, vote: plainTally(d.tally) || null, amount_dollars: d.amount_cents != null ? d.amount_cents / 100 : null, superseded_by: d.superseded_by, url: link(`/boardroom/app/decisions#${d.id}`) })), ds.length ? 'supported' : 'no_authorized_match'));
   }));
 
@@ -179,7 +181,11 @@ export function buildBoardroomServer(email: string): McpServer {
     // A restricted decision answers exactly like one that doesn't exist: no title, no date.
     if (!d || !decisionForAi({ ...d.decision, org_id: s.org.id }, aiViewer(s, 'connector'))) return ok('Not found.', env(null, 'no_authorized_match'));
     const { restricted: _r, review_status: _rs, tally, ...decision } = d.decision as any;
-    return ok(d.decision.title, env({ decision: { ...decision, vote: plainTally(tally) || null }, later: d.later, earlier: d.earlier }));
+    // AI-safe: the minutes excerpt, resolution and rationale lose any named voting choice (boundary.ts aiSafeText).
+    const names = await rosterNames(s.org.id);
+    const safe = aiSafeDecision(decision, names);
+    const titles = (xs: any[]) => xs.map((x) => ({ ...x, title: aiSafeText(x.title, names) }));
+    return ok(safe.title, env({ decision: { ...safe, vote: plainTally(tally) || null }, later: titles(d.later), earlier: titles(d.earlier) }));
   }));
 
   server.registerTool('search_minutes', {
@@ -188,8 +194,8 @@ export function buildBoardroomServer(email: string): McpServer {
     inputSchema: { query: z.string().min(2).max(200), from: z.string().optional(), to: z.string().optional(), club },
   }, async (a) => guard(async () => {
     const s = await sess(a.club);
-    const ms = await searchMinutes(s.org.id, a.query, { from: a.from, to: a.to, limit: 6 });
-    return ok(`${ms.length} set(s) of minutes.`, env(ms.map((m) => ({ date: m.meeting_date, title: m.title, excerpt: bestExcerpt(redactForAi(m.body), a.query, 1500), url: link(`/boardroom/app/meetings#minutes-${m.id}`) })), ms.length ? 'supported' : 'no_authorized_match'));
+    const [ms, names] = await Promise.all([searchMinutes(s.org.id, a.query, { from: a.from, to: a.to, limit: 6 }), rosterNames(s.org.id)]);
+    return ok(`${ms.length} set(s) of minutes.`, env(ms.map((m) => ({ date: m.meeting_date, title: m.title, excerpt: bestExcerpt(aiSafeText(redactForAi(m.body), names), a.query, 1500), url: link(`/boardroom/app/meetings#minutes-${m.id}`) })), ms.length ? 'supported' : 'no_authorized_match'));
   }));
 
   server.registerTool('get_meeting', {
@@ -200,7 +206,8 @@ export function buildBoardroomServer(email: string): McpServer {
     const s = await sess(a.club);
     const { data: m } = await getSupabaseAdmin().from('br_meetings').select('id, title, kind, starts_at, location, br_agenda_items(title, kind, presenter, body, ord, restricted), br_motions(title, status, restricted)').eq('org_id', s.org.id).neq('kind', 'executive').gte('starts_at', new Date(Date.now() - 6 * 3600_000).toISOString()).order('starts_at').limit(1).maybeSingle();
     if (!m) return ok('No meeting scheduled.', env(null, 'no_authorized_match'));
-    const data = { title: m.title, starts_at: m.starts_at, location: m.location, agenda: (m.br_agenda_items as any[]).filter((x) => !x.restricted).sort((x, y) => x.ord - y.ord).map(({ restricted, ord, ...x }) => x), motions: (m.br_motions as any[]).filter((x) => !x.restricted).map(({ restricted, ...x }) => x), url: link(`/boardroom/app/meetings#m-${m.id}`) };
+    const names = await rosterNames(s.org.id);
+    const data = { title: m.title, starts_at: m.starts_at, location: m.location, agenda: (m.br_agenda_items as any[]).filter((x) => !x.restricted).sort((x, y) => x.ord - y.ord).map(({ restricted, ord, ...x }) => ({ ...x, body: x.body ? aiSafeText(x.body, names) : x.body })), motions: (m.br_motions as any[]).filter((x) => !x.restricted).map(({ restricted, ...x }) => x), url: link(`/boardroom/app/meetings#m-${m.id}`) };
     const hidden = (m.br_agenda_items as any[]).some((x) => x.restricted);
     return ok(`${m.title}, ${new Date(m.starts_at).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/Los_Angeles' })}`, env(data, 'supported', hidden ? ['There is also an executive-session item, which isn’t shared here.'] : []));
   }));
@@ -212,13 +219,13 @@ export function buildBoardroomServer(email: string): McpServer {
   }, async (a) => guard(async () => {
     const s = await sess(a.club);
     const { data } = await getSupabaseAdmin().from('br_motions').select('id, title, body, method, version, amount_cents, closes_at, category, meeting_id').eq('org_id', s.org.id).eq('status', 'open').eq('restricted', false).order('closes_at');
-    const voters = await votingDirectors(s.org.id);
+    const [voters, names] = await Promise.all([votingDirectors(s.org.id), rosterNames(s.org.id)]);
     const out = await Promise.all((data ?? []).map(async (m) => {
       const t = await tallyFor(m.id, m.version, m.method);
       // Before a meeting motion is recorded, responses are advance indications, never votes.
       const advance = m.method !== 'written_consent' && !!m.meeting_id;
       const mine = t.voted.has(s.person.id);
-      return { title: m.title, motion: m.body, method: m.method, amount_dollars: m.amount_cents != null ? m.amount_cents / 100 : null, closes_at: m.closes_at, directors: voters.length,
+      return { title: m.title, motion: aiSafeText(m.body, names), method: m.method, amount_dollars: m.amount_cents != null ? m.amount_cents / 100 : null, closes_at: m.closes_at, directors: voters.length,
         ...(advance ? { decided_at: 'the board meeting (not yet voted)', advance_indications_not_votes: t.voted.size, you_gave_an_advance_indication: mine } : { voted: t.voted.size, you_have_voted: mine }),
         vote_here: link(`/boardroom/app/motions/${m.id}`) };
     }));
@@ -233,9 +240,9 @@ export function buildBoardroomServer(email: string): McpServer {
     const s = await sess(a.club);
     let q = getSupabaseAdmin().from('br_action_items').select('title, due_date, status, notes, br_people(name)').eq('org_id', s.org.id).neq('status', 'completed').order('due_date');
     if (!a.everyone) q = q.eq('owner_id', s.person.id || '00000000-0000-0000-0000-000000000000');
-    const { data } = await q;
+    const [{ data }, names] = await Promise.all([q, rosterNames(s.org.id)]);
     const today = todayISO();
-    return ok(`${data?.length ?? 0} open.`, env((data ?? []).map((x: any) => ({ title: x.title, owner: x.br_people?.name ?? null, due: x.due_date, overdue: !!x.due_date && x.due_date < today, status: x.status, notes: x.notes }))));
+    return ok(`${data?.length ?? 0} open.`, env((data ?? []).map((x: any) => ({ title: x.title, owner: x.br_people?.name ?? null, due: x.due_date, overdue: !!x.due_date && x.due_date < today, status: x.status, notes: x.notes ? aiSafeText(x.notes, names) : x.notes }))));
   }));
 
   server.registerTool('list_objectives', {

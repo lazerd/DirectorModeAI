@@ -15,6 +15,9 @@ function guess(cs: Comp[], quoteCents: number): string {
 }
 
 export type Known = Record<string, { year: number; month: number; source: string }>;
+/** Who must approve each way of paying, from the club's rules (memberApprovalNote). Null: no rule on file. */
+export type Approval = { assessment: string | null; borrowing: string | null };
+const ASSESSMENT_FALLBACK = 'Check the bylaws first: no rule on assessments is on file, and many clubs need a member vote for one.';
 type Settings = { reserve_cents: number; committed_cents: number; floor_cents: number; annual_contribution_cents: number; inflation_pct: number; interest_pct: number };
 const monthValue = (m?: { year: number; month: number } | null) => (m ? `${m.year}-${String(m.month).padStart(2, '0')}` : '');
 
@@ -30,7 +33,7 @@ const monthValue = (m?: { year: number; month: number } | null) => (m ? `${m.yea
  *  3. What keeps every year-end at or above the floor?
  *  4. Does the floor hold month by month (the policy says "at all times")?
  */
-export function CapitalPlanner({ plan: base, components, defaultQuote, settings, percentFunded, percentFundedHint, known, defaultPayMonth }: { plan: ReservePlan; components: Comp[]; defaultQuote: number; settings: Settings; percentFunded: number | null; percentFundedHint: string; known: Known; defaultPayMonth: { year: number; month: number } | null }) {
+export function CapitalPlanner({ plan: base, components, defaultQuote, settings, percentFunded, percentFundedHint, known, defaultPayMonth, approval = { assessment: null, borrowing: null } }: { plan: ReservePlan; components: Comp[]; defaultQuote: number; settings: Settings; percentFunded: number | null; percentFundedHint: string; known: Known; defaultPayMonth: { year: number; month: number } | null; approval?: Approval }) {
   const { run, busy, error } = useAct();
   const firstGuess = guess(components, defaultQuote);
   const [f, setF] = useState({ quote: String(defaultQuote / 100), months: '12', component_id: firstGuess, pay_month: monthValue(defaultPayMonth ?? (firstGuess ? known[firstGuess] : null)) });
@@ -123,7 +126,7 @@ export function CapitalPlanner({ plan: base, components, defaultQuote, settings,
                   <div className="mt-2 rounded-md bg-white p-3 ring-1 ring-[#EFE9DE]">
                     <p className="text-xs font-semibold text-[#7A5C2E]">To close this gap with a member assessment</p>
                     <p className="mt-1"><b>{usd(r.oneTimePerUnit)}</b> per membership once, or <b>{usd(r.monthlyPerUnit)}</b> a month for {f.months} months.</p>
-                    <p className="mt-1 text-xs text-[#8A5A00]">Check the bylaws first: assessments usually need a member vote.</p>
+                    <p className="mt-1 text-xs text-[#8A5A00]">{approval.assessment ?? ASSESSMENT_FALLBACK}</p>
                   </div>
                 )}
                 <p className="pt-1 text-[11px] text-[#7A766C]">{r.plan?.quoteComponent ? `Counted once: this quote replaces the ${r.plan.quoteComponent} estimate in the plan.` : 'Not linked to a planned component, so it is added on top of the scheduled work.'}</p>
@@ -135,7 +138,7 @@ export function CapitalPlanner({ plan: base, components, defaultQuote, settings,
       </section>
 
       <FiveYear plan={plan} scenario={withQuote ? 'With this quote' : 'Saved plan'} />
-      <Options plan={plan} monthly={monthly} />
+      <Options plan={plan} monthly={monthly} approval={approval} />
       <Monthly m={m} plan={plan} scenario={withQuote ? 'With this quote' : 'Saved plan'} assessmentMonth={assessmentMonth} setAssessmentMonth={setAssessmentMonth} />
 
       <details className="rounded-xl border border-[#E4DDD0] bg-white p-5 text-sm text-[#5C5A55]">
@@ -288,7 +291,7 @@ function FiveYear({ plan, scenario }: { plan: ReservePlan; scenario: string }) {
   );
 }
 
-function Options({ plan, monthly }: { plan: ReservePlan; monthly: (rows: YearRow[]) => MonthlyCheck }) {
+function Options({ plan, monthly, approval }: { plan: ReservePlan; monthly: (rows: YearRow[]) => MonthlyCheck; approval: Approval }) {
   const last = plan.planYear + plan.years - 1;
   return (
     <section className="rounded-xl border border-[#E4DDD0] bg-white">
@@ -306,7 +309,7 @@ function Options({ plan, monthly }: { plan: ReservePlan; monthly: (rows: YearRow
             )}
             <p className="text-sm text-[#5C5A55]">Each option below was checked by running the same projection again with it in place, {plan.planYear} through {last}. Options for the board to weigh, not recommendations.</p>
             <p className="rounded-lg border-l-4 border-[#C9962E] bg-[#FFFBF2] px-4 py-2 text-sm"><b>These options guarantee year-end balances only.</b> The reserve policy says the floor applies at all times. Each option also shows its month-by-month low for the next 24 months.</p>
-            <div className="grid gap-4 lg:grid-cols-2">{plan.options.map((o) => <OptionCard key={o.id} o={o} plan={plan} m={monthly(o.rows)} />)}</div>
+            <div className="grid gap-4 lg:grid-cols-2">{plan.options.map((o) => <OptionCard key={o.id} o={o} plan={plan} m={monthly(o.rows)} approval={approval} />)}</div>
           </>
         )}
       </div>
@@ -314,7 +317,7 @@ function Options({ plan, monthly }: { plan: ReservePlan; monthly: (rows: YearRow
   );
 }
 
-function OptionCard({ o, plan, m }: { o: PlanOption; plan: ReservePlan; m: MonthlyCheck }) {
+function OptionCard({ o, plan, m, approval }: { o: PlanOption; plan: ReservePlan; m: MonthlyCheck; approval: Approval }) {
   const [open, setOpen] = useState(false);
   const last = plan.planYear + plan.years - 1;
   return (
@@ -329,6 +332,7 @@ function OptionCard({ o, plan, m }: { o: PlanOption; plan: ReservePlan; m: Month
         <Row k="Starting cash" v={`${usd(plan.startCash)} on Jan 1, ${plan.planYear}`} />
         <Row k="First deposit" v={`January ${plan.planYear}${o.oneTime > 0 ? '; assessment before the first project is paid' : ''}`} />
       </div>
+      {o.oneTime > 0 && <p className="mt-2 rounded-md bg-[#FFF8EC] px-3 py-2 text-xs text-[#8A5A00]">{approval.assessment ?? ASSESSMENT_FALLBACK}</p>}
       <p className={`mt-3 rounded-md px-3 py-2 text-xs font-semibold ${o.check.passes ? 'bg-[#EEF4EF] text-[#3E6B54]' : 'bg-[#FBF1EE] text-[#A24936]'}`}>
         {o.check.passes ? `Year ends checked: every year ${plan.planYear}–${last} closes at or above ${usd(plan.floor)}. Lowest: ${usd(o.check.minBalance)} in ${o.check.worstYear}.` : `Still short: lowest ${usd(o.check.minBalance)} in ${o.check.worstYear}.`}
       </p>
@@ -337,7 +341,7 @@ function OptionCard({ o, plan, m }: { o: PlanOption; plan: ReservePlan; m: Month
           <b>Year-end only{m.passes ? '' : ': does not hold during the year'}.</b>{' '}
           {m.passes
             ? `Month by month over the next 24 months the lowest point is ${usd(Math.min(m.lowest.low, m.lowest.end))} in ${m.lowest.label}, above the floor.`
-            : `Month by month, cash falls to ${usd(Math.min(m.lowest.low, m.lowest.end))} in ${m.lowest.label}, ${usd(m.floor - Math.min(m.lowest.low, m.lowest.end))} below the floor (${m.below.length} month${m.below.length === 1 ? '' : 's'} below). The policy says at all times, so this option needs the money in hand before the project is paid, or bridge financing.`}
+            : `Month by month, cash falls to ${usd(Math.min(m.lowest.low, m.lowest.end))} in ${m.lowest.label}, ${usd(m.floor - Math.min(m.lowest.low, m.lowest.end))} below the floor (${m.below.length} month${m.below.length === 1 ? '' : 's'} below). The policy says at all times, so this option needs the money in hand before the project is paid, or bridge financing.${approval.borrowing?.startsWith('Member approval required') ? ` ${approval.borrowing}` : ''}`}
           {!m.resolved && ' Intra-year timing is unresolved: see question 4.'}
         </p>
       )}

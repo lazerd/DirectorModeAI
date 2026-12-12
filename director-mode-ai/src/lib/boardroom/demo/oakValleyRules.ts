@@ -84,7 +84,8 @@ export const DEMO_RULES: RuleRow[] = [
   },
   {
     key: 'assessment', label: 'Assessments', route: 'members', status: 'verified',
-    params: { member_threshold: MEMBERS, member_vote: MEMBER_VOTE },
+    // §6.2(b) reserves the same power to the members ("levy any assessment"), so both are cited.
+    params: { member_threshold: MEMBERS, member_vote: MEMBER_VOTE, also_section_refs: [`${A.board} › Section 6.2 Limits on the Board's Powers`] },
     section_ref: `${A.dues} › Section 3.4 Assessments`,
     quote: 'No assessment may be levied without the approval of a majority of the votes cast by the Regular Members, at a meeting of members or by written ballot.',
   },

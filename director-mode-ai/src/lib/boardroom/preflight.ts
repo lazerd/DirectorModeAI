@@ -1,5 +1,6 @@
 import type { MemberVote, Method, Quorum, Threshold, ThresholdExplain } from './rules';
 import { statutoryFlags, type StatuteFlag } from './statutes';
+import { activeElementKeys, categoryElement, duesPctFromText, ELEMENTS, pendingElements, resolveElements, type ElementAnswer, type ElementState } from './elements';
 import { explainBoardThreshold, explainMemberVote, memberThresholdLabel, memberVoteFromParams, quorumRequired, requiredYes, thresholdLabel } from './rules';
 
 /**
@@ -36,6 +37,8 @@ export type RuleRow = {
     /** A date the action must be decided by: e.g. dues set no later than the regular December meeting (deadlineCheck). */
     deadline?: { applies_to: string[]; meeting_kind?: string; month: number; what: string };
     ballot_min_days?: number;        // members' written ballot: the shortest return period the bylaws allow
+    /** Other provisions the same rule rests on (e.g. assessments: §3.4 and §6.2(b)), cited with it. */
+    also_section_refs?: string[];
   };
   section_ref: string | null;
   quote: string | null;
@@ -75,6 +78,12 @@ export type PreflightInput = {
   state?: string;      // the club's state; statutory comparisons are California-only today
   entity_form?: string; // e.g. ca_mutual_benefit: which statutory rules apply (statutes.ts)
   subject?: string;     // the motion's title and text, for statutory subject-matter checks
+  /** The proposer's answers to the material-element questions (elements.ts). */
+  elements?: Record<string, ElementAnswer | 'yes' | 'no'> | null;
+  /** Elements the AI classifier suggested for THIS wording (stale ones are dropped by the caller). */
+  aiElements?: string[] | null;
+  /** Directors' names, so "Riley Chen's company" suggests a director's financial interest. */
+  directorNames?: string[];
 };
 
 export type Authority = { key: string; label: string; ref: string | null; quote: string | null; verified: boolean };
@@ -110,6 +119,8 @@ export type AuthorityDecision = {
   reason: string | null;
   /** decides: the board's vote is the decision. recommends: it only puts the question to the members. */
   boardRole: 'decides' | 'recommends' | 'none' | 'unsettled';
+  /** A suggested material element is still unconfirmed: this answer counts it (most restrictive) but isn't final. */
+  provisional?: boolean;
 };
 
 export type Preflight = {
@@ -124,7 +135,7 @@ export type Preflight = {
   methodOk: boolean;
   unresolved: string[];
   authorities: Authority[];
-  status: 'eligible' | 'additional_requirements' | 'conflicting_rules' | 'review_required';
+  status: 'eligible' | 'additional_requirements' | 'conflicting_rules' | 'review_required' | 'confirm_elements';
   /** Where the governing documents differ from a statute's safe harbor or each other. Plain-language, "confirm with counsel". */
   counsel?: string[];
   competing?: CompetingProvision[];
@@ -134,6 +145,8 @@ export type Preflight = {
   statutory?: StatuteFlag[];
   /** Who decides, after the subject was tested. The one authority record every screen shows. */
   decision?: AuthorityDecision;
+  /** The material elements considered: confirmed, suggested (counted until answered) or rejected by the proposer. */
+  elements?: ElementState[];
 };
 
 const fmt$ = (c: number) => '$' + Math.round(c / 100).toLocaleString('en-US');
@@ -178,6 +191,28 @@ export function compareDisciplineToStatute(p: DisciplineProcedure): { matches: b
   return { matches: diffs.length === 0, flags };
 }
 
+type MemberNeed = { kind: string; rule: RuleRow; what: string; item: string; reason: string; purpose?: string; boardPurpose?: string };
+/** What the bylaws reserve, as a plural (reason) and as this motion's item (purpose). */
+const RESERVED: Record<string, [string, string]> = {
+  assessment: ['assessments', 'the assessment'],
+  borrowing: ['borrowing', 'the borrowing'],
+  real_property: ['selling or encumbering real property', 'the sale or encumbrance of property'],
+};
+const joinAnd = (xs: string[]) => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
+/** Every provision a rule rests on: its own section plus any it names as also applying (e.g. §3.4 and §6.2(b)). */
+export const ruleRefs = (r: RuleRow): string[] => [r.section_ref, ...(r.params.also_section_refs ?? [])].filter((x): x is string => !!x);
+/** "Section 3.3 Limit on Dues Increases" for one provision; "Sections 3.4 and 6.2" for several. */
+export function sectionsText(refs: string[]): string {
+  const uniq = refs.filter((x, i) => refs.indexOf(x) === i);
+  if (uniq.length <= 1) return uniq[0] ? shortRef(uniq[0]) : '';
+  const nums = uniq.map((r) => /Section\s+([\dIVXLC]+(?:\.\d+)*)/i.exec(shortRef(r))?.[1] ?? null);
+  if (nums.every((n) => n)) return `Sections ${joinAnd(nums as string[])}`;
+  return uniq.map(shortRef).join('; ');
+}
+/** Unresolved line shown while a suggested material element is unconfirmed (the panel lists them itself). */
+export const CONFIRM_ELEMENTS = 'Confirm these before authority is final';
+const NONE_T = { yes: 0, no: 0, abstain: 0, recuse: 0 };
+
 export function runPreflight(input: PreflightInput, rules: RuleRow[]): Preflight {
   const by = new Map(rules.map((r) => [r.key, r]));
   const auth: Authority[] = [];
@@ -196,151 +231,167 @@ export function runPreflight(input: PreflightInput, rules: RuleRow[]): Preflight
 
   const boardAct = use('board_action');
   const boardQuorum = use('board_quorum');
-  let threshold: Threshold | null = boardAct?.params.threshold ?? null;
-  let route: Route = 'board_meeting';
+  const qRule = boardQuorum?.params.quorum ?? null;
+  const qCount = qRule ? quorumRequired(qRule, input.inOffice) : input.inOffice;
+  // Every board threshold that applies; the strictest one decides (most restrictive wins).
+  const thresholds: { t: Threshold; key: string }[] = boardAct?.params.threshold ? [{ t: boardAct.params.threshold, key: 'board_action' }] : [];
   let conflicting = false;
   let needsReview = false;
-  let member: { rule: RuleRow; purpose: string; reason?: string } | null = null;
+  let withinDelegated: number | null = null;
+  const memberNeeds: MemberNeed[] = [];
+  let amendment: { rule: RuleRow; purpose: string } | null = null;
   let boardPurpose: string | null = null;
 
   if (!boardAct || !boardQuorum) unresolved.push('The board’s quorum and voting rule have not been set up and verified yet.');
 
-  // The SUBJECT first, before any of the bylaws' board thresholds: state law can take the decision away
-  // from the board entirely (a bylaw amendment that authorizes a new membership class needs the members,
-  // Corp. Code §7150(a)(4)), and then the board's own amendment thresholds don't decide anything.
-  const statutory = statutoryFlags({ category: input.category, body: input.subject ?? '' }, { state: input.state ?? 'CA', entity_form: input.entity_form });
+  // MATERIAL ELEMENTS first (elements.ts): the facts that change who decides, from the kind picked, the
+  // wording, the AI's suggestions and the proposer's answers. Every confirmed or still-suggested element
+  // applies its own rules, so a compound motion ("a contract AND an assessment") is decided by the most
+  // restrictive, and the answer is the same before and after "Classify with AI".
+  const text = input.subject ?? '';
+  const elements = resolveElements({ category: input.category, text, answers: input.elements ?? null, ai: input.aiElements ?? null, directorNames: input.directorNames });
+  const active = activeElementKeys(elements);
+  const pending = pendingElements(elements);
+  const kinds: string[] = [input.category];
+  for (const e of ELEMENTS) if (active.has(e.key) && e.implies && !kinds.includes(e.implies)) kinds.push(e.implies);
+  const duesPct = input.dues_pct ?? (active.has('dues_increase') ? duesPctFromText(text) : null);
+
+  // Then the SUBJECT against state law, before any of the bylaws' board thresholds: state law can take the
+  // decision away from the board entirely (a bylaw amendment that authorizes a new membership class needs
+  // the members, Corp. Code §7150(a)(4)), and then the board's own amendment thresholds don't decide anything.
+  const statutory = statutoryFlags({ category: input.category, body: text }, { state: input.state ?? 'CA', entity_form: input.entity_form }, active);
   const membersBy = statutory.find((f) => f.decider === 'members') ?? null;
   const maybeMembers = membersBy ? null : statutory.find((f) => f.decider === 'members_maybe') ?? null;
 
-  switch (input.category) {
-    case 'dues_change': {
-      const r = use('dues_increase_cap');
-      const cap = r?.params.cap_pct;
-      if (cap == null) unresolved.push('No dues-increase limit on file.');
-      else if (input.dues_pct == null) unresolved.push(`Enter the annual dues increase in percent. Above ${cap}% needs a member vote.`);
-      else if (input.dues_pct > cap) {
-        route = 'multiple_steps';
-        member = { rule: r!, purpose: `The ${memberWho(r!)} decide whether to approve the ${input.dues_pct}% increase. It exceeds the ${cap}% the board may approve alone.`, reason: `A ${input.dues_pct}% increase exceeds the ${cap}% the board may approve on its own` };
-        boardPurpose = `The board votes whether to recommend the ${input.dues_pct}% increase and put it to the members. This is a recommendation, not approval of the increase.`;
-      }
-      break;
-    }
-    case 'assessment':
-    case 'borrowing':
-    case 'real_property': {
-      const r = use(input.category);
-      if (r?.route === 'members') {
-        route = 'multiple_steps';
-        member = { rule: r, purpose: `The ${memberWho(r)} decide whether to approve it.`, reason: `The bylaws reserve this decision to the ${memberWho(r)}` };
-        boardPurpose = 'The board votes whether to put it to the members. This is a recommendation, not approval.';
-      } else if (!r) unresolved.push('No rule on file for this kind of action. Ask the secretary to check the bylaws.');
-      break;
-    }
-    case 'bylaw_amendment': {
-      if (membersBy) {
-        // The board can't adopt this amendment at any threshold, so its amendment provisions (and any
-        // disagreement between them) don't decide it. The board's only vote is whether to recommend it to
-        // the members: ordinary board action.
-        const r = by.get('bylaw_amendment_board');
-        const other = r?.params.conflicts_with ? by.get(r.params.conflicts_with) : undefined;
-        if (r?.params.conflicts_with) counsel.push(`Your bylaws’ board amendment provisions disagree on the board vote${r.section_ref && other?.section_ref ? ` (${shortRef(r.section_ref)} vs ${shortRef(other.section_ref)})` : ''}, but that doesn’t decide this amendment: the board can’t adopt it at any threshold.`);
+  for (const kind of kinds) {
+    switch (kind) {
+      case 'dues_change': {
+        const r = use('dues_increase_cap');
+        const cap = r?.params.cap_pct;
+        if (cap == null) unresolved.push('No dues-increase limit on file.');
+        else if (duesPct == null) unresolved.push(`Enter the annual dues increase in percent. Above ${cap}% needs a member vote.`);
+        else if (duesPct > cap) {
+          memberNeeds.push({
+            kind, rule: r!, what: `a dues increase above ${cap}%`, item: `the ${duesPct}% increase`,
+            reason: `A ${duesPct}% increase exceeds the ${cap}% the board may approve on its own`,
+            purpose: `The ${memberWho(r!)} decide whether to approve the ${duesPct}% increase. It exceeds the ${cap}% the board may approve alone.`,
+            boardPurpose: `The board votes whether to recommend the ${duesPct}% increase and put it to the members. This is a recommendation, not approval of the increase.`,
+          });
+        }
         break;
       }
-      const r = use('bylaw_amendment_board');
-      const m = use('bylaw_amendment_members');
-      if (r?.params.threshold) threshold = r.params.threshold;
-      if (r?.params.conflicts_with) {
-        const other = use(r.params.conflicts_with);
-        conflicting = true;
-        const prov = (x: RuleRow): CompetingProvision => ({ key: x.key, label: x.label, ref: x.section_ref, quote: x.quote, threshold: x.params.threshold ?? null, thresholdText: x.params.threshold ? thresholdLabel(x.params.threshold) : null });
-        competing = [prov(r), ...(other ? [prov(other)] : [])];
-        threshold = null; // never pick one: a person records which provision governs
-        unresolved.push(`Two provisions disagree on the board vote needed${other?.section_ref ? ` (${r.section_ref} vs ${other.section_ref})` : ''}. ClubMode doesn’t choose between them. Record a review of authority, subject matter and notice before recording a binding result.`);
+      case 'assessment':
+      case 'borrowing':
+      case 'real_property': {
+        const r = use(kind);
+        const [what, item] = RESERVED[kind];
+        if (r?.route === 'members') memberNeeds.push({ kind, rule: r, what, item, reason: `The bylaws reserve ${what} to the ${memberWho(r)}` });
+        else if (!r) unresolved.push(`No rule on file for ${what}. Ask the secretary to check the bylaws.`);
+        break;
+      }
+      case 'bylaw_amendment': {
+        if (membersBy) {
+          // The board can't adopt this amendment at any threshold, so its amendment provisions (and any
+          // disagreement between them) don't decide it. The board's only vote is whether to recommend it to
+          // the members: ordinary board action.
+          const r = by.get('bylaw_amendment_board');
+          const other = r?.params.conflicts_with ? by.get(r.params.conflicts_with) : undefined;
+          if (r?.params.conflicts_with) counsel.push(`Your bylaws’ board amendment provisions disagree on the board vote${r.section_ref && other?.section_ref ? ` (${shortRef(r.section_ref)} vs ${shortRef(other.section_ref)})` : ''}, but that doesn’t decide this amendment: the board can’t adopt it at any threshold.`);
+          break;
+        }
+        const r = use('bylaw_amendment_board');
+        const m = use('bylaw_amendment_members');
+        if (r?.params.threshold) thresholds.push({ t: r.params.threshold, key: 'bylaw_amendment_board' });
+        if (r?.params.conflicts_with) {
+          const other = use(r.params.conflicts_with);
+          conflicting = true;
+          const prov = (x: RuleRow): CompetingProvision => ({ key: x.key, label: x.label, ref: x.section_ref, quote: x.quote, threshold: x.params.threshold ?? null, thresholdText: x.params.threshold ? thresholdLabel(x.params.threshold) : null });
+          competing = [prov(r), ...(other ? [prov(other)] : [])];
+          unresolved.push(`Two provisions disagree on the board vote needed${other?.section_ref ? ` (${r.section_ref} vs ${other.section_ref})` : ''}. ClubMode doesn’t choose between them. Record a review of authority, subject matter and notice before recording a binding result.`);
+          legalReview = {
+            kind: 'bylaw_amendment',
+            reason: 'The bylaws contain competing amendment provisions. Someone has to decide, with counsel, which one governs this amendment.',
+            checklist: [
+              { key: 'authority', label: 'Authority: which provision governs this amendment, and why' },
+              { key: 'subject', label: `Subject matter: whether this change needs member approval${california ? ' (Corp. Code §7150(a) lets the board amend bylaws except changes that materially and adversely affect members’ voting, dissolution, redemption or transfer rights; change the number of members authorized; exchange, reclassify or cancel memberships; or authorize a new class of membership)' : ''}` },
+              { key: 'notice', label: 'Notice: written notice with the substance of the amendment went to every director as the bylaws require' },
+            ],
+          };
+          if (california) counsel.push('Bylaw amendments: Corp. Code §7150 sets which changes the board can make alone and which need the members. Confirm with counsel which of your two provisions applies.');
+        }
+        steps.push('Send the written amendment to every director at least one week before the meeting, with the substance set out in the notice.');
+        if (m) {
+          const mv = memberVoteFromParams(m.params);
+          steps.push(`Or: put it to the members by ballot. Approval needs ${mv ? memberThresholdLabel(mv) : 'what the bylaws require'}.`);
+        }
+        steps.push('The board alone can’t remove a limit on its own powers or take away a power the bylaws reserve to members.');
+        break;
+      }
+      case 'admission': {
+        const r = use('admission');
+        if (r?.params.threshold) thresholds.push({ t: r.params.threshold, key: 'admission' });
+        if (input.method === 'written_consent') steps.push('By email: 100% of directors must approve.');
+        else steps.push('In person: two-thirds of the directors must vote yes.');
+        steps.push('Membership is granted only after the initiation fee and any assessments are received.');
+        break;
+      }
+      case 'discipline': {
+        const r = use('discipline');
+        restricted = true;
+        needsReview = true;
+        const proc = disciplineProcedure(r);
+        steps.push(
+          `Your bylaws: give the member ${proc.noticeDays ?? '(not on file)'} days’ notice of the proposed action and the reasons.`,
+          `Your bylaws: accept a written response up to ${proc.responseDaysBefore ?? '(not on file)'} days before it takes effect.`,
+          'The board decides in executive session. This motion is restricted: directors only, kept out of AI processing, member letters and ordinary packets.',
+        );
+        if (california) {
+          const cmp = compareDisciplineToStatute(proc);
+          counsel.push(...cmp.flags);
+          if (cmp.matches) counsel.push('Your bylaws’ timing meets or exceeds the statute’s safe harbor (Corp. Code §7341). Confirm the rest of the procedure with counsel.');
+        } else counsel.push('Member discipline is governed by state law as well as your bylaws. Confirm the procedure with counsel.');
         legalReview = {
-          kind: 'bylaw_amendment',
-          reason: 'The bylaws contain competing amendment provisions. Someone has to decide, with counsel, which one governs this amendment.',
+          kind: 'discipline',
+          reason: 'Suspending or terminating a member carries legal risk. Record that counsel (or the board, with counsel’s advice) reviewed the procedure before recording a binding result.',
           checklist: [
-            { key: 'authority', label: 'Authority: which provision governs this amendment, and why' },
-            { key: 'subject', label: `Subject matter: whether this change needs member approval${california ? ' (Corp. Code §7150(a) lets the board amend bylaws except changes that materially and adversely affect members’ voting, dissolution, redemption or transfer rights; change the number of members authorized; exchange, reclassify or cancel memberships; or authorize a new class of membership)' : ''}` },
-            { key: 'notice', label: 'Notice: written notice with the substance of the amendment went to every director as the bylaws require' },
+            { key: 'procedure', label: 'Procedure reviewed against the bylaws and Corp. Code §7341' },
+            { key: 'notice', label: 'Notice with the reasons was given, and on what date' },
+            { key: 'heard', label: 'The member had the chance to be heard, and on what date' },
           ],
         };
-        if (california) counsel.push('Bylaw amendments: Corp. Code §7150 sets which changes the board can make alone and which need the members. Confirm with counsel which of your two provisions applies.');
+        break;
       }
-      steps.push('Send the written amendment to every director at least one week before the meeting, with the substance set out in the notice.');
-      if (m) {
-        const mv = memberVoteFromParams(m.params);
-        steps.push(`Or: put it to the members by ballot. Approval needs ${mv ? memberThresholdLabel(mv) : 'what the bylaws require'}.`);
+      case 'committee': {
+        const r = use('committee');
+        if (r?.params.threshold) thresholds.push({ t: r.params.threshold, key: 'committee' });
+        break;
       }
-      steps.push('The board alone can’t remove a limit on its own powers or take away a power the bylaws reserve to members.');
-      break;
+      case 'self_dealing': {
+        const r = use('self_dealing');
+        if (r?.params.threshold) thresholds.push({ t: r.params.threshold, key: 'self_dealing' });
+        steps.push('Interested directors disclose and don’t vote.', 'Before the transaction, the board finds it is for the club’s benefit, fair and reasonable, and the best available arrangement.');
+        if (!input.interested) unresolved.push('Record which director has the interest before voting.');
+        break;
+      }
+      case 'spend': {
+        const d = use('delegated_spend');
+        const limit = d?.params.limit_cents;
+        if (input.amount_cents == null) unresolved.push('Enter the amount.');
+        else if (limit != null && input.amount_cents <= limit) withinDelegated = limit;
+        else if (limit == null) unresolved.push('No delegated spending limit is on file, so every contract goes to the board.');
+        use('contracts');
+        break;
+      }
+      case 'rules_change':
+        use('rules_change');
+        steps.push('New rules take effect one week after they’re made available to members online.');
+        break;
+      case 'budget':
+        use('budget');
+        break;
+      default:
+        break;
     }
-    case 'admission': {
-      const r = use('admission');
-      if (r?.params.threshold) threshold = r.params.threshold;
-      if (input.method === 'written_consent') steps.push('By email: 100% of directors must approve.');
-      else steps.push('In person: two-thirds of the directors must vote yes.');
-      steps.push('Membership is granted only after the initiation fee and any assessments are received.');
-      break;
-    }
-    case 'discipline': {
-      const r = use('discipline');
-      restricted = true;
-      needsReview = true;
-      const proc = disciplineProcedure(r);
-      steps.push(
-        `Your bylaws: give the member ${proc.noticeDays ?? '(not on file)'} days’ notice of the proposed action and the reasons.`,
-        `Your bylaws: accept a written response up to ${proc.responseDaysBefore ?? '(not on file)'} days before it takes effect.`,
-        'The board decides in executive session. This motion is restricted: directors only, kept out of AI processing, member letters and ordinary packets.',
-      );
-      if (california) {
-        const cmp = compareDisciplineToStatute(proc);
-        counsel.push(...cmp.flags);
-        if (cmp.matches) counsel.push('Your bylaws’ timing meets or exceeds the statute’s safe harbor (Corp. Code §7341). Confirm the rest of the procedure with counsel.');
-      } else counsel.push('Member discipline is governed by state law as well as your bylaws. Confirm the procedure with counsel.');
-      legalReview = {
-        kind: 'discipline',
-        reason: 'Suspending or terminating a member carries legal risk. Record that counsel (or the board, with counsel’s advice) reviewed the procedure before recording a binding result.',
-        checklist: [
-          { key: 'procedure', label: 'Procedure reviewed against the bylaws and Corp. Code §7341' },
-          { key: 'notice', label: 'Notice with the reasons was given, and on what date' },
-          { key: 'heard', label: 'The member had the chance to be heard, and on what date' },
-        ],
-      };
-      break;
-    }
-    case 'committee': {
-      const r = use('committee');
-      if (r?.params.threshold) threshold = r.params.threshold;
-      break;
-    }
-    case 'self_dealing': {
-      const r = use('self_dealing');
-      if (r?.params.threshold) threshold = r.params.threshold;
-      steps.push('Interested directors disclose and don’t vote.', 'Before the transaction, the board finds it is for the club’s benefit, fair and reasonable, and the best available arrangement.');
-      if (!input.interested) unresolved.push('Record which director has the interest before voting.');
-      break;
-    }
-    case 'spend': {
-      const d = use('delegated_spend');
-      const limit = d?.params.limit_cents;
-      if (input.amount_cents == null) unresolved.push('Enter the amount.');
-      else if (limit != null && input.amount_cents <= limit) {
-        route = 'delegated';
-        steps.push(`Within the ${fmt$(limit)} delegated limit, so management can approve it without a board vote.`);
-      } else if (limit == null) unresolved.push('No delegated spending limit is on file, so every contract goes to the board.');
-      use('contracts');
-      break;
-    }
-    case 'rules_change':
-      use('rules_change');
-      steps.push('New rules take effect one week after they’re made available to members online.');
-      break;
-    case 'budget':
-      use('budget');
-      break;
-    default:
-      break;
   }
 
   // What the subject test found changes the decider, not just the notes.
@@ -348,14 +399,12 @@ export function runPreflight(input: PreflightInput, rules: RuleRow[]): Preflight
   if (membersBy) {
     needsReview = true;
     unresolved.unshift(membersBy.reason ?? membersBy.message);
-    route = 'multiple_steps';
     const mr = by.get('bylaw_amendment_members');
     if (mr) {
       use(mr.key);
-      member = { rule: mr, purpose: `The ${memberWho(mr)} decide whether to approve the amendment. ${membersBy.reason ?? membersBy.message}` };
+      amendment = { rule: mr, purpose: `The ${memberWho(mr)} decide whether to approve the amendment. ${membersBy.reason ?? membersBy.message}` };
       steps.push('Send the members the full text of the amendment with the board’s recommendation, by written ballot or at a members’ meeting.');
     } else steps.push(...(membersBy.steps ?? []));
-    boardPurpose = 'The board votes whether to recommend the amendment and put it to the members. This is a recommendation, not approval: the board can’t adopt it.';
     legalReview = {
       kind: 'member_approval',
       reason: 'State law requires member approval for this change, and may require a separate vote of each affected class. Record what counsel confirmed before recording a binding result.',
@@ -368,6 +417,36 @@ export function runPreflight(input: PreflightInput, rules: RuleRow[]): Preflight
     needsReview = true;
     unresolved.unshift(maybeMembers.reason ?? maybeMembers.message);
   }
+  if (pending.length) unresolved.splice(membersBy || maybeMembers ? 1 : 0, 0, `${CONFIRM_ELEMENTS}: ${pending.map((e) => e.label).join('; ')}.`);
+
+  // Route: the members decide if state law or the bylaws reserve any element to them; management only
+  // when the spending is within its delegated limit and nothing else about the motion needs the board.
+  let route: Route = 'board_meeting';
+  if (membersBy || memberNeeds.length) route = 'multiple_steps';
+  else if (withinDelegated != null && kinds.length === 1) route = 'delegated';
+  if (route === 'delegated') steps.push(`Within the ${fmt$(withinDelegated!)} delegated limit, so management can approve it without a board vote.`);
+  else if (withinDelegated != null) {
+    const why = elements.filter((e) => active.has(e.key) && e.key !== categoryElement(input.category)).map((e) => e.label);
+    steps.push(`The amount is within the ${fmt$(withinDelegated)} delegated limit, but ${why.length ? joinAnd(why) : 'this motion'} takes it outside management’s authority.`);
+  }
+  if (membersBy) boardPurpose = 'The board votes whether to recommend the amendment and put it to the members. This is a recommendation, not approval: the board can’t adopt it.';
+  else if (memberNeeds.length === 1 && memberNeeds[0].boardPurpose) boardPurpose = memberNeeds[0].boardPurpose;
+  else if (memberNeeds.length) boardPurpose = 'The board votes whether to put it to the members. This is a recommendation, not approval.';
+
+  // The strictest board threshold, unless two provisions disagree (never pick one: a person records which governs).
+  let threshold: Threshold | null = null;
+  let thresholdKey = 'board_action';
+  if (!competing && thresholds.length) {
+    const score = (t: Threshold) => [requiredYes(t, input.inOffice, qCount, NONE_T), requiredYes(t, input.inOffice, input.inOffice, NONE_T)];
+    let best = thresholds[0];
+    for (const c of thresholds.slice(1)) {
+      const [a1, a2] = score(c.t), [b1, b2] = score(best.t);
+      if (a1 > b1 || (a1 === b1 && a2 > b2)) best = c;
+    }
+    threshold = best.t; thresholdKey = best.key;
+  }
+  // A member step decides; the board's vote to recommend it is ordinary board action.
+  if (membersBy) { threshold = boardAct?.params.threshold ?? threshold; thresholdKey = 'board_action'; }
 
   // Method checks.
   let methodOk = true;
@@ -386,24 +465,37 @@ export function runPreflight(input: PreflightInput, rules: RuleRow[]): Preflight
   }
 
   if (route === 'delegated') threshold = null;
-  const q = route === 'delegated' || input.method === 'written_consent' ? null : boardQuorum?.params.quorum ?? null;
+  const q = route === 'delegated' || input.method === 'written_consent' ? null : qRule;
   const qText = q ? `${quorumRequired(q, input.inOffice)} of ${input.inOffice} directors in office must be present` : null;
 
   // Every vote, with its denominator spelled out, derived from the rule (never paraphrased).
   const votes: VoteStep[] = [];
   if (threshold && route !== 'delegated') {
-    const src = input.method === 'written_consent' ? by.get('written_consent') : by.get(['admission', 'committee', 'self_dealing', 'discipline'].includes(input.category) ? input.category : 'board_action');
+    const src = input.method === 'written_consent' ? by.get('written_consent') : by.get(thresholdKey);
     votes.push({ body: 'board', purpose: boardPurpose ?? (input.method === 'written_consent' ? 'The board acts by unanimous written consent, without a meeting.' : 'The board decides by vote at a meeting.'), rule: thresholdLabel(threshold), ref: src?.section_ref ?? boardAct?.section_ref ?? null, explain: explainBoardThreshold(threshold, q, input.inOffice) });
   }
-  if (member) {
-    const mv = memberVoteFromParams(member.rule.params);
-    if (boardPurpose) steps.push(boardPurpose);
+  if (boardPurpose) steps.push(boardPurpose);
+  // Member steps: the amendment (state law) first, then each distinct member rule the bylaws apply.
+  const memberSteps: { rule: RuleRow; purpose: string; refs: string[] }[] = [];
+  if (amendment) memberSteps.push({ rule: amendment.rule, purpose: amendment.purpose, refs: ruleRefs(amendment.rule) });
+  const groups = new Map<string, MemberNeed[]>();
+  for (const n of memberNeeds) {
+    const sig = JSON.stringify(memberVoteFromParams(n.rule.params) ?? n.rule.key);
+    groups.set(sig, [...(groups.get(sig) ?? []), n]);
+  }
+  for (const g of Array.from(groups.values())) {
+    const refs = g.flatMap((n) => ruleRefs(n.rule));
+    const purpose = g.length === 1 && g[0].purpose ? g[0].purpose : `The ${memberWho(g[0].rule)} decide whether to approve ${joinAnd(g.map((n) => n.item))}.`;
+    memberSteps.push({ rule: g[0].rule, purpose, refs });
+  }
+  for (const ms of memberSteps) {
+    const mv = memberVoteFromParams(ms.rule.params);
     if (mv) {
       const ex = explainMemberVote(mv);
-      votes.push({ body: 'members', purpose: member.purpose, rule: memberThresholdLabel(mv), ref: member.rule.section_ref, explain: ex });
-      steps.push(`${member.purpose} Approval needs ${memberThresholdLabel(mv)}${member.rule.section_ref ? ` (${shortRef(member.rule.section_ref)})` : ''}. ${ex.needed}`);
+      votes.push({ body: 'members', purpose: ms.purpose, rule: memberThresholdLabel(mv), ref: ms.refs[0] ?? null, explain: ex });
+      steps.push(`${ms.purpose} Approval needs ${memberThresholdLabel(mv)}${ms.refs.length ? ` (${sectionsText(ms.refs)})` : ''}. ${ex.needed}`);
     } else {
-      steps.push(`${member.purpose} The bylaws’ member threshold isn’t on file.`);
+      steps.push(`${ms.purpose} The bylaws’ member threshold isn’t on file.`);
       unresolved.push('The members’ voting threshold isn’t on file. Check the bylaws before putting this to the members.');
     }
   }
@@ -411,32 +503,38 @@ export function runPreflight(input: PreflightInput, rules: RuleRow[]): Preflight
   const unverified = auth.some((a) => !a.verified);
   if (unverified) unresolved.push('One or more provisions used here haven’t been verified by the secretary yet.');
 
-  const status: Preflight['status'] = conflicting ? 'conflicting_rules'
+  // Never a green light while a suggested element is unconfirmed: the answer may still change.
+  const status: Preflight['status'] = pending.length ? 'confirm_elements'
+    : conflicting ? 'conflicting_rules'
     : unverified || needsReview || (!boardAct && route !== 'delegated') ? 'review_required'
     : unresolved.length || !methodOk ? 'additional_requirements' : 'eligible';
 
-  const decision = decideAuthority({ route, membersBy, maybeMembers, member, competing, method: input.method });
+  // Why the members decide under the bylaws: every reserved element, with the provisions it rests on.
+  const memberReason = memberNeeds.length
+    ? Array.from(groups.values()).map((g) => g.length === 1 && g[0].kind === 'dues_change' ? `${g[0].reason} (${sectionsText(ruleRefs(g[0].rule))})` : `The bylaws reserve ${joinAnd(g.map((n) => n.what))} to the ${memberWho(g[0].rule)} (${sectionsText(g.flatMap((n) => ruleRefs(n.rule)))})`).join('. ')
+    : null;
+  const decision = decideAuthority({ route, membersBy, maybeMembers, memberReason, competing, method: input.method, provisional: pending.length > 0 });
 
   return {
     route, steps, quorum: qText, votes,
     threshold: threshold ? thresholdLabel(threshold) : competing ? 'Not settled: two provisions disagree (both shown below)' : null,
     thresholdRule: threshold, quorumRule: q, methodOk, unresolved, authorities: auth, status,
-    counsel, competing, legalReview, restricted, statutory, decision,
+    counsel, competing, legalReview, restricted, statutory, decision, elements,
   };
 }
 
-/** The authority record from what runPreflight found. Subject (state law), then the bylaws' route. */
-function decideAuthority(x: { route: Route; membersBy: StatuteFlag | null; maybeMembers: StatuteFlag | null; member: { rule: RuleRow; purpose: string; reason?: string } | null; competing?: CompetingProvision[]; method: Method }): AuthorityDecision {
-  if (x.membersBy) return { decider: 'members', headline: x.membersBy.headline ?? 'Member approval required', reason: x.membersBy.reason ?? x.membersBy.message, boardRole: 'recommends' };
-  if (x.maybeMembers) return { decider: 'members_maybe', headline: x.maybeMembers.headline ?? 'Member approval may be required', reason: x.maybeMembers.reason ?? x.maybeMembers.message, boardRole: 'unsettled' };
+/** The authority record from what runPreflight found. State law, then the bylaws' member reservations, then counsel's open question, then the bylaws' route. */
+function decideAuthority(x: { route: Route; membersBy: StatuteFlag | null; maybeMembers: StatuteFlag | null; memberReason: string | null; competing?: CompetingProvision[]; method: Method; provisional: boolean }): AuthorityDecision {
+  const base = (d: Omit<AuthorityDecision, 'provisional'>): AuthorityDecision => ({ ...d, provisional: x.provisional });
+  if (x.membersBy) return base({ decider: 'members', headline: x.membersBy.headline ?? 'Member approval required', reason: `${x.membersBy.reason ?? x.membersBy.message}${x.memberReason ? ` ${x.memberReason}.` : ''}`, boardRole: 'recommends' });
   if (x.route === 'multiple_steps' || x.route === 'members') {
-    const ref = x.member?.rule.section_ref ? shortRef(x.member.rule.section_ref) : null;
-    return { decider: 'members', headline: 'Member approval required', reason: `${x.member?.reason ?? 'The bylaws reserve this decision to the members'}${ref ? ` (${ref})` : ''}. The board’s vote only recommends it to the members.`, boardRole: 'recommends' };
+    return base({ decider: 'members', headline: 'Member approval required', reason: `${x.memberReason ?? 'The bylaws reserve this decision to the members'}. The board’s vote only recommends it to the members.`, boardRole: 'recommends' });
   }
-  if (x.route === 'delegated') return { decider: 'management', headline: ROUTE_LABEL.delegated, reason: null, boardRole: 'none' };
-  if (x.route === 'written_consent') return { decider: 'board_written_consent', headline: ROUTE_LABEL.written_consent, reason: null, boardRole: 'decides' };
-  if (x.route === 'needs_review') return { decider: 'review', headline: ROUTE_LABEL.needs_review, reason: null, boardRole: 'unsettled' };
-  return { decider: 'board', headline: ROUTE_LABEL.board_meeting, reason: x.competing?.length ? 'Two provisions of the bylaws disagree on the vote needed. A recorded review must say which one governs.' : null, boardRole: x.competing?.length ? 'unsettled' : 'decides' };
+  if (x.maybeMembers) return base({ decider: 'members_maybe', headline: x.maybeMembers.headline ?? 'Member approval may be required', reason: x.maybeMembers.reason ?? x.maybeMembers.message, boardRole: 'unsettled' });
+  if (x.route === 'delegated') return base({ decider: 'management', headline: ROUTE_LABEL.delegated, reason: null, boardRole: 'none' });
+  if (x.route === 'written_consent') return base({ decider: 'board_written_consent', headline: ROUTE_LABEL.written_consent, reason: null, boardRole: 'decides' });
+  if (x.route === 'needs_review') return base({ decider: 'review', headline: ROUTE_LABEL.needs_review, reason: null, boardRole: 'unsettled' });
+  return base({ decider: 'board', headline: ROUTE_LABEL.board_meeting, reason: x.competing?.length ? 'Two provisions of the bylaws disagree on the vote needed. A recorded review must say which one governs.' : null, boardRole: x.competing?.length ? 'unsettled' : 'decides' });
 }
 
 /** The authority record for a preflight, including ones stored before `decision` existed. */
@@ -741,11 +839,17 @@ export function deadlineCheck(motion: { category: string; params?: Record<string
   const needs = `${pct} needs the members’ approval${cap?.section_ref && motion.category === 'dues_change' ? ` (${shortRef(cap.section_ref)})` : ''}`;
   const underway = proc?.opened_on ? `A member ${proc.kind === 'meeting' ? 'meeting' : 'ballot'} is underway${proc.closes_on ? `, closing ${monthDay(proc.closes_on.slice(0, 10))}` : ''}.` : 'No member ballot or members’ meeting is underway.';
   const fallback = cap && motion.category === 'dues_change' ? ` Fallback: an increase of up to ${cap.params.cap_pct}% is within the board’s own authority${cap.section_ref ? ` (${shortRef(cap.section_ref)})` : ''}, so the board can set that on ${monthDay(meeting.day)}.` : '';
+  // Name the route behind each date: a members' meeting and a written ballot close on different days.
+  const routeDates = proc?.closes_on ? [] : [
+    notice ? { label: 'at a members’ meeting', day: addDays(ctx.today, notice.params.notice_days!) } : null,
+    ballot ? { label: 'by written ballot', day: addDays(ctx.today, ballot.params.ballot_min_days!) } : null,
+  ].filter((x): x is { label: string; day: string } => !!x).sort((x, y) => x.day.localeCompare(y.day));
+  const routes = routeDates.length === 2 ? ` ${routeDates[0].label}; ${routeDates[1].label} it would be ${monthDay(routeDates[1].day)}` : routeDates.length === 1 ? ` ${routeDates[0].label}` : '';
   if (earliest && earliest > meeting.day) {
     return {
       key: 'deadline', kind: 'warning', state: 'missing', owner: null,
       label: `Member approval can’t finish before the ${monthDay(meeting.day)} deadline`,
-      detail: `${head} ${needs}, and ${ways.join('; ')}. ${underway} The earliest the members could approve is ${monthDay(earliest)}, after the deadline.${fallback}`,
+      detail: `${head} ${needs}, and ${ways.join('; ')}. ${underway} The earliest the members could approve is ${monthDay(earliest)}${routes}, after the deadline.${fallback}`,
     };
   }
   if (!proc?.opened_on && earliest) {
@@ -794,4 +898,35 @@ export function planReadinessAssignments(motionTitle: string, items: ReadinessIt
     } else if (i.state === 'met' && row && row.status !== 'completed') plan.close.push(row.id);
   }
   return plan;
+}
+
+/* ---------- club-specific approval notes (capital planner, funding options) ---------- */
+
+/** "Oak Valley Swim & Tennis Club (Sample)" → "Oak Valley": how a club is named in a sentence. */
+export function clubShortName(name: string | null | undefined): string | null {
+  if (!name) return null;
+  const s = name.replace(/\s*\([^)]*\)\s*/g, ' ').trim()
+    .replace(/\s+(?:(?:swim\s*(?:&|and)\s*tennis|tennis|golf|country|yacht|racquet|swim|athletic|beach|lawn tennis|golf\s*(?:&|and)\s*country)\s+)?(?:club|association|assn\.?)$/i, '').trim();
+  return s || name.trim();
+}
+
+const APPROVES: Record<'assessment' | 'borrowing' | 'real_property', string> = {
+  assessment: 'assessments', borrowing: 'borrowing', real_property: 'selling or encumbering club property',
+};
+
+/**
+ * Who must approve one way of paying for a project, from the club's own rules: "Member approval required.
+ * Oak Valley's bylaws require Regular Members to approve assessments (Sections 3.4 and 6.2)." Null when the
+ * club has no rule on file for it (the caller then says to check the bylaws).
+ */
+export function memberApprovalNote(rules: RuleRow[], key: 'assessment' | 'borrowing' | 'real_property', clubName?: string | null): string | null {
+  const r = rules.find((x) => x.key === key);
+  if (!r) return null;
+  const club = clubShortName(clubName);
+  const whose = club ? `${club}’s bylaws` : 'The bylaws';
+  const refs = ruleRefs(r);
+  const cite = refs.length ? ` (${sectionsText(refs)})` : '';
+  const what = key === 'borrowing' && /^borrowing\s+\S/i.test(r.label) ? r.label.charAt(0).toLowerCase() + r.label.slice(1) : APPROVES[key];
+  if (r.route === 'members') return `Member approval required. ${whose} require ${memberWho(r)} to approve ${what}${cite}.`;
+  return `${whose} let the board approve ${what}${cite}.`;
 }

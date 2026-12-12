@@ -6,6 +6,8 @@ import { DUE_LABEL, dueStatus, knownPaymentMonths, parseMonthYear, remainingLife
 import { METRIC_REFERENCE } from '@/lib/boardroom/finance';
 import { Badge, Card, PageHead, usd } from '@/components/boardroom/kit';
 import { CapitalPlanner, ComponentEditor, ReserveSettingsForm, type Known } from '@/components/boardroom/CapitalClient';
+import { orgRules } from '@/lib/boardroom/motions';
+import { memberApprovalNote } from '@/lib/boardroom/preflight';
 
 export const dynamic = 'force-dynamic';
 
@@ -27,12 +29,15 @@ export default async function Capital() {
   // Payment months the club has written down: in a component's cost note ("bid for March 2027 work") or the spending motion.
   const known: Known = knownPaymentMonths(cap.components as any[]);
   const motionMonth = parseMonthYear((mo as any)?.body);
+  // Who must approve each way of paying, from the club's own verified rules (generic only if none is on file).
+  const rules = await orgRules(s.org.id);
+  const approval = { assessment: memberApprovalNote(rules, 'assessment', s.org.name), borrowing: memberApprovalNote(rules, 'borrowing', s.org.name) };
 
   return (
     <div className="space-y-6">
       <PageHead eyebrow="Capital & Reserves" title="What the club owns, and what it will cost to keep" />
       {plan ? (
-        <CapitalPlanner plan={plan} components={comps.map((c) => ({ id: c.id, name: c.name, cost_cents: c.cost_cents }))} defaultQuote={defaultQuote} known={known} defaultPayMonth={motionMonth}
+        <CapitalPlanner plan={plan} components={comps.map((c) => ({ id: c.id, name: c.name, cost_cents: c.cost_cents }))} defaultQuote={defaultQuote} known={known} defaultPayMonth={motionMonth} approval={approval}
           settings={{ reserve_cents: st!.reserve_cents, committed_cents: st!.committed_cents, floor_cents: st!.floor_cents, annual_contribution_cents: st!.annual_contribution_cents, inflation_pct: Number(st!.inflation_pct), interest_pct: Number(st!.interest_pct) }}
           percentFunded={cap.percentFunded} percentFundedHint={`Today, the same in both scenarios. Cash after commitments ÷ fully funded balance. ${METRIC_REFERENCE.percent_funded.text}`} />
       ) : <Card title="Reserve plan"><p className="text-sm text-[#5C5A55]">Enter the reserve settings below to see the projection.</p></Card>}

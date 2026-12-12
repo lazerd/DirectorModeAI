@@ -92,3 +92,72 @@ describe('a conflict is explained once', () => {
     expect(dedupeAgainst('Anything.', [])).toBe('Anything.');
   });
 });
+
+/* ---------------- whole papers for Ask, and replies that never show labels ---------------- */
+import { paperTextForAi, parseAskReply, readableFallback, PAPER_FULL_TEXT_MAX } from './askContext';
+import { DEMO_PAPERS } from './demo/visible';
+
+describe('board packet papers reach Ask whole when short', () => {
+  const plan = DEMO_PAPERS['readiness:funding_plan'];
+  const rec = DEMO_PAPERS['readiness:gm_recommendation'];
+  test('the sample funding plan’s early-payment sentence is in the packet text', () => {
+    const t = packetText({ ...courts, papers: [...courts.papers, { kind: plan.kind, title: plan.title, body: plan.body }, { kind: rec.kind, title: rec.title, body: rec.body }] }, { finance: true, question: 'What does the treasurer propose if payment is early?' });
+    expect(t).toContain('If the contractor must be paid sooner, transfer $1,200 from the 2026 operating surplus to the reserve first, so the balance never drops below the floor.');
+    expect(t).toContain('Morgan Ellis, Treasurer.');
+    expect(t).toContain('Chris Walker, General Manager.');
+  });
+  test('a long paper gives the passages that match the question', () => {
+    const filler = Array.from({ length: 80 }, (_, i) => `Paragraph ${i} covers routine maintenance scheduling and vendor contact details for the clubhouse.`).join('\n');
+    const body = `Funding plan for the pool heater.\n${filler}\nIf the vendor must be paid early, draw $9,000 from the operating surplus first.\n${filler}`;
+    expect(body.length).toBeGreaterThan(PAPER_FULL_TEXT_MAX);
+    const t = paperTextForAi(body, 'What happens if the vendor must be paid early?');
+    expect(t).toContain('If the vendor must be paid early, draw $9,000 from the operating surplus first.');
+    expect(t).toContain('Funding plan for the pool heater.');
+    expect(t.length).toBeLessThan(4000);
+    expect(t).toMatch(/Excerpt/);
+  });
+});
+
+describe('parseAskReply: no internal labels, nothing cut off', () => {
+  test('valid JSON', () => {
+    expect(parseAskReply('{"headline":"Yes.","why":"Because.","citations":[]}')).toMatchObject({ headline: 'Yes.', why: 'Because.' });
+  });
+  test('JSON with an unescaped quoted phrase inside a field (the reviewer’s follow-up)', () => {
+    const raw = '{"headline": "Yes. The funding plan says "If the contractor must be paid sooner, transfer $1,200 from the 2026 operating surplus to the reserve first."", "why": "It covers early payment so the reserve never drops below the floor.", "next_step": "", "detail": "", "conflict": "", "rule_resolved": true, "status": "supported", "citations": [{"source_id": "S40", "quote": "If the contractor must be paid sooner, transfer $1,200 from the 2026 operating surplus to the reserve first"}]}';
+    const r = parseAskReply(raw)!;
+    expect(r.headline).toMatch(/^Yes\. The funding plan says/);
+    expect(r.headline).toMatch(/reserve first\./);
+    expect(r.why).toBe('It covers early payment so the reserve never drops below the floor.');
+    expect(r.status).toBe('supported');
+    expect(r.rule_resolved).toBe(true);
+    expect(r.citations?.[0]).toMatchObject({ source_id: 'S40' });
+  });
+  test('labeled prose is split into fields, labels removed', () => {
+    const raw = 'Headline: No. I can’t find a sentence beginning “If the contractor” in the funding plan text I was given.\nWhy: The plan as provided covers a March 2027 payment. It does not address early payment.\nNext step: Ask the treasurer to confirm.';
+    const r = parseAskReply(raw)!;
+    expect(r.headline).toBe('No. I can’t find a sentence beginning “If the contractor” in the funding plan text I was given.');
+    expect(r.why).toBe('The plan as provided covers a March 2027 payment. It does not address early payment.');
+    expect(r.next_step).toBe('Ask the treasurer to confirm.');
+    for (const v of [r.headline, r.why, r.next_step]) expect(v).not.toMatch(/\b(Headline|Why|Next step):/);
+  });
+  test('labels on one line, bold markdown', () => {
+    const r = parseAskReply('**Headline:** Yes, both papers are attached. **Why:** The packet lists the GM recommendation and the funding plan.')!;
+    expect(r.headline).toBe('Yes, both papers are attached.');
+    expect(r.why).toBe('The packet lists the GM recommendation and the funding plan.');
+  });
+  test('plain prose: first sentence leads, nothing dropped', () => {
+    const r = parseAskReply('Yes, it was adopted. The board approved it on October 14, 2026, by a vote of 7–1. Individual voting choices are unavailable to Ask.')!;
+    expect(r.headline).toBe('Yes, it was adopted.');
+    expect(r.why).toBe('The board approved it on October 14, 2026, by a vote of 7–1. Individual voting choices are unavailable to Ask.');
+  });
+  test('a JSON field that itself starts with a label loses the label', () => {
+    expect(parseAskReply('{"headline":"Headline: No.","why":"Why: Because."}')).toMatchObject({ headline: 'No.', why: 'Because.' });
+  });
+  test('readableFallback keeps whole sentences only and strips labels', () => {
+    const long = `Headline: ${'This sentence is fairly long and keeps going with detail. '.repeat(12)}Why: more.`;
+    const out = readableFallback(long);
+    expect(out).not.toMatch(/Headline:|Why:/);
+    expect(out.endsWith('.')).toBe(true);
+    expect(out.length).toBeLessThanOrEqual(400);
+  });
+});

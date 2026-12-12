@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import { act, Button, Card, ErrorLine, Field, inputCls } from './ui';
 import { CATEGORIES, mustBeRestricted } from '@/lib/boardroom/preflight';
 import PreflightPanel from './PreflightPanel';
+import { wordingKey, type ElementAnswer } from '@/lib/boardroom/elements';
 
 const METHODS = [
   ['roll_call', 'Vote at a meeting, by name (roll call)'],
@@ -18,7 +19,18 @@ export default function NewMotion({ meetings, canRestricted }: { meetings: { id:
   const [open, setOpen] = useState(false);
   const [f, setF] = useState({ title: '', body: '', category: 'general', amount: '', dues_pct: '', method: 'roll_call', meeting_id: meetings[0]?.id ?? '', rationale: '', restricted: false });
   const [pf, setPf] = useState<any>(null);
-  const [hint, setHint] = useState<string | null>(null);
+  // The AI's classification belongs to the wording it read: it (and its explanation) is dropped as soon as the wording changes.
+  const [ai, setAi] = useState<{ for: string; elements: string[]; why: string | null } | null>(null);
+  const aiFresh = ai && ai.for === wordingKey(f.title, f.body) ? ai : null;
+  const hint = aiFresh?.why ?? null;
+  // The proposer's answers to the material-element questions (who decides depends on them, not on wording).
+  const [answers, setAnswers] = useState<Record<string, ElementAnswer>>({});
+  const onAnswer = (key: string, answer: 'yes' | 'no' | 'clear', evidence: string) => setAnswers((x) => {
+    const n = { ...x };
+    if (answer === 'clear') delete n[key]; else n[key] = { answer, evidence: answer === 'no' ? evidence : null };
+    return n;
+  });
+  const elementBody = { elements: answers, ai_elements: aiFresh?.elements ?? [], ai_for: aiFresh?.for ?? null };
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const set = (k: string, v: any) => setF((x) => ({ ...x, [k]: v }));
@@ -28,10 +40,10 @@ export default function NewMotion({ meetings, canRestricted }: { meetings: { id:
 
   useEffect(() => {
     if (!open) return;
-    const t = setTimeout(() => { act('motion_preflight', f).then(setPf).catch(() => setPf(null)); }, 600);
+    const t = setTimeout(() => { act('motion_preflight', { ...f, ...elementBody }).then(setPf).catch(() => setPf(null)); }, 600);
     return () => clearTimeout(t);
-    // The wording matters too: the subject is tested against state law before any board threshold.
-  }, [open, f.category, f.amount, f.dues_pct, f.method, f.title, f.body]); // eslint-disable-line react-hooks/exhaustive-deps
+    // The wording matters too (it suggests material elements), and so do the proposer's answers.
+  }, [open, f.category, f.amount, f.dues_pct, f.method, f.title, f.body, JSON.stringify(answers), aiFresh?.for, aiFresh?.elements.join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function suggest() {
     if (locked || f.restricted) return; // restricted material never goes to the AI
@@ -39,13 +51,13 @@ export default function NewMotion({ meetings, canRestricted }: { meetings: { id:
     try {
       const r = await act('motion_suggest', { title: f.title, body: f.body });
       setF((x) => { const category = CATEGORIES.some(([k]) => k === r.category) ? r.category : x.category; return { ...x, category, restricted: mustBeRestricted(category) ? true : x.restricted, amount: r.amount_dollars != null ? String(r.amount_dollars) : x.amount, dues_pct: r.dues_pct != null ? String(r.dues_pct) : x.dues_pct }; });
-      setHint(r.why || null);
+      setAi({ for: r.for ?? wordingKey(f.title, f.body), elements: Array.isArray(r.elements) ? r.elements : [], why: r.why || null });
     } catch (e: any) { setError(e.message); } finally { setBusy(null); }
   }
   async function save() {
     setBusy('save'); setError(null);
     try {
-      const r = await act('motion_create', { ...f, restricted: f.restricted || locked });
+      const r = await act('motion_create', { ...f, ...elementBody, restricted: f.restricted || locked });
       router.push(`/boardroom/app/motions/${r.id}`);
     } catch (e: any) { setError(e.message); setBusy(null); }
   }
@@ -66,7 +78,7 @@ export default function NewMotion({ meetings, canRestricted }: { meetings: { id:
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="How the board votes"><select className={inputCls} value={f.method} onChange={(e) => set('method', e.target.value)}>{METHODS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>
             <Field label="Amount ($)"><input className={inputCls} value={f.amount} onChange={(e) => set('amount', e.target.value)} placeholder="121200" inputMode="decimal" /></Field>
-            {f.category === 'dues_change' && <Field label="Annual dues increase (%)"><input className={inputCls} value={f.dues_pct} onChange={(e) => set('dues_pct', e.target.value)} inputMode="decimal" /></Field>}
+            {(f.category === 'dues_change' || pf?.elements?.some((e: any) => e.key === 'dues_increase' && e.state !== 'rejected')) && <Field label="Annual dues increase (%)"><input className={inputCls} value={f.dues_pct} onChange={(e) => set('dues_pct', e.target.value)} inputMode="decimal" /></Field>}
             {f.method !== 'written_consent' && <Field label="Meeting"><select className={inputCls} value={f.meeting_id} onChange={(e) => set('meeting_id', e.target.value)}><option value="">Choose the meeting…</option>{meetings.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}</select></Field>}
           </div>
           <Field label="Why (for the record and the member letter)"><textarea className={inputCls} rows={2} value={f.rationale} onChange={(e) => set('rationale', e.target.value)} /></Field>
@@ -76,7 +88,7 @@ export default function NewMotion({ meetings, canRestricted }: { meetings: { id:
         </div>
         <div className="lg:col-span-2">
           <p className="mb-2 text-xs font-semibold text-[#6B675F]">Who decides this</p>
-          {pf ? <PreflightPanel pf={pf} /> : <p className="text-sm text-[#7A766C]">Checking the bylaws…</p>}
+          {pf ? <PreflightPanel pf={pf} onAnswer={onAnswer} /> : <p className="text-sm text-[#7A766C]">Checking the bylaws…</p>}
         </div>
       </div>
     </Card>

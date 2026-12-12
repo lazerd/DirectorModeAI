@@ -10,6 +10,7 @@ import { currentDemoVisitor } from './demo/visitor';
 import { visibleToVisitor } from './demo/visible';
 import { capitalSnapshot } from './brief';
 import { motionTiming } from './reserveTiming';
+import { cleanAi, cleanAnswers, wordingKey } from './elements';
 
 /**
  * Motions and votes. The rules engine decides; this file moves the records:
@@ -38,7 +39,9 @@ export async function preflightFor(orgId: string, m: { id?: string; category: st
   const [rules, voters, org] = await Promise.all([orgRules(orgId), votingDirectors(orgId), orgInfo(orgId)]);
   const motionId = m.id ?? m.params?.motion_id;
   const { data: rec } = motionId ? await getSupabaseAdmin().from('br_recusals').select('person_id').eq('motion_id', motionId) : { data: [] as any[] };
-  return runPreflight({ category: m.category as Category, amount_cents: m.amount_cents, dues_pct: m.params?.dues_pct ?? null, method: m.method as Method, inOffice: voters.length, interested: rec?.length ?? 0, state: org.state, entity_form: org.entity_form ?? undefined, subject: [m.title, m.body].filter(Boolean).join('. ') }, rules);
+  // Material elements: the proposer's answers, and the AI's suggestions only if they were made for this exact wording.
+  const ai = m.params?.ai_for && m.params.ai_for === wordingKey(m.title, m.body) ? cleanAi(m.params.ai_elements) : null;
+  return runPreflight({ category: m.category as Category, amount_cents: m.amount_cents, dues_pct: m.params?.dues_pct ?? null, method: m.method as Method, inOffice: voters.length, interested: rec?.length ?? 0, state: org.state, entity_form: org.entity_form ?? undefined, subject: [m.title, m.body].filter(Boolean).join('. '), elements: cleanAnswers(m.params?.elements), aiElements: ai, directorNames: voters.map((v: any) => v.name).filter(Boolean) }, rules);
 }
 
 type Side = { tally: Tally; voted: Set<string>; choices: Map<string, string> };

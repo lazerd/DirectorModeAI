@@ -200,14 +200,21 @@ export type StatuteFlag = {
  * Used by motion preflight: a bylaw amendment that authorizes a new membership class needs the
  * members whatever the board vote, so the subject is tested before any competing board thresholds.
  */
-export function statutoryFlags(motion: { category: string; title?: string | null; body?: string | null }, org: OrgLike): StatuteFlag[] {
+export function statutoryFlags(motion: { category: string; title?: string | null; body?: string | null }, org: OrgLike, elements?: ReadonlySet<string> | null): StatuteFlag[] {
   if (!statutesCovered(org)) return [];
   const text = `${motion.title ?? ''}. ${motion.body ?? ''}`;
   const out: StatuteFlag[] = [];
-  const amendsBylaws = motion.category === 'bylaw_amendment' || (BYLAW.test(text) && AMEND.test(text));
+  // With material elements (elements.ts), the confirmed-or-suggested facts decide, not the wording:
+  // a motion that creates a membership class is tested as one however it is phrased.
+  const amendsBylaws = elements ? elements.has('bylaw_change') || elements.has('new_membership_class') || elements.has('member_voting_rights') || elements.has('membership_count') || motion.category === 'bylaw_amendment'
+    : motion.category === 'bylaw_amendment' || (BYLAW.test(text) && AMEND.test(text));
   if (amendsBylaws) {
     const newClass = STATUTES.find((s) => s.key === 'ca_7150_new_class')!;
-    if (matches(newClass, text)) {
+    const isNewClass = elements ? elements.has('new_membership_class') : matches(newClass, text);
+    const touchesRights = elements ? elements.has('member_voting_rights') || elements.has('membership_count')
+      : /\b(number of (members|memberships)|membership (cap|limit)|cap on (members|memberships)|reclassif\w*|cancel\w*\s+(the\s+)?memberships?|voting rights?|voting power|dissolution|redemption|transfer\w*\s+(of\s+)?memberships?)\b/i.test(text)
+        || (/\bmember/i.test(text) && MEMBER_VOTE_CHANGE.test(text));
+    if (isNewClass) {
       out.push({
         key: 'ca_7150_new_class', citation: newClass.citation, severity: 'members_required',
         message: 'California Corporations Code §7150(a)(4): authorizing a new class of membership is outside the board’s power to amend the bylaws on its own, even by a unanimous board vote. The members must approve it, and §7150(b)(6) also calls for class approval. Confirm the approvals with counsel.',
@@ -215,8 +222,7 @@ export function statutoryFlags(motion: { category: string; title?: string | null
         reason: 'The board cannot authorize a new membership class independently (California Corporations Code §7150(a)(4)). Counsel must confirm applicable class voting requirements (§7150(b)).',
         steps: ['The board may approve sending the amendment to the members.', 'The members approve it (California Corporations Code §7150(a)(4)), including any class approval §7150(b)(6) requires.'],
       });
-    } else if (/\b(number of (members|memberships)|membership (cap|limit)|cap on (members|memberships)|reclassif\w*|cancel\w*\s+(the\s+)?memberships?|voting rights?|voting power|dissolution|redemption|transfer\w*\s+(of\s+)?memberships?)\b/i.test(text)
-      || (/\bmember/i.test(text) && MEMBER_VOTE_CHANGE.test(text))) {
+    } else if (touchesRights) {
       out.push({
         key: 'ca_7150', citation: 'California Corporations Code §7150', severity: 'review',
         message: 'California Corporations Code §7150(a): the board can’t amend the bylaws on its own if the change materially and adversely affects members’ voting, dissolution, redemption or transfer rights, changes the number of members authorized, or exchanges, reclassifies or cancels memberships. This amendment appears to touch one of those subjects. Confirm with counsel whether the members must approve it.',

@@ -1,7 +1,7 @@
 import 'server-only';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
-import { claude, parseJson } from './ai';
-import { allSections, searchMinutes, searchSections } from './knowledge';
+import { claude } from './ai';
+import { allSections, rosterNames, searchMinutes, searchSections } from './knowledge';
 import { verifyQuotes } from './quotes';
 import type { Session } from './access';
 import { lawNotes } from './law';
@@ -15,11 +15,11 @@ import { authorityText } from './preflight';
 import { visibleToVisitor } from './demo/visible';
 import { assignmentsForVisitor } from './demo/visitor';
 import { statutesFor, statutesCovered, statutoryFlags, type Statute } from './statutes';
-import { currentInsights, dedupeAgainst, packetText, type PacketMotion } from './askContext';
+import { currentInsights, dedupeAgainst, packetText, parseAskReply, readableFallback, type PacketMotion } from './askContext';
 import { computeMetrics, type Line } from './finance';
 import { ROLE_LABEL } from './access';
 import {
-  aiViewer, asksAboutRestricted, attachmentForAi, bestExcerpt, channelOpen, fmtDay, plainSectionLabel, plainTally, retrieveForAi, scrubInternal,
+  aiSafeText, VOTES_PROMPT_RULE, aiViewer, asksAboutRestricted, attachmentForAi, bestExcerpt, channelOpen, fmtDay, plainSectionLabel, plainTally, retrieveForAi, scrubInternal,
   RESTRICTED_NOTICE, RESTRICTED_REPLY, type AiChannel, type AiViewer, type DecisionRow, type Retrieved,
 } from './boundary';
 
@@ -70,6 +70,7 @@ Rules:
 - Past decisions show past practice; they do not override the bylaws. Note a decision's status (rescinded, superseded) when it matters.
 - If the sources don't establish the answer, say plainly what you could not establish. Never guess, never say a vote did not happen just because you have no record of it.
 - Executive-session and other confidential board records are deliberately not in your sources. If the question is about one, say it is restricted to the board's own records and can't be discussed here. Never guess at it.
+- ${VOTES_PROMPT_RULE} A bracketed note in a source saying individual voting choices are not available marks where they were taken out: never guess who voted which way.
 - If the question needs legal, tax or accounting judgment, give what the documents say and recommend the secretary, counsel or the club's CPA confirm it.
 - For money questions, use the figures in the financial SOURCES and show simple arithmetic when you combine them. Never invent a number or a line item that isn't there; if a figure isn't in the sources, say so.
 - Reserve timing: the capital plan has a year-end table AND a month-by-month forecast for the next 24 months (when each project is paid, the contribution assumption, the lowest point in each month). For a question about a particular month, a payment date or a floor that applies "at all times", use the month-by-month forecast. Keep "if paid today" and "paid on its scheduled date" apart: give both figures and say which date the motion actually uses.
@@ -102,7 +103,7 @@ export async function gatherSources(s: Session, question: string, opts: { channe
   const orgId = s.org.id;
   const db = getSupabaseAdmin();
 
-  const [{ data: decRows }, { data: restrictedRows }, mins, { data: mt }, { data: motionRows }] = await Promise.all([
+  const [{ data: decRows }, { data: restrictedRows }, mins, { data: mt }, { data: motionRows }, people] = await Promise.all([
     db.from('br_decisions').select('id, org_id, title, resolution, rationale, decided_on, status, review_status, restricted, tally, amount_cents, tags, superseded_by')
       .eq('org_id', orgId).eq('review_status', 'approved').eq('restricted', false).order('decided_on', { ascending: false }).limit(300),
     // Only for someone who may read restricted records themselves: lets the answer say "some records are restricted"
@@ -113,12 +114,14 @@ export async function gatherSources(s: Session, question: string, opts: { channe
     searchMinutes(orgId, question, { limit: 8 }),
     db.from('br_meetings').select('id, org_id, title, kind, starts_at, location, br_agenda_items(title, kind, presenter, ord, restricted)').eq('org_id', orgId).neq('kind', 'executive').gte('starts_at', new Date(Date.now() - 6 * 3600_000).toISOString()).order('starts_at').limit(1).maybeSingle(),
     db.from('br_motions').select('id, org_id, title, body, method, version, status, amount_cents, closes_at, restricted, meeting_id, category, params').eq('org_id', orgId).eq('restricted', false).in('status', ['open', 'draft']),
+    rosterNames(orgId).catch(() => [] as string[]),
   ]);
   const got = retrieveForAi({
     decisions: [...((decRows ?? []) as DecisionRow[]), ...((restrictedRows ?? []) as DecisionRow[])],
     minutes: mins.map((m) => ({ ...m, org_id: orgId, status: 'approved' })),
     meeting: mt ? { ...mt, agenda: (mt as any).br_agenda_items ?? [] } : null,
     motions: (motionRows ?? []) as any[],
+    people,
   }, v, question);
 
   const sources: Source[] = [];
@@ -136,7 +139,7 @@ export async function gatherSources(s: Session, question: string, opts: { channe
   for (const st of statutesFor(question, s.org)) sources.push(statuteSource(st, next()));
 
   sources.push(...(await businessSources(s, got, mt as any, sources.length)));
-  sources.push(...(await packetSources(s, v, got, sources.length)));
+  sources.push(...(await packetSources(s, v, got, sources.length, question)));
 
   if (got.finance) {
     const { data: brief } = await db.from('br_briefs').select('id, period_id, insights, metrics, gm_note, br_fin_periods!inner(label, period_start, period_end, status)').eq('org_id', orgId).eq('status', 'approved').order('created_at', { ascending: false }).limit(1).maybeSingle();
@@ -196,6 +199,10 @@ ${spend}`, href: '/boardroom/app/capital' });
       if (timing) sources.push({ id: `S${sources.length + 1}`, kind: 'finance', label: 'Reserve forecast, month by month (next 24 months)', text: timing, href: '/boardroom/app/capital' });
     }
   }
+  // The AI-safe view: no named voting choices in anything but the governing documents and statute
+  // summaries (minutes and decisions were already made safe in retrieveForAi; this catches packet papers,
+  // readiness excerpts, motion text and assignment notes). Quotes are verified against this text.
+  for (const x of sources) if (x.kind !== 'bylaws' && x.kind !== 'statute') { x.text = aiSafeText(x.text, people); x.label = aiSafeText(x.label, people); }
   return { sources, got };
 }
 
@@ -210,7 +217,7 @@ function statuteSource(st: Statute, id: string): Source {
  * owners (the same readiness the motion page shows). Restricted papers, papers for an executive
  * session, restricted agenda items and restricted motions never appear (boundary.ts attachmentForAi).
  */
-async function packetSources(s: Session, v: AiViewer, got: Retrieved, start: number): Promise<Source[]> {
+async function packetSources(s: Session, v: AiViewer, got: Retrieved, start: number, question = ''): Promise<Source[]> {
   const ms = (got.motions as any[]).filter((m) => m.id);
   if (!ms.length) return [];
   const db = getSupabaseAdmin();
@@ -237,7 +244,7 @@ async function packetSources(s: Session, v: AiViewer, got: Retrieved, start: num
     const open = readiness?.items.some((i) => i.state !== 'info') ?? false;
     if (!mine.length && !open) continue;
     const agendaTitle = mine.find((a) => a.agenda?.title)?.agenda.title ?? null;
-    const text = packetText({ title: m.title, status: m.status, method: m.method, amount_cents: m.amount_cents, meeting: mt, agendaTitle, papers: mine, readiness, authority }, { finance: got.finance });
+    const text = packetText({ title: m.title, status: m.status, method: m.method, amount_cents: m.amount_cents, meeting: mt, agendaTitle, papers: mine, readiness, authority }, { finance: got.finance, question });
     out.push({ id: `S${start + out.length + 1}`, kind: 'packet', label: `Board packet: ${m.title}`, text, href: mt ? `/boardroom/app/meetings/${mt.id}/packet` : `/boardroom/app/motions/${m.id}` });
   }
   return out;
@@ -310,10 +317,11 @@ Asked by: ${asker}.
 QUESTION: ${question}`;
   const { text, costMicro } = await claude({ system: SYSTEM, cachedPrefix: prefix, user, maxTokens: 1400 });
   type Parsed = { headline?: string; why?: string; next_step?: string; detail?: string; conflict?: string; rule_resolved?: boolean; answer?: string; status?: AskAnswer['status']; citations?: { source_id: string; quote: string }[] };
-  const parsed = parseJson<Parsed>(text);
+  // Tolerant: JSON, JSON with stray quotes, or labeled prose ("Headline: … Why: …"). Never shown raw.
+  const parsed = parseAskReply(text) as Parsed | null;
   const warnings: string[] = [];
   const clean = (x?: string) => scrubInternal(x ?? '');
-  let headline = clean(parsed?.headline) || clean(parsed?.answer).split('\n')[0] || clean(text).slice(0, 300);
+  let headline = clean(parsed?.headline) || clean(parsed?.answer).split('\n')[0] || readableFallback(clean(text));
   const conflict = clean(parsed?.conflict);
   // A conflict is explained once, in "conflict": drop sentences elsewhere that restate it.
   const why0 = clean(parsed?.why);
@@ -365,6 +373,6 @@ export async function recordsForConnector(s: Session, question: string): Promise
   const KIND: Record<string, string> = { bylaws: 'governing document', statute: 'state law (maintained summary)', decision: 'decision', minutes: 'approved minutes', finance: 'approved financial summary', business: 'current board business', packet: 'board packet' };
   return {
     blocked: false, notice: got.notice,
-    records: sources.map((x) => ({ kind: KIND[x.kind] ?? x.kind, title: x.label, text: x.text.length > 3000 ? `${x.text.slice(0, 3000)}…` : x.text, url_path: x.href })),
+    records: sources.map((x) => ({ kind: KIND[x.kind] ?? x.kind, title: x.label, text: x.text.length > (x.kind === 'packet' ? 16000 : 3000) ? `${x.text.slice(0, x.kind === 'packet' ? 16000 : 3000)}…` : x.text, url_path: x.href })),
   };
 }

@@ -1,6 +1,7 @@
 import 'server-only';
 import { claude, parseJson } from './ai';
 import { CATEGORIES } from './preflight';
+import { cleanAi, ELEMENTS, wordingKey } from './elements';
 import { verifyQuotes } from './quotes';
 
 /**
@@ -13,11 +14,14 @@ const PLAIN = 'Write in plain, warm, professional English. No markdown headings,
 
 export async function suggestCategory(title: string, body: string) {
   const list = CATEGORIES.map(([k, l]) => `${k}: ${l}`).join('\n');
+  const els = ELEMENTS.map((e) => `${e.key}: ${e.question}`).join('\n');
   const { text, costMicro } = await claude({
-    system: `Classify a proposed board motion for a private club. Categories:\n${list}\nReply JSON only: {"category":"key","amount_dollars":number|null,"dues_pct":number|null,"why":"one short sentence"}`,
-    user: `Title: ${title}\nMotion: ${body}`, maxTokens: 200,
+    system: `Classify a proposed board motion for a private club. Categories:\n${list}\nAlso list every material element the motion contains (a motion can have several, e.g. a contract paid for by a member assessment). Elements:\n${els}\nReply JSON only: {"category":"key","elements":["element_key"],"amount_dollars":number|null,"dues_pct":number|null,"why":"one short sentence"}`,
+    user: `Title: ${title}\nMotion: ${body}`, maxTokens: 300,
   });
-  return { ...(parseJson<{ category: string; amount_dollars: number | null; dues_pct: number | null; why: string }>(text) ?? { category: 'general', amount_dollars: null, dues_pct: null, why: '' }), costMicro };
+  const got = parseJson<{ category: string; elements?: string[]; amount_dollars: number | null; dues_pct: number | null; why: string }>(text) ?? { category: 'general', elements: [], amount_dollars: null, dues_pct: null, why: '' };
+  // The suggestions belong to this exact wording: the form drops them (and the explanation) when the wording changes.
+  return { ...got, elements: cleanAi(got.elements), for: wordingKey(title, body), costMicro };
 }
 
 export type ExtractedDecision = { title: string; resolution: string; rationale: string | null; status: string; amount_dollars: number | null; tags: string[]; source_excerpt: string; tally: { yes?: number; no?: number; abstain?: number } | null };

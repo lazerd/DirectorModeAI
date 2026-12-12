@@ -28,6 +28,14 @@ export const DIRECTOR_CLASSES: Record<number, { start: string; end: string }> = 
   2029: { start: '2026-10-13', end: '2029-10-08' },
 };
 export const OFFICER_TERM = { start: '2026-10-14', end: '2027-10-11' };
+/**
+ * Earlier terms, so everyone who acted before October 13, 2026 held a seat that day (chronology.ts checks
+ * it). The class of 2029 (Casey Brooks, Drew Patel, Avery Stone) was first elected at the October 17, 2023
+ * annual meeting and re-elected on October 13, 2026: their second consecutive term, the most §6.4 allows.
+ * The 2025–26 officers were the same four, elected at the first board meeting after the 2025 annual meeting.
+ */
+export const PRIOR_TERMS: Record<number, { start: string; end: string }> = { 2029: { start: '2023-10-17', end: '2026-10-12' } };
+export const PRIOR_OFFICER_TERM = { start: '2025-10-15', end: '2026-10-12' };
 
 const PEOPLE: { key: string; name: string; office?: string; cls?: 2027 | 2028 | 2029; gm?: boolean; committee?: string }[] = [
   { key: 'pres', name: 'Pat Rivera', office: 'president', cls: 2027 },
@@ -48,6 +56,9 @@ export function demoRoleRows(): { key: string; name: string; role: string; votin
   for (const p of PEOPLE) {
     if (p.gm) { out.push({ key: p.key, name: p.name, role: 'gm', voting: false, committee: null, term_start: '2019-04-01', term_end: null }); continue; }
     const c = DIRECTOR_CLASSES[p.cls!];
+    const prior = PRIOR_TERMS[p.cls!];
+    if (prior) out.push({ key: p.key, name: p.name, role: 'director', voting: true, committee: p.committee ?? null, term_start: prior.start, term_end: prior.end });
+    if (p.office) out.push({ key: p.key, name: p.name, role: p.office, voting: false, committee: null, term_start: PRIOR_OFFICER_TERM.start, term_end: PRIOR_OFFICER_TERM.end });
     out.push({ key: p.key, name: p.name, role: 'director', voting: true, committee: p.committee ?? null, term_start: c.start, term_end: c.end });
     // The office votes through the director seat; the appointment itself is not a second vote.
     if (p.office) out.push({ key: p.key, name: p.name, role: p.office, voting: false, committee: null, term_start: OFFICER_TERM.start, term_end: OFFICER_TERM.end });
@@ -159,7 +170,7 @@ The meeting adjourned at 8:31 pm.` },
 5. Adjournment at 8:41 pm.` },
     { date: '2026-10-14', title: 'Regular Board Meeting, October 14, 2026', body: `Present: Pat Rivera, Jordan Lee, Casey Brooks, Morgan Ellis, Taylor Kim, Riley Chen, Drew Patel, Avery Stone. Absent: Sam Ortiz. Also present: Chris Walker (GM). A quorum was present.
 1. Call to order at 7:00 pm.
-2. Election of officers. At the annual meeting of members on October 13, 2026, Casey Brooks, Drew Patel and Avery Stone were elected to three-year terms as directors. As Section 8.1 requires at the first board meeting after the annual meeting, the directors present elected the officers for one-year terms, without objection: Pat Rivera, President; Jordan Lee, Vice President; Casey Brooks, Secretary; Morgan Ellis, Treasurer.
+2. Election of officers. At the annual meeting of members on October 13, 2026, Casey Brooks, Drew Patel and Avery Stone were re-elected to three-year terms as directors. As Section 8.1 requires at the first board meeting after the annual meeting, the directors present elected the officers for one-year terms, without objection: Pat Rivera, President; Jordan Lee, Vice President; Casey Brooks, Secretary; Morgan Ellis, Treasurer.
 3. Minutes. The minutes of September 9, 2026 were approved as distributed.
 4. 2027 pool season. Drew Patel moved to open the pool for the 2027 season on Saturday, May 22, 2027 and close it on Sunday, September 26, 2027, with lifeguards on duty during all open swim hours. Jordan Lee seconded. Riley Chen preferred closing after Labor Day weekend to reduce lifeguard costs. A roll-call vote was taken on the motion as circulated (version 1): Pat Rivera, Jordan Lee, Casey Brooks, Morgan Ellis, Taylor Kim, Drew Patel and Avery Stone voted yes; Riley Chen voted no; Sam Ortiz was absent. The motion carried, 7 in favor, 1 opposed.
 5. Adjournment at 8:22 pm.` },
@@ -262,7 +273,8 @@ The meeting adjourned at 8:31 pm.` },
     { org_id: O, motion_id: courts.id, source_key: 'readiness:funding_plan', title: 'Attach a funding plan for the shortfall: Resurface Courts 1–8', owner_id: pid.tres, due_date: '2026-12-12', status: 'open', created_at: ago(71), notes: 'The funding plan should confirm the March 2027 payment date and the reserve contributions it relies on: paid in March, the monthly forecast’s low point is $178,525, $28,525 above the $150,000 floor. It should also cover the $1,200 shortfall if the contractor is paid sooner (paying today leaves $148,800 after $40,000 already committed).' },
   ]);
   await db.from('br_action_items').insert([
-    { org_id: O, decision_id: gm, title: 'Report GM-approved purchases over $1,000 each month', owner_id: pid.gm, due_date: '2026-12-16', status: 'open', created_at: pt('2025-08-13', '09:00') },
+    // Exactly what the Aug 12, 2025 resolution requires: every unbudgeted purchase or contract approved under it, at the next meeting.
+    { org_id: O, decision_id: gm, title: 'Report unbudgeted purchases and contracts approved under the $7,500 authority at the next board meeting', owner_id: pid.gm, due_date: '2026-12-15', status: 'open', created_at: pt('2025-08-13', '09:00'), notes: 'Recurring. The August 12, 2025 resolution: the GM may approve unbudgeted purchases and contracts up to $7,500 each, reported to the board at its next meeting. Every one counts, whatever the amount. Next regular meeting: December 15, 2026.' },
     { org_id: O, title: 'Get three bids for pool plaster replacement', owner_id: pid.gm, due_date: '2026-11-15', status: 'open', budget_cents: $(175000), created_at: pt('2026-10-15', '09:00') },
     { org_id: O, title: 'Draft 2027 budget with 4% and 6% dues scenarios', owner_id: pid.tres, due_date: '2026-12-10', status: 'open', created_at: pt('2026-11-19', '09:00') },
     { org_id: O, title: 'Update junior program registration to enforce the 25% nonmember cap', owner_id: pid.gm, due_date: '2025-04-01', status: 'completed', completed_at: pt('2025-03-20', '15:00'), created_at: pt('2025-02-12', '09:00'), decision_id: jr25 },

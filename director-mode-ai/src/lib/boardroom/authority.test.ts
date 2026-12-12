@@ -27,7 +27,11 @@ describe('who decides: the subject is evaluated before any board threshold', () 
   test('the 5-vs-6 board amendment thresholds don’t decide it: no competing provisions, the board only recommends', () => {
     const pf = amend(WEEKDAY);
     expect(pf.competing).toBeUndefined();
-    expect(pf.status).toBe('review_required'); // never a green light
+    expect(pf.status).toBe('confirm_elements'); // never a green light: the new class is suggested from the wording
+    expect(decisionOf(pf).provisional).toBe(true);
+    const confirmed = runPreflight({ category: 'bylaw_amendment', method: 'roll_call', inOffice: 9, ...CA, subject: WEEKDAY, elements: { new_membership_class: 'yes', member_voting_rights: 'yes' } }, DEMO_RULES);
+    expect(confirmed.status).toBe('review_required'); // confirmed, and still needs the recorded legal review
+    expect(decisionOf(confirmed).provisional).toBe(false);
     expect(pf.votes?.map((v) => v.body)).toEqual(['board', 'members']);
     expect(pf.votes?.[0].purpose).toMatch(/recommendation, not approval/);
     expect(pf.votes?.[0].rule).toBe('a majority of the directors present'); // ordinary board action to recommend it
@@ -100,7 +104,7 @@ describe('deadline-aware readiness (rule-driven)', () => {
     expect(i.detail).toMatch(/at least 15 days for return \(Section 5\.7/);
     expect(i.detail).toMatch(/at least 10 days’ notice \(Section 5\.3/);
     expect(i.detail).toMatch(/No member ballot or members’ meeting is underway/);
-    expect(i.detail).toMatch(/earliest the members could approve is December 21/);
+    expect(i.detail).toMatch(/earliest the members could approve is December 21 at a members’ meeting; by written ballot it would be December 26, after the deadline/);
     expect(i.detail).toMatch(/Fallback: an increase of up to 5% is within the board’s own authority \(Section 3\.3/);
   });
 

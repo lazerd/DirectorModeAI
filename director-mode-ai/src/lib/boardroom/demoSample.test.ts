@@ -41,6 +41,34 @@ describe('chronology invariant', () => {
     const p = chronologyProblems(bad).join('\n');
     for (const re of [/marked before the meeting started/, /confirmed before the meeting started/, /advance indication .* after the meeting started/, /approved before/, /decided on 2026-10-14/, /completed before it was created/]) expect(p).toMatch(re);
   });
+  it('flags actors who held no role that day (the round-4 Casey/Drew term gap)', () => {
+    const d: ChronoData = {
+      ...empty, now: '2026-12-12T00:00:00Z',
+      meetings: [{ id: 'mt', starts_at: '2026-10-15T02:00:00Z', title: 'Regular Board Meeting' }],
+      motions: [{ id: 'm', title: 'Pool dates', method: 'roll_call', meeting_id: 'mt', status: 'carried', created_at: '2026-10-06T17:15:00Z', opens_at: '2026-10-06T17:20:00Z', decided_at: '2026-10-15T02:47:00Z', created_by: 'casey', moved_by: 'drew', seconded_by: 'jordan' }],
+      votes: [{ motion_id: 'm', person_id: 'drew', advance_at: '2026-10-07T16:00:00Z', confirmed_at: '2026-10-15T02:46:00Z', confirmed_by: 'casey', recorded_by: 'casey' }],
+      action_items: [{ id: 'a', title: 'Report purchases', created_at: '2025-08-13T16:00:00Z', owner_id: 'gm' }],
+      roles: [
+        { person_id: 'casey', role: 'director', voting: true, term_start: '2026-10-13', term_end: '2029-10-08' },
+        { person_id: 'drew', role: 'director', voting: true, term_start: '2026-10-13', term_end: '2029-10-08' },
+        { person_id: 'jordan', role: 'director', voting: true, term_start: '2025-10-14', term_end: '2028-10-09' },
+        { person_id: 'gm', role: 'gm', voting: false, term_start: '2019-04-01', term_end: null },
+      ],
+      people: [{ id: 'casey', name: 'Casey Brooks' }, { id: 'drew', name: 'Drew Patel' }, { id: 'jordan', name: 'Jordan Lee' }, { id: 'gm', name: 'Chris Walker' }],
+    };
+    const p = chronologyProblems(d);
+    expect(p).toContain('Casey Brooks created “Pool dates” on 2026-10-06 without any role on the board or staff that day.');
+    expect(p).toContain('Drew Patel moved “Pool dates” on 2026-10-06 without a director seat that day.');
+    expect(p).toContain('Drew Patel gave an advance indication on “Pool dates” on 2026-10-07 without a director seat that day.');
+    expect(p.filter((x) => /Jordan Lee|Chris Walker/.test(x))).toEqual([]);
+    expect(p.filter((x) => /voted on|confirmed a vote/.test(x))).toEqual([]); // Oct 14: both in office
+    // With their earlier terms on file, nothing is flagged.
+    const fixed = chronologyProblems({ ...d, roles: [...d.roles, { person_id: 'casey', role: 'director', voting: true, term_start: '2023-10-17', term_end: '2026-10-12' }, { person_id: 'drew', role: 'director', voting: true, term_start: '2023-10-17', term_end: '2026-10-12' }] });
+    expect(fixed).toEqual([]);
+    // A non-voting role can create or record, but not vote.
+    const gmVotes = chronologyProblems({ ...d, roles: [...d.roles, { person_id: 'drew', role: 'director', voting: true, term_start: '2023-10-17', term_end: '2026-10-12' }, { person_id: 'casey', role: 'secretary', voting: false, term_start: '2025-10-15', term_end: '2026-10-12' }], votes: [{ motion_id: 'm', person_id: 'gm', confirmed_at: '2026-10-15T02:46:00Z' }] });
+    expect(gmVotes).toEqual(['Chris Walker voted on “Pool dates” on 2026-10-14 without a director seat that day.']);
+  });
   it('pt() turns Pacific wall-clock times into UTC across daylight saving', () => {
     expect(pt('2026-10-14', '19:00')).toBe('2026-10-15T02:00:00.000Z');
     expect(pt('2026-11-18', '19:06')).toBe('2026-11-19T03:06:00.000Z');
@@ -51,7 +79,8 @@ describe('sample roster vs the bylaws’ term rules', () => {
   const rules = termRulesFrom(TERM_RULES);
   const asRoster = (rows: ReturnType<typeof demoRoleRows>) => rows.map((r) => ({ person_id: r.key, name: r.name, role: r.role, voting: r.voting, term_start: r.term_start, term_end: r.term_end }));
   it('seeds nine staggered directors (3 per class) and one-year officers who are directors', () => {
-    const rows = demoRoleRows();
+    const today = '2026-12-11';
+    const rows = demoRoleRows().filter((r) => r.term_start <= today && (!r.term_end || r.term_end >= today)); // the current roster
     const seats = rows.filter((r) => r.role === 'director');
     expect(seats).toHaveLength(9);
     const byYear = seats.reduce<Record<string, number>>((a, r) => ({ ...a, [r.term_end!.slice(0, 4)]: (a[r.term_end!.slice(0, 4)] ?? 0) + 1 }), {});
@@ -60,6 +89,14 @@ describe('sample roster vs the bylaws’ term rules', () => {
     const c = rosterCheck(asRoster(rows), rules);
     expect(c.problems).toEqual([]);
     expect(c.ok.length).toBe(2);
+  });
+  it('earlier terms: the class of 2029 held seats before re-election (two consecutive terms), with the 2025–26 officers', () => {
+    const all = demoRoleRows();
+    for (const n of ['Casey Brooks', 'Drew Patel', 'Avery Stone']) {
+      const terms = all.filter((r) => r.name === n && r.role === 'director').map((r) => [r.term_start, r.term_end]);
+      expect(terms).toEqual([['2023-10-17', '2026-10-12'], ['2026-10-13', '2029-10-08']]);
+    }
+    expect(all.filter((r) => r.term_start === '2025-10-15').map((r) => r.role).sort()).toEqual(['president', 'secretary', 'treasurer', 'vice_president']);
   });
   it('flags the old roster: identical terms for all nine, officers on three-year terms', () => {
     const old = ['Pat', 'Jordan', 'Casey', 'Morgan', 'Taylor', 'Riley', 'Sam', 'Drew', 'Avery'].map((n, i) => ({ person_id: n, name: n, role: ['president', 'vice_president', 'secretary', 'treasurer'][i] ?? 'director', voting: true, term_start: '2024-10-15', term_end: '2027-10-14' }));

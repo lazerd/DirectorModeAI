@@ -11,20 +11,23 @@
  *  - A decision made on a motion carries the day the motion was decided; a replacement decision
  *    comes after the one it replaced. Assignments are completed after they were created.
  *  - Terms end after they start.
+ *  - Everyone who acts holds a role that day: whoever creates, moves or seconds a motion, votes, gives an
+ *    advance indication, consents, confirms or records a vote, marks attendance or is given an assignment.
+ *    Voting acts (moving, seconding, votes, indications, consents) need a voting seat; the rest any role.
  */
 
 type T = string | null | undefined;
 export type ChronoData = {
   now?: string;
   meetings: { id: string; starts_at: string; title?: string | null; created_at?: T }[];
-  attendance: { meeting_id: string; person_id: string; marked_at: T }[];
-  motions: { id: string; title: string; method: string; meeting_id?: T; status: string; created_at?: T; opens_at?: T; closes_at?: T; decided_at?: T; result?: any }[];
+  attendance: { meeting_id: string; person_id: string; marked_at: T; marked_by?: T }[];
+  motions: { id: string; title: string; method: string; meeting_id?: T; status: string; created_at?: T; opens_at?: T; closes_at?: T; decided_at?: T; result?: any; created_by?: T; moved_by?: T; seconded_by?: T }[];
   motion_versions: { motion_id: string; version: number; created_at?: T }[];
-  votes: { motion_id: string; person_id: string; cast_at?: T; advance_at?: T; confirmed_at?: T; choice?: T }[];
+  votes: { motion_id: string; person_id: string; cast_at?: T; advance_at?: T; confirmed_at?: T; choice?: T; confirmed_by?: T; recorded_by?: T }[];
   minutes: { id: string; meeting_id?: T; meeting_date: string; status: string; approved_at?: T; title: string }[];
   decisions: { id: string; title: string; decided_on: string; motion_id?: T; minutes_id?: T; superseded_by?: T }[];
-  action_items: { id: string; title: string; created_at?: T; completed_at?: T }[];
-  roles: { person_id: string; role: string; term_start: string; term_end?: T }[];
+  action_items: { id: string; title: string; created_at?: T; completed_at?: T; owner_id?: T }[];
+  roles: { person_id: string; role: string; term_start: string; term_end?: T; voting?: boolean | null }[];
   people?: { id: string; name: string }[];
 };
 
@@ -109,6 +112,40 @@ export function chronologyProblems(d: ChronoData): string[] {
   }
   for (const r of d.roles) {
     if (r.term_end && r.term_end < r.term_start) out.push(`${who(r.person_id)}’s ${r.role} term ends before it starts.`);
+  }
+
+  // Everyone who acts holds a role that day (checked only when the roster is supplied).
+  if (d.roles.length) {
+    const SEAT = new Set(['director', 'president', 'vice_president', 'secretary', 'treasurer']);
+    const holds = (pid: string, at: string, seat: boolean) => {
+      const day = laDay(at);
+      return d.roles.some((r) => r.person_id === pid && r.term_start <= day && (!r.term_end || r.term_end >= day) && (!seat || r.voting === true || (r.voting == null && SEAT.has(r.role))));
+    };
+    const check = (pid: T, at: T, seat: boolean, what: string) => {
+      if (!pid || !at) return;
+      if (!holds(pid, at, seat)) out.push(`${who(pid)} ${what} on ${laDay(at)} without ${seat ? 'a director seat' : 'any role on the board or staff'} that day.`);
+    };
+    for (const m of d.motions) {
+      const at = m.created_at ?? m.opens_at;
+      check(m.created_by, at, false, `created “${m.title}”`);
+      check(m.moved_by, at, true, `moved “${m.title}”`);
+      check(m.seconded_by, at, true, `seconded “${m.title}”`);
+    }
+    for (const v of d.votes) {
+      const m = motion.get(v.motion_id);
+      if (!m) continue;
+      const consent = m.method === 'written_consent';
+      check(v.person_id, v.advance_at, true, `gave an advance indication on “${m.title}”`);
+      check(v.person_id, v.confirmed_at ?? v.cast_at, true, `${consent ? 'consented to' : 'voted on'} “${m.title}”`);
+      check(v.confirmed_by, v.confirmed_at, false, `confirmed a vote on “${m.title}”`);
+      check(v.recorded_by, v.confirmed_at ?? v.cast_at, false, `recorded a vote on “${m.title}”`);
+    }
+    for (const a of d.attendance) {
+      const mt = meeting.get(a.meeting_id);
+      check(a.person_id, a.marked_at, false, `is on the attendance list for ${mt?.title ?? 'a meeting'}`);
+      check(a.marked_by, a.marked_at, false, `marked attendance for ${mt?.title ?? 'a meeting'}`);
+    }
+    for (const a of d.action_items) check(a.owner_id, a.created_at, false, `was given the assignment “${a.title}”`);
   }
   return out;
 }

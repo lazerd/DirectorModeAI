@@ -258,7 +258,43 @@ export function memberRequiredYes(t: MemberThreshold, cast: number, eligible?: n
   return eligible ? majority(eligible) : null;
 }
 
-export function explainMemberVote(mv: MemberVote, sampleCast = 100): ThresholdExplain {
+/**
+ * The fewest memberships that must take part before the yes votes can matter: the quorum (present or
+ * ballots returned) and any separate turnout floor on the votes cast, whichever is larger. Null when
+ * the bylaws' numbers aren't on file.
+ */
+export function memberParticipationFloor(mv: MemberVote): { count: number; of: number; kind: 'turnout' | 'quorum' } | null {
+  const max = mv.max_memberships;
+  if (!max) return null;
+  const qn = mv.quorum_pct != null ? Math.ceil((max * mv.quorum_pct) / 100 - 1e-9) : 0;
+  const tn = mv.min_turnout_pct != null ? Math.ceil((max * mv.min_turnout_pct) / 100 - 1e-9) : 0;
+  if (!qn && !tn) return null;
+  return tn >= qn ? { count: tn, of: max, kind: 'turnout' } : { count: qn, of: max, kind: 'quorum' };
+}
+
+/**
+ * "Votes needed", generated from the motion's own rule: never an example turnout the rule wouldn't allow.
+ * With a turnout floor of 144 of 360: "At least 144 of 360 memberships must vote. If exactly 144 vote,
+ * 73 yes votes are needed; if 200 vote, 101."
+ */
+export function memberNeededText(mv: MemberVote): string {
+  const t = mv.threshold;
+  const floor = memberParticipationFloor(mv);
+  if (t.kind === 'majority_all_members') return '';
+  const yes = (n: number) => memberRequiredYes(t, n)!;
+  if (!floor) {
+    return `Once the quorum is met: if 100 ${mv.voters_short} vote, ${yes(100)} yes votes are needed. Check the bylaws’ quorum before relying on a turnout.`;
+  }
+  const lo = floor.count;
+  const hi = lo < 200 ? 200 : Math.min(floor.of, Math.ceil((lo + 1) / 100) * 100 + 100);
+  const first = floor.kind === 'turnout'
+    ? `At least ${lo} of ${floor.of} memberships must vote (yes or no), or the vote fails however it goes.`
+    : `At least ${lo} of ${floor.of} memberships must take part (present at the meeting or returning ballots) for a quorum.`;
+  const ex = hi > lo && hi <= floor.of ? `If exactly ${lo} vote, ${yes(lo)} yes votes are needed; if ${hi} vote, ${yes(hi)}.` : `If exactly ${lo} vote, ${yes(lo)} yes votes are needed.`;
+  return `${first} ${ex}`;
+}
+
+export function explainMemberVote(mv: MemberVote): ThresholdExplain {
   const max = mv.max_memberships;
   const qn = mv.quorum_pct != null && max ? Math.ceil((max * mv.quorum_pct) / 100 - 1e-9) : null;
   const eligible = `${mv.voters.charAt(0).toUpperCase()}${mv.voters.slice(1)}${max ? ` (up to ${max})` : ''}.`;
@@ -271,13 +307,12 @@ export function explainMemberVote(mv: MemberVote, sampleCast = 100): ThresholdEx
     const n = max ? majority(max) : null;
     return { eligible, quorum, counts: `Counted against every eligible membership, whether or not it votes.`, abstentions: 'Abstaining or not voting counts the same as a no.', needed: n ? `${n} yes if there are ${max} memberships, however many vote.` : 'A majority of every eligible membership, however many vote.' };
   }
-  const need = memberRequiredYes(t, sampleCast)!;
   const vsAll = max ? ` (A majority of all ${max} memberships would be ${majority(max)}; that is not the rule here.)` : '';
   return {
     eligible, quorum,
     counts: `Counted against the votes cast (yes and no) by the ${mv.voters_short}, not against all memberships.`,
-    abstentions: 'Abstentions and blank ballots are not votes cast, so they count neither for nor against. Members who attend and abstain still count toward the quorum.',
-    needed: `If ${sampleCast} ${mv.voters_short} vote, ${need} yes votes are needed.${vsAll}`,
+    abstentions: `Abstentions and blank ballots are not votes cast, so they count neither for nor against. Members who attend and abstain still count toward the quorum${mv.min_turnout_pct ? ', but not toward the votes-cast minimum' : ''}.`,
+    needed: `${memberNeededText(mv)}${vsAll}`,
   };
 }
 

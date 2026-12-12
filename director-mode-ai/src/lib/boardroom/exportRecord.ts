@@ -10,7 +10,7 @@
  *  - A manifest lists every collection with its row count, the schema version and when it was made.
  */
 
-export const EXPORT_SCHEMA_VERSION = '2026-12-11.1';
+export const EXPORT_SCHEMA_VERSION = '2026-12-11.2';
 
 export type RawVote = {
   motion_id: string; motion_version: number; person_id: string; choice: string | null; cast_at?: string | null;
@@ -49,7 +49,16 @@ export type MotionRecord = {
   result: { outcome: string | null; tally: unknown; required_yes: number | null; present: number | null; in_office: number | null; recorded_by: string | null; legal_review: unknown } | null;
   /** The binding record: each director's confirmed vote, or signed consent with the exact text signed. */
   confirmations: { person_id: string; person: string | null; vote: string; confirmed_at: string | null; confirmed_by: string | null; signed_text: string | null; signed_text_matches_final: boolean | null }[];
-  advance_indications_not_counted: number;
+  /**
+   * Advance indications on the final version that were never followed by a confirmed vote (the director
+   * gave a preference before the meeting, then did not vote in the room). Never counted in the tally.
+   */
+  outstanding_unconfirmed_indications: number;
+  /**
+   * Advance indications on the final version from directors who then cast a confirmed vote. Kept as
+   * history only: the confirmed vote replaced the indication, and only the confirmed vote is in the tally.
+   */
+  historical_indications_superseded_by_confirmed_votes: number;
   minutes_id: string | null;
 };
 
@@ -70,7 +79,8 @@ export function motionRecords(ex: { motions: any[]; motion_versions: any[]; vote
         confirmed_by: x.confirmed_by ? name.get(x.confirmed_by) ?? x.confirmed_by : null, signed_text: x.signed_text ?? null,
         signed_text_matches_final: x.signed_text == null ? null : finalText != null && x.signed_text === finalText,
       })),
-      advance_indications_not_counted: rows.filter((x) => x.record_kind === 'advance_indication').length,
+      outstanding_unconfirmed_indications: rows.filter((x) => x.record_kind === 'advance_indication').length,
+      historical_indications_superseded_by_confirmed_votes: rows.filter((x) => !!x.binding_vote && !!x.advance_indication).length,
       minutes_id: m.result?.minutes_id ?? null,
     };
   });

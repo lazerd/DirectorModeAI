@@ -7,6 +7,7 @@
  */
 import { ATTACHMENT_KIND, paperTitle as cleanTitle } from './packet';
 import { readinessLine } from './preflight';
+import { bestExcerpt } from './boundary';
 
 const money = (c: number | null | undefined) => (c == null ? '' : `$${Math.round(Number(c) / 100).toLocaleString('en-US')}`);
 const day = (iso: string) => new Date(iso).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric', timeZone: 'America/Los_Angeles' });
@@ -44,12 +45,28 @@ export const shortfallFor = (detail: string) => {
 /** Strip a leading "Bid:" etc. so "Vendor bid: Bid: Briarwood" reads "Vendor bid: Briarwood". */
 const paperTitle = (p: PacketPaper) => cleanTitle(p.title);
 
+/** A paper this short goes to the AI whole; a longer one by the passages that match the question. */
+export const PAPER_FULL_TEXT_MAX = 6000;
+const PAPER_EXCERPT_MAX = 3000;
+
+const SENTENCE_RE = new RegExp('[^.!?]+[.!?]+["\u201d\u2019)]?\\s*|[^.!?]+$', 'g');
+const splitPassage = (p: string): string[] => p.match(SENTENCE_RE) ?? [p];
+/** A paper's text for an AI: complete when short, otherwise the opening plus the passages that match the question. */
+export function paperTextForAi(body: string | null | undefined, question = ''): string {
+  const t = String(body ?? '').replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, '\n').trim();
+  if (t.length <= PAPER_FULL_TEXT_MAX) return t.replace(/\n/g, ' ');
+  // Sentences become passages, so a long single-paragraph paper still yields the matching sentences.
+  const passages = t.split(/\n+/).flatMap((p) => (p.length > 600 ? splitPassage(p) : [p])).map((p) => p.trim()).filter(Boolean);
+  return `${bestExcerpt(passages.join('\n'), question, PAPER_EXCERPT_MAX).replace(/\n/g, ' ')} [Excerpt: the passages of this paper that match the question; the full paper is in the board packet.]`;
+}
+
 /**
  * One motion's packet, in plain words for an AI: where it's on the agenda, every paper attached
- * (kind, title, amount, short summary), and the readiness check with owners. `finance` false
- * replaces reserve figures with a pointer, for roles or connectors without financial access.
+ * (kind, title, amount, its text: complete when short, the matching passages when long), and the
+ * readiness check with owners. `finance` false replaces reserve figures with a pointer, for roles or
+ * connectors without financial access.
  */
-export function packetText(m: PacketMotion, opts: { finance: boolean }): string {
+export function packetText(m: PacketMotion, opts: { finance: boolean; question?: string }): string {
   const lines: string[] = [];
   const where = m.meeting ? ` It is in the board packet for the ${m.meeting.title}, ${day(m.meeting.starts_at)}${m.agendaTitle ? `, agenda item “${m.agendaTitle}”` : ''}.` : ' It is not yet on a meeting agenda.';
   const st = m.status === 'draft' ? 'draft motion, not yet open' : m.status === 'open' ? 'motion awaiting the board’s decision' : `motion (${m.status})`;
@@ -58,8 +75,8 @@ export function packetText(m: PacketMotion, opts: { finance: boolean }): string 
   if (m.papers.length) {
     lines.push(`Papers attached in the packet (${m.papers.length}):`);
     for (const p of m.papers) {
-      const sum = (p.body ?? '').replace(/\s+/g, ' ').trim();
-      lines.push(`- ${ATTACHMENT_KIND[p.kind] ?? 'Supporting paper'}: ${paperTitle(p)}${p.amount_cents != null ? `, ${money(p.amount_cents)}` : ''}${sum ? `. ${sum.length > 220 ? sum.slice(0, 219) + '…' : sum}` : ''}`);
+      const text = paperTextForAi(p.body, opts.question ?? '');
+      lines.push(`- ${ATTACHMENT_KIND[p.kind] ?? 'Supporting paper'}: ${paperTitle(p)}${p.amount_cents != null ? `, ${money(p.amount_cents)}` : ''}${text ? `. Text of the paper: ${text}` : ''}`);
     }
   } else lines.push('Papers attached in the packet: none.');
   const r = m.readiness;
@@ -138,3 +155,85 @@ export function dedupeAgainst(text: string, refs: string[]): string {
   return out.join(' ');
 }
 
+/* ---------------- reading the model's reply ---------------- */
+
+export type AskReply = { headline?: string; why?: string; next_step?: string; detail?: string; conflict?: string; rule_resolved?: boolean; status?: string; answer?: string; citations?: { source_id: string; quote: string }[] };
+
+const KEYS = ['headline', 'why', 'next_step', 'detail', 'conflict', 'rule_resolved', 'status', 'citations', 'answer'] as const;
+const LABELS: Record<string, keyof AskReply> = {
+  headline: 'headline', answer: 'headline', 'short answer': 'headline', why: 'why', reason: 'why', because: 'why',
+  'next step': 'next_step', next_step: 'next_step', 'next steps': 'next_step', detail: 'detail', details: 'detail',
+  conflict: 'conflict', 'provisions conflict': 'conflict', status: 'status', citations: 'citations', sources: 'citations', quotes: 'citations', 'rule resolved': 'rule_resolved', rule_resolved: 'rule_resolved',
+};
+const LABEL_RE = new RegExp(`(?:^|\\n|(?<=[.!?:"”]\\s{0,3}))[ \\t]*(?:[-*#>]+\\s*)?\\**(${Object.keys(LABELS).map((k) => k.replace(/[ _]/g, '[ _]')).join('|')})\\**\\s*:\\s*(?:\\*\\*\\s*)?`, 'gi');
+/** "Headline: …" at the start of a field: an internal label, never shown. */
+export const stripLabel = (s: string) => s.replace(new RegExp(`^\\s*\\**(?:${Object.keys(LABELS).map((k) => k.replace(/[ _]/g, '[ _]')).join('|')})\\**\\s*:\\s*(?:\\*\\*\\s*)?`, 'i'), '').trim();
+
+const unescapeJson = (s: string) => s.replace(/\\n/g, '\n').replace(/\\t/g, ' ').replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+const quotesFrom = (s: string) => Array.from(s.matchAll(/"?source_id"?\s*:\s*"(S\d+)"\s*,\s*"?quote"?\s*:\s*"([\s\S]*?)"\s*\}/g), (m) => ({ source_id: m[1], quote: unescapeJson(m[2]) }))
+  .concat(Array.from(s.matchAll(/\b(S\d+)\b[^"“\n]{0,20}["“]([^"”\n]{8,})["”]/g), (m) => ({ source_id: m[1], quote: m[2] })));
+
+function clip(fields: AskReply): AskReply {
+  const out: AskReply = { ...fields };
+  for (const k of ['headline', 'why', 'next_step', 'detail', 'conflict', 'answer'] as const) if (typeof out[k] === 'string') out[k] = stripLabel(out[k] as string);
+  return out;
+}
+
+/**
+ * The model is asked for JSON, but a reply can arrive as JSON with an unescaped quote inside a field
+ * (a quoted sentence: `"headline": "I can't find "If the contractor" …"`), or as labeled prose
+ * ("Headline: No. … Why: …"). Every shape is read into fields, so a director never sees raw labels,
+ * braces or a reply cut off at an arbitrary character.
+ */
+export function parseAskReply(text: string): AskReply | null {
+  const raw = String(text ?? '').trim();
+  if (!raw) return null;
+  // 1. Strict JSON, fenced or bare.
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/.exec(raw)?.[1];
+  const body = fenced ?? (raw.includes('{') ? raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1 || undefined) : '');
+  if (body) { try { const j = JSON.parse(body); if (j && typeof j === 'object' && !Array.isArray(j)) return clip(j); } catch { /* fall through */ } }
+  // 2. JSON-shaped but invalid: cut each field at the next known key.
+  const keyAt = KEYS.map((k) => ({ k, m: new RegExp(`"${k}"\\s*:\\s*`).exec(raw) })).filter((x) => x.m).sort((a, b) => a.m!.index - b.m!.index);
+  if (keyAt.length && keyAt.some((x) => x.k === 'headline' || x.k === 'why' || x.k === 'answer')) {
+    const out: AskReply = {};
+    keyAt.forEach((x, i) => {
+      const start = x.m!.index + x.m![0].length;
+      const end = i + 1 < keyAt.length ? keyAt[i + 1].m!.index : raw.length;
+      const seg = raw.slice(start, end).trim().replace(/[,}\s]*$/, '').replace(/^```(?:json)?/, '');
+      if (x.k === 'citations') { try { out.citations = JSON.parse(seg.slice(0, seg.lastIndexOf(']') + 1)); } catch { out.citations = quotesFrom(seg); } return; }
+      if (x.k === 'rule_resolved') { out.rule_resolved = !/false/i.test(seg); return; }
+      (out as any)[x.k] = unescapeJson(seg.replace(/^"/, '').replace(/"$/, ''));
+    });
+    return clip(out);
+  }
+  // 3. Labeled prose: "Headline: … Why: … Next step: …".
+  const marks = Array.from(raw.matchAll(LABEL_RE));
+  if (marks.some((m) => ['headline', 'why'].includes(LABELS[m[1].toLowerCase().replace(/_/g, ' ')] ?? LABELS[m[1].toLowerCase()]))) {
+    const out: AskReply = {};
+    const lead = raw.slice(0, marks[0].index).trim();
+    marks.forEach((m, i) => {
+      const key = LABELS[m[1].toLowerCase().replace(/_/g, ' ')] ?? LABELS[m[1].toLowerCase()];
+      const seg = raw.slice(m.index! + m[0].length, i + 1 < marks.length ? marks[i + 1].index : raw.length).trim();
+      if (!key || !seg) return;
+      if (key === 'citations') { out.citations = [...(out.citations ?? []), ...quotesFrom(seg)]; return; }
+      if (key === 'rule_resolved') { out.rule_resolved = !/false|no/i.test(seg); return; }
+      if (key === 'status') { out.status = seg.split(/\s/)[0].toLowerCase(); return; }
+      (out as any)[key] = (out as any)[key] ? `${(out as any)[key]} ${seg}` : seg;
+    });
+    if (!out.headline && lead) out.headline = lead;
+    return clip(out);
+  }
+  // 4. Plain prose: the first sentence leads, the rest explains. Nothing is dropped.
+  const prose = raw.replace(/^[{\s"]+|[}\s"]+$/g, '');
+  const ss = sentences(prose.replace(/\s*\n+\s*/g, ' '));
+  if (!ss.length) return null;
+  return clip({ headline: ss[0], why: ss.slice(1).join(' ') });
+}
+
+/** A readable headline from text that couldn't be parsed: whole sentences only, never cut mid-sentence. */
+export function readableFallback(text: string, max = 400): string {
+  const ss = sentences(stripLabel(String(text ?? '')).replace(LABEL_RE, ' ').replace(/[{}]/g, ' ').replace(/\s+/g, ' ').trim());
+  let out = '';
+  for (const s of ss) { if (out && out.length + s.length > max) break; out = out ? `${out} ${s}` : s; }
+  return out;
+}

@@ -3,8 +3,11 @@ import { cookies } from 'next/headers';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { AS_COOKIE, ORG_COOKIE, audit, getSession, votingDirectors, type Session } from '@/lib/boardroom/access';
 import { askTheClub } from '@/lib/boardroom/ask';
+import { rosterNames } from '@/lib/boardroom/knowledge';
+import { aiSafeText } from '@/lib/boardroom/boundary';
 import { castVote, closeMotion, closeReadinessAssignments, nudgeNonVoters, preflightFor, recordLegalReview, recordRoomVote } from '@/lib/boardroom/motions';
 import { mustBeRestricted } from '@/lib/boardroom/preflight';
+import { cleanAi, cleanAnswers, isElementKey, wordingKey } from '@/lib/boardroom/elements';
 import { meetingStarted } from '@/lib/boardroom/voting';
 import { committeeRecommendation, draftMinutes, extractDecisions, extractRules, memberCommunication, onboardingBrief, suggestCategory } from '@/lib/boardroom/generate';
 import { parseSections } from '@/lib/boardroom/sections';
@@ -34,6 +37,8 @@ const outsideMeetingMsg = (s: Session) => s.org.state === 'CA'
   : 'Pick the meeting this will be voted at, or use written consent. Outside a meeting, most states only allow board action by written consent of every director unless the club’s articles or bylaws allow less.';
 const need = (ok: boolean, msg = 'You don’t have permission to do that.') => { if (!ok) throw new Denied(msg); };
 const cents = (v: unknown) => (v === '' || v == null ? null : Math.round(Number(String(v).replace(/[$,]/g, '')) * 100));
+/** Material-element answers and the AI's suggestions from the propose form. The AI's are kept only with the wording they were made for. */
+const elementParams = (b: any) => ({ elements: cleanAnswers(b.elements), ...(b.ai_for && b.ai_for === wordingKey(b.title, b.body) ? { ai_elements: cleanAi(b.ai_elements), ai_for: b.ai_for } : {}) });
 
 type Handler = (s: Session, b: any) => Promise<unknown>;
 
@@ -60,7 +65,23 @@ const OPS: Record<string, Handler> = {
   /* ---------- motions ---------- */
   async motion_suggest(s, b) { return suggestCategory(String(b.title ?? ''), String(b.body ?? '')); },
   async motion_preflight(s, b) {
-    return preflightFor(s.org.id, { category: b.category, amount_cents: cents(b.amount), params: { dues_pct: b.dues_pct === '' || b.dues_pct == null ? null : Number(b.dues_pct) }, method: b.method, title: b.title ?? null, body: b.body ?? null });
+    return preflightFor(s.org.id, { category: b.category, amount_cents: cents(b.amount), params: { dues_pct: b.dues_pct === '' || b.dues_pct == null ? null : Number(b.dues_pct), ...elementParams(b) }, method: b.method, title: b.title ?? null, body: b.body ?? null });
+  },
+  /** The proposer answers one material-element question on a draft or open motion; authority is recomputed. */
+  async motion_elements(s, b) {
+    const db = getSupabaseAdmin();
+    const { data: m } = await db.from('br_motions').select('*').eq('id', b.id).eq('org_id', s.org.id).single();
+    need(!!m && (s.can.manage || m.created_by === s.person.id), 'Only the proposer, the president or the secretary can confirm what this motion does.');
+    if (!['draft', 'open'].includes(m.status)) throw new Error('Only draft or open motions can be changed.');
+    if (!isElementKey(b.key) || !['yes', 'no', 'clear'].includes(b.answer)) throw new Error('Unknown question.');
+    const elements = { ...cleanAnswers(m.params?.elements) };
+    if (b.answer === 'clear') delete elements[b.key];
+    else elements[b.key] = { answer: b.answer, evidence: b.answer === 'no' ? String(b.evidence ?? '') : null };
+    const params = { ...(m.params ?? {}), elements, elements_confirmed_by: s.person.id || null };
+    const pf = await preflightFor(s.org.id, { ...m, params });
+    await db.from('br_motions').update({ params, preflight: pf }).eq('id', m.id);
+    await audit(s, 'motion_element_answered', m.id, { element: b.key, answer: b.answer });
+    return { ok: true };
   },
   async motion_create(s, b) {
     need(s.can.vote || s.can.manage || s.can.gm, 'Only directors, the secretary or the GM can propose motions.');
@@ -69,7 +90,7 @@ const OPS: Record<string, Handler> = {
     // Member discipline is always executive session: restricted on the server, whatever the form sent.
     const forced = mustBeRestricted(b.category);
     if (forced) need(s.can.restricted, 'Member discipline is handled in executive session. Ask the president or secretary to propose it.');
-    const params = { dues_pct: b.dues_pct === '' || b.dues_pct == null ? null : Number(b.dues_pct), rationale: b.rationale || null, ...(forced ? { discipline: true, no_ai: true } : {}) };
+    const params = { dues_pct: b.dues_pct === '' || b.dues_pct == null ? null : Number(b.dues_pct), rationale: b.rationale || null, ...elementParams(b), ...(b.elements ? { elements_confirmed_by: s.person.id || null } : {}), ...(forced ? { discipline: true, no_ai: true } : {}) };
     const pf = await preflightFor(s.org.id, { category: b.category, amount_cents: cents(b.amount), params, method: b.method, title: b.title ?? null, body: b.body ?? null });
     const { data, error } = await db.from('br_motions').insert({
       org_id: s.org.id, meeting_id: b.meeting_id || null, title: String(b.title).slice(0, 200), body: String(b.body).slice(0, 5000),
@@ -222,7 +243,8 @@ const OPS: Record<string, Handler> = {
     const r = await draftMinutes({
       org: s.org.name, title: mt.title, date: new Date(mt.starts_at).toLocaleDateString('en-US', { dateStyle: 'long' }),
       attendees: voters.filter((v) => present.has(v.id)).map((v) => v.name), absent: voters.filter((v) => !present.has(v.id)).map((v) => v.name),
-      notes: String(b.notes ?? ''), motions: (motions ?? []).filter((m) => !m.restricted).map((m) => ({ title: m.title, body: m.body, status: m.status, tally: (m.result as any)?.tally, method: m.method })),
+      // Individual votes never go to an AI: the secretary adds a roll call to the draft by hand.
+      notes: aiSafeText(String(b.notes ?? ''), await rosterNames(s.org.id)), motions: (motions ?? []).filter((m) => !m.restricted).map((m) => ({ title: m.title, body: m.body, status: m.status, tally: (m.result as any)?.tally, method: m.method })),
     });
     const { data } = await db.from('br_minutes').insert({ org_id: s.org.id, meeting_id: mt.id, meeting_date: mt.starts_at.slice(0, 10), title: `${mt.title}, ${new Date(mt.starts_at).toLocaleDateString('en-US', { dateStyle: 'long' })}`, body: r.text, status: 'draft' }).select('id').single();
     await audit(s, 'minutes_drafted', data!.id);
@@ -258,7 +280,8 @@ const OPS: Record<string, Handler> = {
     need(s.can.secretary);
     const db = getSupabaseAdmin();
     const { data: m } = await db.from('br_minutes').select('*').eq('id', b.id).eq('org_id', s.org.id).single();
-    const r = await extractDecisions(m.body, m.meeting_date);
+    // The AI reads the AI-safe minutes (tallies kept, named votes out), so excerpts can't carry a roll call.
+    const r = await extractDecisions(aiSafeText(m.body, await rosterNames(s.org.id)), m.meeting_date);
     for (const d of r.decisions) {
       await db.from('br_decisions').insert({ org_id: s.org.id, title: d.title, resolution: d.resolution, rationale: d.rationale, decided_on: m.meeting_date, status: ['adopted', 'defeated', 'withdrawn'].includes(d.status) ? d.status : 'adopted', review_status: 'pending', minutes_id: m.id, source_excerpt: d.source_excerpt, tally: d.tally, amount_cents: d.amount_dollars ? Math.round(d.amount_dollars * 100) : null, tags: d.tags ?? [] });
     }
@@ -457,7 +480,8 @@ const OPS: Record<string, Handler> = {
     need(s.can.gm || s.can.manage);
     const { data: d } = await getSupabaseAdmin().from('br_decisions').select('*').eq('id', b.decision_id).eq('org_id', s.org.id).single();
     if (d.restricted) throw new Error('Executive-session decisions are not written up for members.');
-    return memberCommunication({ org: s.org.name, decision: d.title, resolution: d.resolution, rationale: d.rationale, amount: d.amount_cents ? `$${(d.amount_cents / 100).toLocaleString('en-US')}` : null, facts: String(b.facts ?? ''), audience: b.audience || 'All members' });
+    const names = await rosterNames(s.org.id);
+    return memberCommunication({ org: s.org.name, decision: d.title, resolution: aiSafeText(d.resolution, names), rationale: d.rationale ? aiSafeText(d.rationale, names) : d.rationale, amount: d.amount_cents ? `$${(d.amount_cents / 100).toLocaleString('en-US')}` : null, facts: String(b.facts ?? ''), audience: b.audience || 'All members' });
   },
   async gen_onboarding(s, b) {
     const db = getSupabaseAdmin();
@@ -475,13 +499,13 @@ const OPS: Record<string, Handler> = {
     return onboardingBrief({
       org: s.org.name, name: p!.name, role: (roles ?? []).map((r) => (ROLE_LABEL[r.role] ?? r.role) + (r.committee ? ` (${r.committee})` : '')).join(', '),
       governance: (rules ?? []).map((r) => `${r.label}: "${r.quote}" (${r.section_ref})`).join('\n'),
-      decisions: (decs ?? []).map((d) => `${d.decided_on} ${d.title}: ${d.resolution}`).join('\n'),
+      decisions: aiSafeText((decs ?? []).map((d) => `${d.decided_on} ${d.title}: ${d.resolution}`).join('\n'), await rosterNames(s.org.id)),
       actions: (acts ?? []).map((a) => `${a.title} (due ${a.due_date ?? 'n/a'}, ${a.status})`).join('\n'),
       finance: s.can.finance ? ((brief?.insights as any[]) ?? []).map((i) => i.finding).join('\n') : '(not shared with this role)',
       calendar: (mtgs ?? []).map((m) => `${m.title} ${new Date(m.starts_at).toDateString()}`).join('\n'),
     });
   },
-  async gen_committee(s, b) { return committeeRecommendation({ org: s.org.name, committee: String(b.committee ?? 'Committee'), notes: String(b.notes ?? '') }); },
+  async gen_committee(s, b) { return committeeRecommendation({ org: s.org.name, committee: String(b.committee ?? 'Committee'), notes: aiSafeText(String(b.notes ?? ''), await rosterNames(s.org.id)) }); },
 
   /* ---------- people ---------- */
   async person_save(s, b) {

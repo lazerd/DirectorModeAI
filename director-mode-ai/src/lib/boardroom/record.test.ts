@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { explainBoardThreshold, explainMemberVote, memberRequiredYes, memberThresholdLabel, memberVoteFromParams, type MemberVote } from './rules';
+import { explainBoardThreshold, explainMemberVote, memberNeededText, memberParticipationFloor, memberRequiredYes, memberThresholdLabel, memberVoteFromParams, type MemberVote } from './rules';
 import { authoritySummary, motionReadiness, planReadinessAssignments, runPreflight, votesText, type ReadinessDecision } from './preflight';
 import { showsResult, stageNotice, voteStage } from './voting';
 import { classifyVotes, motionRecords, redactSampleAudit, buildManifest, type RawVote } from './exportRecord';
@@ -94,7 +94,7 @@ describe('thresholds name their denominator, from the rule', () => {
     expect(ex.quorum).toMatch(/25% of the voting power \(90 of 360/);
     expect(ex.counts).toMatch(/votes cast .* not against all memberships/);
     expect(ex.abstentions).toMatch(/not votes cast/);
-    expect(ex.needed).toMatch(/If 100 Regular Members vote, 51 yes votes are needed/);
+    expect(ex.needed).toMatch(/At least 90 of 360 memberships must take part .* for a quorum\. If exactly 90 vote, 46 yes votes are needed; if 200 vote, 101\./);
     expect(ex.needed).toMatch(/181/);
   });
   test('no screen text collapses it to "majority of the members"', () => {
@@ -121,7 +121,29 @@ describe('thresholds name their denominator, from the rule', () => {
     expect(p.steps.join(' ')).toMatch(/majority of the votes cast by the Regular Members, with votes cast equal to at least 40% of the memberships/);
     const mv = DEMO_RULES.find((r) => r.key === 'bylaw_amendment_members')!.params.member_vote!;
     expect(explainMemberVote(mv).quorum).toMatch(/40% of the memberships \(144 of 360\)/);
+    // The example respects the participation floor: never "if 100 vote" when 144 must.
+    const needed = explainMemberVote(mv).needed;
+    expect(needed).toMatch(/^At least 144 of 360 memberships must vote \(yes or no\), or the vote fails however it goes\. If exactly 144 vote, 73 yes votes are needed; if 200 vote, 101\./);
+    expect(needed).not.toMatch(/If 100 /);
+    // And on the Weekday Members amendment the member vote step carries the same example.
+    const wk = runPreflight({ category: 'bylaw_amendment', method: 'roll_call', inOffice: 9, state: 'CA', entity_form: 'ca_mutual_benefit', subject: 'Amend Section 2.1 to add Weekday Members. Each household in this category will have one vote and may elect directors.' }, DEMO_RULES);
+    const memberStep = wk.votes!.find((v) => v.body === 'members')!;
+    expect(memberStep.explain.needed).toMatch(/At least 144 of 360 memberships must vote/);
+    expect(memberStep.explain.needed).toMatch(/If exactly 144 vote, 73 yes votes are needed; if 200 vote, 101\./);
+    expect(votesText(wk)).not.toMatch(/If 100 Regular Members vote/);
   });
+  test('threshold examples come from each rule: quorum floor, turnout floor, the larger of the two', () => {
+    const base: MemberVote = { voters: 'members', voters_short: 'members', max_memberships: 360, threshold: { kind: 'majority_votes_cast' } };
+    expect(memberParticipationFloor({ ...base, quorum_pct: 25 })).toEqual({ count: 90, of: 360, kind: 'quorum' });
+    expect(memberParticipationFloor({ ...base, quorum_pct: 25, min_turnout_pct: 40 })).toEqual({ count: 144, of: 360, kind: 'turnout' });
+    expect(memberParticipationFloor({ ...base, quorum_pct: 50, min_turnout_pct: 40 })).toEqual({ count: 180, of: 360, kind: 'quorum' });
+    expect(memberNeededText({ ...base, quorum_pct: 50 })).toMatch(/At least 180 of 360 .* If exactly 180 vote, 91 yes votes are needed; if 200 vote, 101\./);
+    expect(memberNeededText({ ...base, quorum_pct: 10, threshold: { kind: 'fraction_votes_cast', num: 2, den: 3 } })).toMatch(/If exactly 36 vote, 24 yes votes are needed; if 200 vote, 134\./);
+    expect(memberNeededText({ ...base, max_memberships: 800, min_turnout_pct: 40 })).toMatch(/At least 320 of 800 .* If exactly 320 vote, 161 yes votes are needed; if 500 vote, 251\./);
+    // No numbers on file: says the quorum must be met first, never implies a turnout is enough.
+    expect(memberNeededText({ voters: 'members', voters_short: 'members', threshold: { kind: 'majority_votes_cast' } })).toMatch(/^Once the quorum is met/);
+  });
+
   test('board thresholds: present vs entire board vs votes cast vs unanimous', () => {
     const q = { kind: 'fraction_in_office', num: 51, den: 100, min: 2 } as const;
     const present = explainBoardThreshold({ kind: 'majority_present' }, q, 9);
@@ -212,7 +234,22 @@ describe('export: indications are not votes, consents carry their text, a succes
     expect(rec.final_text).toBe('Authorize … not to exceed $121,200 (final).');
     expect(rec.result!.outcome).toBe('carried');
     expect(rec.confirmations.map((c) => [c.person, c.vote, c.confirmed_by])).toEqual([['Pat Rivera', 'yes', 'Casey Brooks'], ['Jordan Lee', 'no', 'Casey Brooks'], ['Casey Brooks', 'yes', 'Casey Brooks']]);
-    expect(rec.advance_indications_not_counted).toBe(0); // the v1 indication is history on another version
+    expect(rec.outstanding_unconfirmed_indications).toBe(0); // the v1 indication is history on another version
+    expect(rec.historical_indications_superseded_by_confirmed_votes).toBe(1); // Pat's v2 indication, replaced by her confirmed yes
+    expect(rec).not.toHaveProperty('advance_indications_not_counted');
+  });
+  test('indication counts: outstanding (never confirmed) vs superseded by a confirmed vote', () => {
+    const motions = [{ id: 'p', title: 'Adopt the 2027 pool season dates', status: 'carried', method: 'roll_call', meeting_id: 'mt', version: 1, body: 'x', result: { outcome: 'carried', version: 1 } }];
+    const raw: RawVote[] = [
+      { motion_id: 'p', motion_version: 1, person_id: 'p1', choice: 'yes', advance_choice: 'yes', confirmed_at: 't', recorded_by: 'p3' },
+      { motion_id: 'p', motion_version: 1, person_id: 'p2', choice: 'no', advance_choice: 'no', confirmed_at: 't', recorded_by: 'p3' },
+      { motion_id: 'p', motion_version: 1, person_id: 'p3', choice: 'yes', confirmed_at: 't', recorded_by: 'p3' },
+      { motion_id: 'p', motion_version: 1, person_id: 'p4', choice: null, advance_choice: 'yes' }, // indicated, then absent
+    ];
+    const [rec] = motionRecords({ motions, motion_versions: [], votes: classifyVotes(raw, motions), people });
+    expect(rec.confirmations).toHaveLength(3);
+    expect(rec.historical_indications_superseded_by_confirmed_votes).toBe(2);
+    expect(rec.outstanding_unconfirmed_indications).toBe(1);
   });
   test('a completed written consent: each consent carries the exact text signed, matching the final text', () => {
     const body = 'Approve the 2027 holiday closure schedule as circulated by the General Manager: closed New Year’s Day, Thanksgiving Day and Christmas Day.';

@@ -1,5 +1,6 @@
 import { Badge, STATUS_TONE, label } from './kit';
-import { decisionOf, readinessLine, shortRef, type AuthoritySummary, type Readiness, type ReadinessItem, type VoteStep } from '@/lib/boardroom/preflight';
+import { CONFIRM_ELEMENTS, decisionOf, readinessLine, shortRef, type AuthoritySummary, type Readiness, type ReadinessItem, type VoteStep } from '@/lib/boardroom/preflight';
+import ElementsConfirm, { type ElementAnswerFn } from './ElementsConfirm';
 
 /** One vote, in full and in the same words everywhere: who votes, quorum, denominator, abstentions, votes needed. */
 export function VoteStepBlock({ v }: { v: VoteStep }) {
@@ -21,10 +22,15 @@ export function VoteStepBlock({ v }: { v: VoteStep }) {
 /** Authority labels. Never a bare "eligible": authority is one question, readiness is another. */
 export const PF_STATUS_LABEL: Record<string, string> = {
   eligible: 'Authority clear', additional_requirements: 'Needs information', conflicting_rules: 'Provisions disagree', review_required: 'Needs review',
+  confirm_elements: 'Confirm these before authority is final',
 };
-const PF_TONE: Record<string, string> = { eligible: 'green', additional_requirements: 'amber', conflicting_rules: 'red', review_required: 'amber' };
+const PF_TONE: Record<string, string> = { eligible: 'green', additional_requirements: 'amber', conflicting_rules: 'red', review_required: 'amber', confirm_elements: 'amber' };
 
-export default function PreflightPanel({ pf }: { pf: any }) {
+/**
+ * Who decides, from the one preflight record. `onAnswer` (propose form) or `motionId` + `canAnswer`
+ * (saved motion) let the proposer confirm the material elements the answer rests on.
+ */
+export default function PreflightPanel({ pf, onAnswer, motionId, canAnswer = false }: { pf: any; onAnswer?: ElementAnswerFn; motionId?: string; canAnswer?: boolean }) {
   // Who decides comes first, from the one authority record (the subject is tested before any threshold).
   const d = decisionOf(pf);
   const members = d.decider === 'members' || d.decider === 'members_maybe';
@@ -35,6 +41,8 @@ export default function PreflightPanel({ pf }: { pf: any }) {
         <Badge tone={PF_TONE[pf.status] ?? STATUS_TONE[pf.status]}>{PF_STATUS_LABEL[pf.status] ?? label(pf.status)}</Badge>
       </div>
       {d.reason && <p className={`rounded-md px-2.5 py-1.5 text-[13px] ${members ? 'bg-[#FBF1EE] text-[#8E3A28]' : 'bg-white text-[#5C5A55] ring-1 ring-[#EFE9DE]'}`}>{d.reason}</p>}
+      {d.provisional && <p className="text-[11px] text-[#8A5A00]">Not final: this counts the suggested elements below until they are confirmed.</p>}
+      {(pf.elements?.length > 0 || ((!!onAnswer || canAnswer) && Array.isArray(pf.elements))) && <ElementsConfirm elements={pf.elements} onAnswer={onAnswer} motionId={motionId} editable={!!onAnswer || canAnswer} />}
       {pf.restricted && <p className="rounded-md bg-[#FBF1EE] px-2.5 py-1.5 text-xs text-[#8E3A28]">Executive session, set automatically: directors only. Kept out of AI processing, member letters and ordinary packets.</p>}
       {pf.votes?.length > 0 ? <div className="space-y-2">{pf.votes.map((v: VoteStep, i: number) => <VoteStepBlock key={i} v={v} />)}</div> : (
         <>
@@ -66,7 +74,7 @@ export default function PreflightPanel({ pf }: { pf: any }) {
         </div>
       )}
       {pf.legalReview && <p className="text-xs text-[#8A5A00]">A recorded legal review is required before a binding result can be recorded.</p>}
-      {pf.unresolved?.filter((x: string) => x !== d.reason).length > 0 && <ul className="space-y-1">{pf.unresolved.filter((x: string) => x !== d.reason).map((x: string, i: number) => <li key={i} className="rounded-md bg-[#FBF0D9] px-2.5 py-1.5 text-xs text-[#8A5A00]">{x}</li>)}</ul>}
+      {pf.unresolved?.filter((x: string) => x !== d.reason && !x.startsWith(CONFIRM_ELEMENTS)).length > 0 && <ul className="space-y-1">{pf.unresolved.filter((x: string) => x !== d.reason && !x.startsWith(CONFIRM_ELEMENTS)).map((x: string, i: number) => <li key={i} className="rounded-md bg-[#FBF0D9] px-2.5 py-1.5 text-xs text-[#8A5A00]">{x}</li>)}</ul>}
       {pf.authorities?.length > 0 && (
         <details className="group">
           <summary className="cursor-pointer text-xs font-semibold text-[#7A5C2E]">Sources ({pf.authorities.length})</summary>

@@ -203,7 +203,7 @@ export default async function MotionPage({ params }: { params: { id: string } })
               )}
             </Card>
           )}
-          <Card title="Rules check"><PreflightPanel pf={pf} /></Card>
+          <Card title="Rules check"><PreflightPanel pf={pf} motionId={live ? m.id : undefined} canAnswer={live && (s.can.manage || m.created_by === s.person.id)} /></Card>
           {m.result && (
             <Card title="Recorded result">
               <p className="text-sm">Recorded by {m.result.closedBy} · {fmtDateTime(m.decided_at)}{m.result.version ? ` · on version ${m.result.version}` : ''}</p>
