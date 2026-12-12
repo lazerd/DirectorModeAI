@@ -43,12 +43,12 @@ export default function Landing() {
           </nav>
         </header>
 
-        <div className="mx-auto grid max-w-6xl items-center gap-12 px-6 pb-24 pt-14 lg:grid-cols-[1.1fr_1fr]">
+        <div className="mx-auto grid max-w-6xl items-center gap-12 px-6 pb-24 pt-6 sm:pt-14 lg:grid-cols-[1.1fr_1fr]">
           <div>
             <p className="text-sm font-semibold text-[#D8BE8C]">Governance software for private clubs</p>
-            <h1 className="mt-3 font-br-serif text-5xl font-semibold leading-[1.05] sm:text-6xl">Boards change. Your club remembers.</h1>
-            <p className="mt-6 max-w-xl text-xl leading-relaxed text-white/80">Give every director and your general manager instant access to your club’s bylaws, past decisions and financial history. Ask right inside Boardroom, or from your own ChatGPT or Claude if your club allows it and your plan supports custom connectors. Every answer shows the records behind it.</p>
-            <div className="mt-9 flex flex-wrap gap-3">
+            <h1 className="mt-3 font-br-serif text-[2.6rem] font-semibold leading-[1.05] sm:text-6xl">Boards change. Your club remembers.</h1>
+            <p className="mt-5 max-w-xl text-lg leading-relaxed text-white/80 sm:mt-6 sm:text-xl">Your club’s bylaws, past decisions and finances in one place, for every director and your GM. Ask Boardroom, or your own ChatGPT or Claude, and every answer shows the records behind it.</p>
+            <div className="mt-7 flex flex-wrap gap-3 sm:mt-9">
               <Link href="/boardroom/demo" className="rounded-lg bg-[#B08D57] px-6 py-3.5 text-lg font-semibold hover:bg-[#9A7843] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white">Try the demo board</Link>
               <Link href="/boardroom/start" className="rounded-lg px-6 py-3.5 text-lg font-semibold ring-1 ring-white/30 hover:bg-white/5">Get started</Link>
             </div>
