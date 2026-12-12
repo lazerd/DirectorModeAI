@@ -83,6 +83,24 @@ const RESTATE = /\b(?:i\.e\.|that is|namely|meaning|or about|which is)|\(/i;
 const DOWN = /\b(?:reduc\w*|decreas\w*|cut\w*|lower\w*|roll\w*\s+back|drop\w*|fall\w*|less)\b/i;
 const UP = /\b(?:increas\w*|rais\w*|ris(?:e|es|ing)|hik\w*|go(?:es)?\s+up|up|add\w*|plus|further|another|additional|grow\w*)\b/i;
 
+/** One statement of a dues change, before restatements of the same change are folded together. */
+type Mention = DuesChange & { si: number; when: string | null; more: boolean; ref: boolean; joined: boolean };
+/** Marks a change as on top of another: "a further 3%", "another 1.5%", "by 4.5% again". */
+const MORE_LEAD = /\b(?:further|additional|another|again|second|on\s+top\s+of|followed\s+by|then|extra|subsequent)\b/i;
+const MORE_TAIL = /^\s*(?:again|more|extra|further|on\s+top)\b/i;
+/** Points back at a change already stated: "the 6% increase", "this 6% rise". */
+const REF_LEAD = /\b(?:the|this|that|said|such|same)\s+$/i;
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+/** The effective date a stretch of wording gives a change ("on January 1", "effective July 1, 2027", "mid-year", "Q3"). */
+function whenOf(x: string): string | null {
+  const m = /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?(?:\s+(\d{1,2})(?:st|nd|rd|th)?\b)?/i.exec(x);
+  if (m && (m[1].toLowerCase() !== 'may' || m[2])) return `${MONTHS.indexOf(m[1].toLowerCase()) + 1}-${m[2] ? Number(m[2]) : 1}`;
+  const q = /\b(?:q([1-4])|(first|second|third|fourth|1st|2nd|3rd|4th)\s+quarter)\b/i.exec(x);
+  if (q) return `q${q[1] ?? ({ first: 1, '1st': 1, second: 2, '2nd': 2, third: 3, '3rd': 3, fourth: 4, '4th': 4 } as Record<string, number>)[q[2].toLowerCase()]}`;
+  if (/\bmid[\s-]?year\b/i.test(x)) return 'mid';
+  return null;
+}
+
 function classOf(before: string, after: string, sentence: string): DuesClass {
   const a = /^[^%$]*?\bfor\s+(?:the\s+|all\s+)?(regular|associate|equity)\b/i.exec(after)?.[1];
   if (a) return /associate/i.test(a) ? 'associate' : 'regular';
@@ -100,8 +118,13 @@ function classOf(before: string, after: string, sentence: string): DuesClass {
  * the 6% the committee proposed"), comparisons with earlier years ("a 6% increase over the 2025 rate") and
  * thresholds named only to rule them out are recognized and set aside, not read as the change.
  */
-export function duesAnalysis(text: string, opts: { currentDuesCents?: number | null } = {}): DuesAnalysis {
+export function duesAnalysis(text: string, opts: { currentDuesCents?: number | null; title?: string | null } = {}): DuesAnalysis {
   const changes: DuesChange[] = [];
+  const mentions: Mention[] = [];
+  const titleMentions: Mention[] = [];
+  // The motion's title, when the text begins with it (motionSubject: "Title. Body"): its sentences come first.
+  const title = String(opts.title ?? '').trim();
+  const titleCount = title && String(text ?? '').trim().startsWith(title) && String(text ?? '').trim().length > title.length + 1 ? splitSentences(title).length : 0;
   const unconvertible: string[] = [];
   const internal: string[] = [];
   const used = new Set<string>();
@@ -196,11 +219,54 @@ export function duesAnalysis(text: string, opts: { currentDuesCents?: number | n
     }
     // A change with no year of its own takes the sentence's (D17: "2.5% on January 1 and 2.5% on July 1, 2027").
     const sYears = yearsIn(s);
-    for (const c of local) {
+    local.forEach((c, i) => {
       if (c.fy == null) c.fy = local.find((o) => o.fy != null)?.fy ?? (sYears.length ? Math.max(...sYears) : allYears.length ? Math.max(...allYears) : null);
-      changes.push({ pct: c.pct, raw: c.raw, cls: c.cls, fy: c.fy, prior: c.prior, periods: c.periods, above: c.above, sentence: c.sentence });
-    }
+      const lead = s.slice(i > 0 ? local[i - 1].end : 0, c.start);
+      const tail = s.slice(c.end, i < local.length - 1 ? local[i + 1].start : s.length);
+      const ch: Mention = {
+        pct: c.pct, raw: c.raw, cls: c.cls, fy: c.fy, prior: c.prior, periods: c.periods, above: c.above, sentence: c.sentence,
+        si, when: whenOf(tail) ?? (i === 0 ? whenOf(lead) : null),
+        more: MORE_LEAD.test(lead) || MORE_TAIL.test(tail),
+        ref: REF_LEAD.test(lead), joined: /\b(?:and|plus)\b|&/i.test(lead),
+      };
+      (titleCount > si ? titleMentions : mentions).push(ch);
+    });
   });
+  // One change, stated twice, counts once (round 7: "Increase 2027 dues by 6%" as the title and "increase
+  // annual dues by 6% effective January 1, 2027" as the text is ONE 6% increase, not 12.36%). A mention is
+  // a restatement of an earlier one when it has the same percent, class, year and frequency, no effective
+  // date of its own that differs, and nothing marks it as additional ("further", "another", "again",
+  // "on top of"). Within one sentence it must also point back ("the 6% increase") or not be joined by
+  // "and/plus": "3% and 3%" are two. Distinct increases with distinct effective dates are always summed.
+  const dedupe = (list: Mention[], into: Mention[]) => {
+    for (const m of list) {
+      const twin = into.find((o) => samePct(o.pct, m.pct) && o.prior === m.prior && o.periods === m.periods && o.above === m.above
+        && (o.cls === m.cls || o.cls === 'all' || m.cls === 'all')
+        && (o.fy == null || m.fy == null || o.fy === m.fy)
+        && (o.when == null || m.when == null || o.when === m.when)
+        && !m.more
+        && (o.si !== m.si || m.ref || !m.joined));
+      if (twin) { if (twin.when == null && m.when != null) twin.when = m.when; if (twin.fy == null) twin.fy = m.fy; continue; }
+      into.push(m);
+    }
+    return into;
+  };
+  const bodyMentions = dedupe(mentions, []);
+  // The title is a label, not a second source of increases: when the text states the change, the title
+  // is only checked against it; it is the source only when the text states none.
+  if (bodyMentions.length && titleMentions.length) {
+    const bodyFigs = bodyMentions.filter((m) => !m.prior).map((m) => m.pct);
+    for (const t of dedupe(titleMentions, [])) {
+      if (t.prior || bodyFigs.some((p) => samePct(p, t.pct))) continue;
+      const own = bodyMentions.filter((m) => !m.prior && m.cls !== 'associate');
+      const total = own.length ? round4((own.reduce((acc, c) => acc * Math.pow(1 + c.pct / 100, c.periods), 1) - 1) * 100) : null;
+      if (total != null && samePct(total, t.pct)) continue;
+      internal.push(`The title says ${t.raw}; the motion text says ${joinOr(Array.from(new Set(bodyFigs.map((p) => fmtPct(p)))))}.`);
+    }
+  }
+  for (const m of bodyMentions.length ? bodyMentions : dedupe(titleMentions, [])) {
+    changes.push({ pct: m.pct, raw: m.raw, cls: m.cls, fy: m.fy, prior: m.prior, periods: m.periods, above: m.above, sentence: m.sentence });
+  }
   // The heaviest fiscal year for Regular Memberships (the class §3.3-style caps apply to), compounded.
   const reg = changes.filter((c) => c.cls !== 'associate');
   const byFy = new Map<string, DuesChange[]>();
@@ -351,7 +417,53 @@ export type Commitment = {
   unknownSplit: string | null;
   /** A recurring payment with no term ("$1,500 per month"): its total is open-ended. */
   recurring: string | null;
+  /**
+   * A part of the cost with no stated maximum ("plus reimbursement of materials", "time and materials",
+   * "as needed", "$95 an hour", "cost-plus", "plus any overages", change orders): the most the club could
+   * owe is unknown, so no spending limit can be tested on it. As written.
+   */
+  openEnded: string | null;
+  /** The cap the wording puts on that open part ("materials not to exceed $2,000"), in cents. */
+  openCap: number | null;
 };
+
+/** Wording that leaves part of a commitment uncapped. */
+const OPEN_PARTS: RegExp[] = [
+  /\b(?:plus|together\s+with|in\s+addition\s+to|excluding|exclusive\s+of|not\s+including)\s+(?:the\s+)?(?:full\s+)?(?:reimburs\w*\s+(?:of|for)\s+)?(?:any\s+|all\s+)?(?:actual\s+)?(?:costs?\s+of\s+)?(?:materials?|expenses?|parts|supplies|travel|mileage|out[- ]of[- ]pocket(?:\s+(?:costs?|expenses?))?|disbursements?|reimbursables?|overages?|cost\s+overruns?|change\s+orders?|additional\s+(?:work|costs?|hours?|fees?)|extras?|incidentals?)\b/i,
+  /\breimburs\w*\s+(?:of\s+|for\s+)?(?:all\s+|any\s+)?(?:the\s+)?(?:actual\s+)?(?:materials?|expenses?|costs?|parts|supplies|travel)\b/i,
+  /\btime[\s-]+(?:and|&)[\s-]+materials?\b|\bT\s?&\s?M\b/i,
+  /\bcost[\s-]+plus\b/i,
+  /\b(?:on\s+an?\s+)?as[\s-]+(?:needed|required)(?:\s+basis)?\b/i,
+  /\bplus\s+(?:any\s+)?(?:overages?|overruns?)\b/i,
+  /\bchange\s+orders?\b/i,
+  /\$\s?[\d,]+(?:\.\d+)?\s*(?:per|an|a|each|\/)\s*(?:hour|hr)\b|\bhourly\s+(?:rate|basis|fee)\b|\bbilled\s+hourly\b/i,
+  /\b(?:at\s+cost|whatever\s+it\s+costs|open[- ]ended|uncapped|without\s+(?:a\s+)?(?:cap|limit|ceiling))\b/i,
+];
+/** The clause says the part is included or excluded from the deal entirely: "materials included", "no change orders". */
+const CLOSED_BEFORE = /\b(?:no|not|without|including|includes|included|inclusive\s+of|covers?|covering|all[- ]inclusive)\s+(?:\w+\s+){0,2}$/i;
+const CLOSED_AFTER = /^\s*(?:are\s+|is\s+)?(?:included|includ\w*\s+in|covered|at\s+no\s+(?:additional\s+|extra\s+)?(?:cost|charge))\b|^\s*(?:will\s+|shall\s+|must\s+|would\s+)?(?:require|need|go\s+to|come\s+back\s+to|be\s+(?:brought|submitted)\s+to)\b/i;
+/** OPEN_PARTS indexes whose cap is added to the stated price ("plus materials not to exceed $1,000"); the others' cap is the total. */
+const ADDITIVE = new Set([0, 1, 5, 6]);
+/** Club spending, not a fee members pay ("$20 an hour for court lighting" sets a price; "hire an electrician at $95 an hour" commits). */
+const SPEND_CTX = /\b(?:contract\w*|agreement|hire|hiring|engag\w*|retain\w*|purchas\w*|repair\w*|vendor|contractor|consultant|proposal|quote|bid|award\w*|approve|authoriz\w*|replace\w*|install\w*|services?|work)\b/i;
+const MEMBER_PRICE = /\b(?:fees?|rates?|prices?|charges?)\b[^.;]{0,60}\b(?:members?|guests?|players?|households?)\b|\b(?:members?|guests?|players?)\b[^.;]{0,40}\b(?:pay|be\s+charged)\b/i;
+const CAP_BEFORE = /\b(?:not\s+to\s+exceed|NTE|capped\s+at|(?:a\s+|with\s+a\s+)?cap\s+of|up\s+to|(?:a\s+)?maximum\s+of|max(?:imum)?\.?|no\s+more\s+than|limited\s+to|(?:a\s+)?ceiling\s+of|at\s+most|not\s+more\s+than)\s*(?:a\s+total\s+of\s+|an\s+additional\s+|a\s+further\s+)?$/i;
+const CAP_TOTAL = /\b(?:total|in\s+all|all[- ]in|overall|altogether|in\s+aggregate|inclusive|combined|grand\s+total)\b/i;
+
+function openPart(ss: string[]): { phrase: string; i: number; at: number; additive: boolean } | null {
+  for (let i = 0; i < ss.length; i++) {
+    const s = ss[i];
+    if (!SPEND_CTX.test(s) || MEMBER_PRICE.test(s)) continue;
+    for (const [k, re] of OPEN_PARTS.entries()) {
+      const m = re.exec(s);
+      if (!m) continue;
+      const at = m.index;
+      if (CLOSED_BEFORE.test(s.slice(Math.max(0, at - 30), at)) || CLOSED_AFTER.test(s.slice(at + m[0].length))) continue;
+      return { phrase: m[0].trim(), i, at, additive: ADDITIVE.has(k) };
+    }
+  }
+  return null;
+}
 
 const SPLIT_REST = /\b(?:phases?\s+(?:2|two|ii)\b[^.;]*|remaining\s+phases?|later\s+phases?|further\s+phases?|subsequent\s+(?:phases?|contracts?)|(?:the\s+)?rest\s+(?:of\s+the\s+(?:work|project))?\s+will\s+follow|will\s+follow\s+(?:next|later|in)\b|second\s+phase)/i;
 const FIRST_OF_N = /\b(?:first|one)\s+of\s+(\d+|two|three|four|five|six|seven|eight|nine|ten|twelve)\s+(?:\w+\s+){0,3}?(?:contracts?|phases?|purchases?|orders?|installments?|projects?|invoices?)\b/i;
@@ -360,10 +472,29 @@ const toN = (x: string) => WORDNUM[x.toLowerCase()] ?? Number(x);
 
 export function commitment(text: string): Commitment {
   const all = moneyInText(text).filter((m) => !m.role && !m.memberUnit);
-  const out: Commitment = { total: null, how: null, components: [], split: null, unknownSplit: null, recurring: null };
+  const out: Commitment = { total: null, how: null, components: [], split: null, unknownSplit: null, recurring: null, openEnded: null, openCap: null };
   const totals: { cents: number; how: string | null }[] = [];
-  for (const s of sentences(text)) {
-    const ms = all.filter((m) => m.sentence === s);
+  const ss = sentences(text);
+  // An uncapped part, and the cap on it if the wording gives one: in the same sentence or a later one.
+  const open = openPart(ss);
+  let cap: Money | null = null;
+  let capIsTotal = false;
+  if (open) {
+    for (const m of all) {
+      const i = ss.indexOf(m.sentence);
+      if (i < open.i || m.start == null) continue;
+      if (!CAP_BEFORE.test(m.sentence.slice(Math.max(0, m.start - 40), m.start))) continue;
+      cap = m;
+      // A cap before the open part ("up to $6,000 for repairs as needed"), a cap called a total, or a cap on
+      // an hourly / time-and-materials engagement caps everything; a cap on an add-on is added to the price.
+      capIsTotal = !open.additive || (i === open.i && m.start < open.at) || CAP_TOTAL.test(m.sentence.slice(Math.max(0, m.start - 40), (m.end ?? m.start) + 25));
+      break;
+    }
+    out.openEnded = open.phrase;
+    out.openCap = cap?.cents ?? null;
+  }
+  for (const s of ss) {
+    const ms = all.filter((m) => m.sentence === s && m !== cap);
     if (!ms.length) { if (SPLIT_REST.test(s) && all.some((m) => m.component === 'phase')) out.unknownSplit ??= s.replace(/[.!?;]+$/, ''); continue; }
     const figs = figures(s);
     const term = figs.find((f) => f.type === 'duration' && /\b(?:for|over|during|across|term\s+of)\s+(?:a\s+)?(?:the\s+next\s+)?$/i.test(s.slice(Math.max(0, f.start - 20), f.start)));
@@ -407,6 +538,11 @@ export function commitment(text: string): Commitment {
     const best = totals.reduce((a, b) => (b.cents > a.cents ? b : a));
     out.total = best.cents; out.how = best.how;
   }
+  if (cap) {
+    const stated = out.total ?? 0;
+    if (capIsTotal) { if (cap.cents >= stated) { out.total = cap.cents; out.how = `capped at ${cap.raw}`; } }
+    else { out.total = stated + cap.cents; out.how = `${fmtUsd(stated)} plus ${open!.phrase} capped at ${cap.raw}`; }
+  }
   return out;
 }
 
@@ -417,9 +553,9 @@ export function commitment(text: string): Commitment {
  * wording states (each change, or a year's total); the amount field must equal the motion's total or one
  * payment of it. A field equal to a per-membership share of a larger total is a disagreement, not a match.
  */
-export function numberConflicts(x: { text: string; dues_pct?: number | null; amount_cents?: number | null; ai?: { dues_pct?: number | null; amount_cents?: number | null } | null }): Discrepancy[] {
+export function numberConflicts(x: { text: string; title?: string | null; dues_pct?: number | null; amount_cents?: number | null; ai?: { dues_pct?: number | null; amount_cents?: number | null } | null }): Discrepancy[] {
   const out: Discrepancy[] = [];
-  const dues = duesAnalysis(x.text);
+  const dues = duesAnalysis(x.text, { title: x.title ?? null });
   for (const msg of dues.internal) out.push({ key: 'dues_internal', kind: 'numbers', message: `${msg} Correct the wording before determining who can approve this motion.` });
   const said = Array.from(new Set(dues.changes.filter((c) => !c.prior).map((c) => fmtPct(c.pct))));
   if (x.dues_pct != null && Number.isFinite(x.dues_pct) && dues.changes.length && !dues.fieldMatches.some((p) => samePct(p, x.dues_pct!))) {
@@ -499,6 +635,7 @@ export function unplacedFigures(text: string): Discrepancy[] {
   for (const u of dues.unconvertible) add('unplaced_dues', u, 'ClubMode can’t turn a dues change in dollars into a percent without the current dues, so it can’t test the limit on dues increases. Give the change in percent, or from and to amounts.');
   const c = commitment(text);
   if (c.unknownSplit) add('unplaced_split', c.unknownSplit, 'this splits one project into parts whose total the motion doesn’t give, so the spending limits can’t be tested on the whole.');
+  if (c.openEnded && c.openCap == null) add('open_commitment', c.openEnded, 'part of the cost has no cap, so the most the club could owe is unknown and no spending limit can be tested on it. Add a “not to exceed” figure for it.');
   return out;
 }
 

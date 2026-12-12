@@ -487,7 +487,7 @@ function ComparisonTable({ rows }: { rows: ComparisonRow[] }) {
       <div className="hidden overflow-hidden rounded-lg border border-[#EFE9DE] sm:block">
         <table className="w-full text-left text-[15px]">
           <thead className="bg-[#FBF9F5] text-[13px] text-[#55534E]">
-            <tr><th className="px-4 py-2.5 font-semibold">Option</th><th className="px-4 py-2.5 font-semibold">Member cost</th><th className="px-4 py-2.5 text-right font-semibold">Lowest cash</th><th className="px-4 py-2.5 font-semibold">Approval</th><th className="px-4 py-2.5 font-semibold">Status</th></tr>
+            <tr><th className="px-4 py-2.5 font-semibold">Option</th><th className="px-4 py-2.5 font-semibold">Member cost</th><th className="px-4 py-2.5 text-right font-semibold">Lowest cash{rows[0] && <span className="block font-normal">{rows[0].horizon}</span>}</th><th className="px-4 py-2.5 font-semibold">Approval</th><th className="px-4 py-2.5 font-semibold">Status</th></tr>
           </thead>
           <tbody>
             {rows.map((x) => (
@@ -495,7 +495,7 @@ function ComparisonTable({ rows }: { rows: ComparisonRow[] }) {
                 <td className={`px-4 py-3 font-semibold text-[#0B1B2B] ${x.status === 'year_end_only' ? 'border-l-4 border-l-[#C9962E]' : 'border-l-4 border-l-transparent'}`}>{x.option}</td>
                 <td className="px-4 py-3 tabular-nums">{x.memberCost}</td>
                 <td className="px-4 py-3 text-right tabular-nums"><span className={`font-semibold ${x.status !== 'within' ? 'text-[#8E3A28]' : ''}`}>{usd(x.lowestCash)}</span><span className="block text-[13px] text-[#6B675F]">{x.lowestWhen}</span></td>
-                <td className="px-4 py-3">{x.approval}{x.approvalCite && <span className="block text-[13px] text-[#6B675F]">{x.approvalCite}</span>}</td>
+                <td className="px-4 py-3">{x.approval}{x.approvalWhy && <span className="block text-[13px] text-[#6B675F]">{x.approvalWhy}</span>}{x.approvalCite && <span className="block text-[13px] text-[#6B675F]">{x.approvalCite}</span>}</td>
                 <td className="px-4 py-3">{status(x)}</td>
               </tr>
             ))}
@@ -508,8 +508,8 @@ function ComparisonTable({ rows }: { rows: ComparisonRow[] }) {
             <div className="flex items-start justify-between gap-3"><p className="font-semibold text-[#0B1B2B]">{x.option}</p>{status(x)}</div>
             <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-[15px]">
               <dt className="text-[#6B675F]">Member cost</dt><dd className="tabular-nums">{x.memberCost}</dd>
-              <dt className="text-[#6B675F]">Lowest cash</dt><dd className="tabular-nums"><b>{usd(x.lowestCash)}</b> <span className="text-[13px] text-[#6B675F]">{x.lowestWhen}</span></dd>
-              <dt className="text-[#6B675F]">Approval</dt><dd>{x.approval}{x.approvalCite && <span className="block text-[13px] text-[#6B675F]">{x.approvalCite}</span>}</dd>
+              <dt className="text-[#6B675F]">Lowest cash</dt><dd className="tabular-nums"><b>{usd(x.lowestCash)}</b> <span className="text-[13px] text-[#6B675F]">{x.lowestWhen}</span><span className="block text-[13px] text-[#6B675F]">{x.horizon}</span></dd>
+              <dt className="text-[#6B675F]">Approval</dt><dd>{x.approval}{x.approvalWhy && <span className="block text-[13px] text-[#6B675F]">{x.approvalWhy}</span>}{x.approvalCite && <span className="block text-[13px] text-[#6B675F]">{x.approvalCite}</span>}</dd>
             </dl>
           </li>
         ))}

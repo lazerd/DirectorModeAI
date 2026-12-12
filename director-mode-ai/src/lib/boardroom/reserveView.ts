@@ -36,6 +36,10 @@ export type ComparisonRow = {
   approval: string;
   /** The rule behind a member approval, e.g. "Sections 3.4 and 6.2". Null when the board decides. */
   approvalCite: string | null;
+  /** What the approval rests on when it isn't the option alone: "Bridge financing of $28,000 (Section 6.2)". */
+  approvalWhy: string | null;
+  /** The span the lowest cash was looked for in, the same for every row: "Jan 2027 – Dec 2056". */
+  horizon: string;
   status: OptionStatus;
   statusText: string;
 };
@@ -67,6 +71,12 @@ export function optionStatus(yearEndPasses: boolean, monthlyPasses: boolean): Op
   return monthlyPasses ? 'within' : 'year_end_only';
 }
 
+/** Members over "Check the bylaws" over Board: the strictest approval any part of an option needs. */
+const APPROVAL_RANK: Record<string, number> = { Board: 0, 'Check the bylaws': 1, Members: 2 };
+function stricter(a: { approval: string; cite: string | null; why: string | null }, b: { approval: string; cite: string | null; why: string | null }) {
+  return (APPROVAL_RANK[b.approval] ?? 1) > (APPROVAL_RANK[a.approval] ?? 1) ? b : a;
+}
+
 function lowestOf(rows: YearRow[], m: MonthlyCheck): { cents: number | null; when: string } {
   let cents: number | null = null, when = '';
   for (const r of rows) if (cents == null || r.end < cents) { cents = r.end; when = `Year-end ${r.year}`; }
@@ -91,11 +101,28 @@ function memberCost(o: PlanOption, plan: ReservePlan): string {
  */
 export function fundingComparison(plan: ReservePlan, monthly: (rows: YearRow[]) => MonthlyCheck, approval: { assessment: string | null; borrowing: string | null }): ComparisonRow[] {
   const statusText = (s: OptionStatus, m: MonthlyCheck) => s === 'within' ? 'Within floor' : s === 'below' ? 'Below floor' : `Year-end only: below floor in ${m.below.length} month${m.below.length === 1 ? '' : 's'}`;
-  const row = (id: string, option: string, cost: string, rows: YearRow[], yearEndPasses: boolean, appr: { approval: string; cite: string | null }): ComparisonRow => {
-    const m = monthly(rows);
+  // One horizon for every row (round 7): the lowest cash is looked for over the same months and the same
+  // year ends, so "Lowest cash" compares like with like. Rows are clipped to the shortest projection.
+  const all = [plan.baseline.rows, ...plan.options.map((o) => o.rows)];
+  const lastYear = Math.min(...all.map((r) => r[r.length - 1]?.year ?? Infinity));
+  const clip = (rows: YearRow[]) => (Number.isFinite(lastYear) ? rows.filter((r) => r.year <= lastYear) : rows);
+  const m0 = monthly(plan.baseline.rows);
+  const firstLabel = m0.rows[0] ? `${MONTHS[m0.rows[0].month - 1].slice(0, 3)} ${m0.rows[0].year}` : String(plan.planYear);
+  const horizon = Number.isFinite(lastYear) ? `${firstLabel} – Dec ${lastYear}` : firstLabel;
+  const row = (id: string, option: string, cost: string, rows0: YearRow[], yearEndPasses: boolean, appr: { approval: string; cite: string | null }): ComparisonRow => {
+    const rows = clip(rows0);
+    const m = monthly(rows0);
     const lo = lowestOf(rows, m);
     const status = optionStatus(yearEndPasses, m.passes);
-    return { id, option, memberCost: cost, lowestCash: lo.cents, lowestWhen: lo.when, approval: appr.approval, approvalCite: appr.cite, status, statusText: statusText(status, m) };
+    // Approval from every part of the option: a year-end-only option dips below the floor during the year,
+    // so it needs bridge financing (or money in hand it doesn't have), and borrowing follows the club's
+    // borrowing rule. A capital bridge isn't an operating-line draw, so a member-approval rule applies.
+    let a: { approval: string; cite: string | null; why: string | null } = { ...appr, why: null };
+    if (status === 'year_end_only' && m.lowest) {
+      const bridge = Math.max(0, plan.floor - monthLow(m.lowest));
+      a = stricter(a, { approval: approvalShort(approval.borrowing), cite: approvalCite(approval.borrowing), why: `Bridge financing of about ${usdText(bridge)}${approval.borrowing ? '' : ': no borrowing rule on file'}` });
+    }
+    return { id, option, memberCost: cost, lowestCash: lo.cents, lowestWhen: lo.when, approval: a.approval, approvalCite: a.cite, approvalWhy: a.why, horizon, status, statusText: statusText(status, m) };
   };
   const out = [row('current', 'Keep the current plan', 'No change', plan.baseline.rows, plan.baseline.check.passes, { approval: 'Board', cite: null })];
   for (const o of plan.options) out.push(row(o.id, o.title, memberCost(o, plan), o.rows, o.check.passes, optionApproval(o, approval.assessment)));

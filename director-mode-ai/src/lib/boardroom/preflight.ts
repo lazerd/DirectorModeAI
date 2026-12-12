@@ -98,6 +98,8 @@ export type PreflightInput = {
   state?: string;      // the club's state; statutory comparisons are California-only today
   entity_form?: string; // e.g. ca_mutual_benefit: which statutory rules apply (statutes.ts)
   subject?: string;     // the motion's title and text, for statutory subject-matter checks
+  /** The motion's title alone (subject begins with it): a label checked against the text, never a second source of figures. */
+  title?: string | null;
   /** The proposer's answers to the material-element questions (elements.ts). */
   elements?: Record<string, ElementAnswer | 'yes' | 'no'> | null;
   /** Elements the AI classifier suggested for THIS wording (stale ones are dropped by the caller). */
@@ -307,11 +309,11 @@ export function runPreflight(input0: PreflightInput, rules: RuleRow[]): Prefligh
   const memberTopics = topicRule && active.has('bylaw_change') ? governedTopics(text).filter((t) => t.clause && (topicRule.params.member_topics ?? []).includes(t.clause)) : [];
   // The wording's numbers against the fields. A disagreement is never resolved by picking one: it is shown,
   // and while it stands the dues test uses the higher figure (most restrictive) and nothing is final.
-  const numbers = numberConflicts({ text, dues_pct: input.dues_pct ?? null, amount_cents: input.amount_cents ?? null, ai: input.aiNumbers ?? null });
+  const numbers = numberConflicts({ text, title: input.title ?? null, dues_pct: input.dues_pct ?? null, amount_cents: input.amount_cents ?? null, ai: input.aiNumbers ?? null });
   // Dues from the wording (numbers.ts duesAnalysis): every change, per class, summed over the fiscal year the
   // cap applies to. The cap applies to Regular dues; a decrease is not an increase. The field is used only when
   // the wording states no figure, and while the two disagree the higher one is tested (most restrictive).
-  const dues = duesAnalysis(text);
+  const dues = duesAnalysis(text, { title: input.title ?? null });
   const duesAbove = dues.changes.some((c) => c.above && c.cls !== 'associate' && !c.prior && c.pct > 0);
   const duesPct = dues.regularPct != null
     ? (input.dues_pct != null && numbers.some((n) => n.key === 'dues_pct') ? Math.max(input.dues_pct, dues.regularPct) : dues.regularPct)
@@ -462,7 +464,10 @@ export function runPreflight(input0: PreflightInput, rules: RuleRow[]): Prefligh
         // each × count, a deposit's contract. A payment, a deposit or one piece of a split never stands for the whole.
         const c = commitment(text);
         const amt = input.amount_cents == null ? c.total : Math.max(input.amount_cents, c.total ?? 0);
-        if (amt == null) unresolved.push('Enter the amount.');
+        if (c.openEnded && c.openCap == null) {
+          // Round 7: "$6,000 repair agreement plus reimbursement of materials" has no maximum. Never management.
+          if (limit != null) steps.push(`Part of the cost (“${c.openEnded}”) has no cap, so the most the club could owe is unknown. The ${fmtUsd(limit)} delegated limit can’t be tested until the motion gives a “not to exceed” figure.`);
+        } else if (amt == null) unresolved.push('Enter the amount.');
         else if (c.split || c.recurring || c.unknownSplit) {
           if (limit != null) steps.push(`The motion ${c.split ? `splits one project (“${c.split}”)` : c.recurring ? `commits to a recurring payment (“${c.recurring}”)` : 'splits one project'}${c.total != null && c.how ? `: ${c.how} = ${fmtUsd(c.total)}` : ''}. The ${fmtUsd(limit)} delegated limit applies to the whole, so the board decides.`);
         } else if (limit != null && amt <= limit) withinDelegated = limit;
@@ -687,7 +692,7 @@ function decideAuthority(x: { route: Route; membersBy: StatuteFlag | null; maybe
   // The statute forbids the delegation as written (§7212).
   if (x.reviewBy) return base({ decider: 'review', headline: x.reviewBy.headline ?? ROUTE_LABEL.needs_review, reason: x.reviewBy.reason ?? x.reviewBy.message, boardRole: 'unsettled' });
   // Fail closed: a figure nothing could place. The board isn't shown as deciding on wording ClubMode can't read.
-  if (x.unplaced) return base({ decider: 'review', headline: UNPLACED_HEADLINE, reason: x.unplaced.message, boardRole: 'unsettled' });
+  if (x.unplaced) return base({ decider: 'review', headline: x.unplaced.key === 'open_commitment' ? OPEN_COMMITMENT_HEADLINE : UNPLACED_HEADLINE, reason: x.unplaced.message, boardRole: 'unsettled' });
   if (x.route === 'delegated') return base({ decider: 'management', headline: ROUTE_LABEL.delegated, reason: null, boardRole: 'none' });
   if (x.route === 'written_consent') return base({ decider: 'board_written_consent', headline: ROUTE_LABEL.written_consent, reason: null, boardRole: 'decides' });
   if (x.route === 'needs_review') return base({ decider: 'review', headline: ROUTE_LABEL.needs_review, reason: null, boardRole: 'unsettled' });
@@ -698,6 +703,8 @@ function decideAuthority(x: { route: Route; membersBy: StatuteFlag | null; maybe
 export const NUMBERS_HEADLINE = 'Not settled: the motion and its fields disagree';
 /** The headline while a figure in the wording couldn't be placed. */
 export const UNPLACED_HEADLINE = 'Needs review: a figure in the motion ClubMode couldn’t place';
+/** The headline while part of what the motion commits the club to has no cap. */
+export const OPEN_COMMITMENT_HEADLINE = 'Needs review: part of the cost has no cap';
 /** The headline while the chosen kind of action and the motion's wording disagree. */
 export const KIND_HEADLINE = 'Not settled: the kind of action and the motion disagree';
 

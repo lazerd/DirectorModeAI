@@ -121,8 +121,51 @@ export function numberWordRuns(s: string): { value: number; start: number; end: 
     if (isNum) { run = { start, end, words: [...parts] }; }
   }
   flush();
+  // Decimals and fractions in words: "five point five", "zero point nine", "two point five million",
+  // "four and a half", "six and three quarters". A number followed by "point" is never read as the whole
+  // number alone: if the digits after "point" can't be read, the run is dropped (so the unit next to it is
+  // reported as unreadable, not misread as "five").
+  const merged: typeof out = [];
+  for (const r of out) {
+    if (merged.length && r.start < merged[merged.length - 1].end) continue;
+    // The digits after a lone "point" ("point five percent") are a decimal, read below.
+    if (/\bpoint\s+$/i.test(s.slice(0, r.start))) continue;
+    const after = s.slice(r.end);
+    let m: RegExpExecArray | null;
+    if ((m = POINT_AFTER.exec(after))) {
+      const digits = m[1].trim().split(/\s+/).map((d) => (/^\d+$/.test(d) ? d : String(DIGIT_WORD[d.toLowerCase()]))).join('');
+      const v = Number(`${Math.trunc(r.value)}.${digits}`) * (m[2] ? SCALES[m[2].toLowerCase()] : 1);
+      const end = r.end + m[0].length;
+      merged.push({ value: v, start: r.start, end, raw: s.slice(r.start, end) });
+    } else if (/^\s+point\b/i.test(after)) {
+      continue;
+    } else if ((m = FRACTION_AFTER.exec(after))) {
+      const end = r.end + m[0].length;
+      merged.push({ value: r.value + fractionOf(m[0]), start: r.start, end, raw: s.slice(r.start, end) });
+    } else merged.push(r);
+  }
+  // A fraction or decimal on its own: "half a percent", "a half percent", "one-half percent", "point five percent".
+  for (const m of Array.from(s.matchAll(LONE_FRACTION))) {
+    const start = m.index ?? 0, end = start + m[0].length;
+    if (merged.some((o) => o.start < end && start < o.end)) continue;
+    const v = m[1] ? Number(`0.${m[1].trim().split(/\s+/).map((d) => (/^\d+$/.test(d) ? d : String(DIGIT_WORD[d.toLowerCase()]))).join('')}`) : fractionOf(m[0]);
+    merged.push({ value: v, start, end, raw: m[0] });
+  }
   // "one" alone in "one-time" / "no one" is not a figure; keep it (callers decide by the unit that follows).
-  return out;
+  return merged.sort((a, b) => a.start - b.start);
+}
+
+const DIGIT_WORD: Record<string, number> = { zero: 0, oh: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9 };
+const DIGIT_WORDS = String.raw`(?:zero|oh|one|two|three|four|five|six|seven|eight|nine|\d+)`;
+const POINT_AFTER = new RegExp(String.raw`^\s+point((?:\s+${DIGIT_WORDS}\b)+)(?:\s+(thousand|million|billion)\b)?`, 'i');
+const FRACTION_AFTER = /^\s+and\s+(?:(?:a|one)[\s-]+(?:half|quarter)|three[\s-]+quarters?|(?:one|a)[\s-]+third|two[\s-]+thirds?)\b/i;
+const LONE_FRACTION = new RegExp(String.raw`(?<![\w-])(?:point((?:\s+${DIGIT_WORDS}\b)+)|(?:(?:a|one)[\s-]+)?half(?:\s+(?:a|of\s+(?:a|one)))?|(?:a|one)[\s-]+quarter(?:\s+of\s+(?:a|one))?|three[\s-]+quarters\s+of\s+(?:a|one))(?=\s*(?:percent\b|per\s+cent\b|%))`, 'gi');
+function fractionOf(x: string): number {
+  if (/three[\s-]+quarter/i.test(x)) return 0.75;
+  if (/quarter/i.test(x)) return 0.25;
+  if (/two[\s-]+thirds?/i.test(x)) return 2 / 3;
+  if (/third/i.test(x)) return 1 / 3;
+  return 0.5;
 }
 
 /* ---------------- figures ---------------- */
@@ -163,6 +206,13 @@ export function figures(s: string): Figure[] {
   }
   for (const m of Array.from(s.matchAll(new RegExp(String.raw`(?<![\w$.])(${NUM})${SCALE}\s*(?:dollars?|USD|bucks)\b`, 'gi')))) {
     push({ type: 'money', value: Math.round(num(m[1]) * scaleOf(m[2]) * 100), raw: m[0].trim(), start: m.index!, end: m.index! + m[0].length });
+  }
+  // Percentages with a fraction: "5 1/2 percent", "5-1/2%", "5½%", "1/2 percent", "½%".
+  for (const m of Array.from(s.matchAll(/(?<![\w.\/])(?:(\d+)(?:\s+|-))?(\d)\s*\/\s*(\d)\s*(?:%|percent\b|per\s+cent\b|pct\b)|(?<![\w.\/])(\d+)?\s*([½¼¾])\s*(?:%|percent\b|per\s+cent\b|pct\b)/gi))) {
+    const frac = m[5] ? ({ '½': 0.5, '¼': 0.25, '¾': 0.75 } as Record<string, number>)[m[5]] : Number(m[2]) / Number(m[3]);
+    if (!Number.isFinite(frac) || frac >= 1) continue;
+    const whole = m[1] ?? m[4];
+    push({ type: 'pct', value: (whole ? Number(whole) : 0) + frac, raw: m[0].trim(), start: m.index!, end: m.index! + m[0].length });
   }
   // Percentages: "6%", "6 percent", "6pct", "6 per cent".
   for (const m of Array.from(s.matchAll(new RegExp(String.raw`(?<![\w.])(${NUM})\s*(?:%|percent\b|per\s+cent\b|pct\b)`, 'gi')))) {

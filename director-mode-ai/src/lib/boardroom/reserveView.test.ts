@@ -113,8 +113,10 @@ describe('round 6: the $400,000 quote, paid March 2027 or March 2028', () => {
     expect(c.title).toBe('Increase annual contributions beginning in 2028');
     expect(c.summary).toMatch(/No assessment is needed/);
     const row = mar28.rows.find((r) => r.id === c.id)!;
-    expect(row.approval).toBe('Board');
-    expect(row.approvalCite).toBeNull();
+    // Round 7: the option itself is the board's, but if it dips below the floor during the year it needs
+    // bridge financing, and with no borrowing rule on file that can't be shown as "Board".
+    if (row.status === 'year_end_only') { expect(row.approval).toBe('Check the bylaws'); expect(row.approvalWhy).toMatch(/Bridge financing/); }
+    else { expect(row.approval).toBe('Board'); expect(row.approvalCite).toBeNull(); }
     for (const r of [...mar28.rows, ...mar27.rows]) expect(/assessment/i.test(r.option)).toBe(r.memberCost.includes('once'));
   });
 
@@ -159,5 +161,32 @@ describe('round 6: the $400,000 quote, paid March 2027 or March 2028', () => {
     expect(approvalCite(null)).toBeNull();
     expect(optionApproval({ oneTime: 0 }, RULE)).toEqual({ approval: 'Board', cite: null });
     expect(optionApproval({ oneTime: 1 }, null)).toEqual({ approval: 'Check the bylaws', cite: null });
+  });
+});
+
+describe('round 7: one horizon for every row; approval from every part, bridge financing included', () => {
+  const BORROW = 'Member approval required. Oak Valley’s bylaws require Regular Members to approve borrowing beyond the operating line of credit (Section 6.2).';
+  const ASSESS = 'Member approval required. Oak Valley’s bylaws require Regular Members to approve assessments (Sections 3.4 and 6.2).';
+  const rows = fundingComparison(plan, monthly, { assessment: ASSESS, borrowing: BORROW });
+  test('every row states the same horizon, and its lowest cash is looked for inside it', () => {
+    expect(new Set(rows.map((r) => r.horizon)).size).toBe(1);
+    const last = Number(/Dec (\d{4})$/.exec(rows[0].horizon)?.[1]);
+    expect(last).toBe(plan.baseline.rows[plan.baseline.rows.length - 1].year);
+    for (const r of rows) { const y = Number(/(\d{4})$/.exec(r.lowestWhen)?.[1]); expect(y).toBeLessThanOrEqual(last); }
+  });
+  test('a year-end-only row needs bridge financing, so it follows the borrowing rule (members), never “Board”', () => {
+    for (const r of rows) {
+      if (r.status !== 'year_end_only') continue;
+      expect(r.approval).toBe('Members');
+      expect(r.approvalWhy).toMatch(/^Bridge financing of about \$/);
+      expect(r.approvalCite).toBe('Section 6.2');
+    }
+  });
+  test('with no borrowing rule on file, a bridged row says to check the bylaws', () => {
+    const r2 = fundingComparison(plan, monthly, { assessment: null, borrowing: null });
+    for (const r of r2) if (r.status === 'year_end_only') expect(r.approval).toBe('Check the bylaws');
+  });
+  test('a row within the floor all year needs no bridge: approval is the option’s own', () => {
+    for (const r of rows) if (r.status === 'within') expect(r.approvalWhy).toBeNull();
   });
 });

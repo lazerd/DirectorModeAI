@@ -326,6 +326,49 @@ const LEASE = /\b(?:leas(?:e|es|ed|ing)|sublease\w*|licen[cs](?:e|es|ed|ing)|ren
  * a use of it) for longer than five years (the bylaws' limits on the board; terms in years and months, renewal
  * options included). A lease or sale of personal property, or of naming rights, is not.
  */
+/**
+ * Discipline by EFFECT, not by the word "suspend" (round 7: an "administrative hold" that disables one
+ * member's gate, court and pool access is a suspension, whatever it is called). A sentence that (a) names
+ * or identifies one member, household or account and (b) holds, freezes, pauses, deactivates, disables,
+ * blocks, revokes or restricts that member's membership, access, privileges, booking or gate card is
+ * discipline (Corp. Code §7341). Not: a pause the member asked for ("at her request", "John Doe's request
+ * for a leave"), lifting a hold, or a closure for everyone (no one member is identified).
+ */
+const CLASS_WORD = String.raw`(?:Regular|Associate|Equity|Junior|Social|Family|Weekday|Senior|Corporate|Honorary|Life|Club|All|Each|Every|Any|The|This|That|Our|Board|Pool|Tennis|Golf|Fitness)`;
+const MEMBER_ID = new RegExp([
+  String.raw`\b[Mm]ember(?:ship)?\s+(?:#\s*|[Nn]o\.?\s*)?\d+`,
+  String.raw`\b[Aa]ccount\s+(?:#\s*|[Nn]o\.?\s*)?\d+`,
+  String.raw`\b[Mm]ember\s+(?!${CLASS_WORD}\b)[A-Z][\w.'’-]*(?:\s+[A-Z][\w.'’-]*){0,2}`,
+  String.raw`\b(?!${CLASS_WORD}\b)[A-Z][\w'’-]+\s+(?:household|family|account|membership)\b`,
+  String.raw`\b(?:Mr|Mrs|Ms|Dr)\.?\s+[A-Z][\w'’-]+`,
+  String.raw`\b(?!${CLASS_WORD}\b)[A-Z][a-z]+\s+(?:[A-Z]\.\s+)?[A-Z][\w'-]+['’]s\b`,
+].join('|'));
+/** Effects that take a membership away on their own: a hold, freeze, pause, deactivation, suspension, ban. */
+const HOLD_EFFECT = /\b(?:on\s+(?:an?\s+)?(?:\w+\s+)?hold|(?:administrative|disciplinary|account|membership|billing|temporary|indefinite)\s+hold|hold\s+on|freez\w*|froze\w*|paus\w*|deactivat\w*|suspen\w*|expel\w*|expulsion|bann?(?:ed|ing|s)?\b|barr(?:ed|ing)|bar\s+(?:him|her|them)|lock\w*\s+out)/i;
+/** Effects that restrict something named: disabling, blocking, revoking, restricting, removing, denying, cutting off. */
+const RESTRICT_EFFECT = /\b(?:disabl\w*|block\w*|revok\w*|revocation|restrict\w*|remov\w*|deny|denied|denying|withdraw\w*|take\s+away|taking\s+away|strip\w*|cut\w*\s+off|shut\w*\s+off|turn\w*\s+off|cancel\w*|lock\w*|terminat\w*|limit\w*|no\s+longer\s+(?:have|be\s+able|be\s+allowed|be\s+permitted))\b/i;
+const ACCESS_OBJ = /\b(?:access|privileges?|booking\w*|book\s+courts?|reservations?|gate\s*(?:card|code|fob)?|key\s*(?:fob|card)|fob|access\s+card|membership\s+card|card|charging|account|membership|entry|use\s+of)\b/i;
+const VOLUNTARY = /\b(?:at\s+(?:the\s+)?(?:(?:member|family|household)['’]s|their|his|her|its)\s+(?:own\s+)?request|request(?:ed|s)?\s+by\s+(?:the\s+)?(?:member|family|household)|(?:has|have|had)\s+requested|['’]s\s+(?:written\s+)?request|(?:member|family|household|he|she|they)\s+(?:asked|requested|applied)|voluntar\w*|leave\s+of\s+absence|medical\s+leave|military\s+leave|parental\s+leave)\b/i;
+const RESTORE = /\b(?:lift\w*|releas\w*|restor\w*|reinstat\w*|reactivat\w*|unfreez\w*|unblock\w*|re-?enabl\w*|end(?:s|ing)?\s+the\s+(?:\w+\s+)?(?:hold|suspension|freeze|pause))\b/i;
+const BANKISH = /\b(?:bank\w*|vendor|supplier|checking|savings|credit|loan|brokerage|merchant|utility|escrow|investment|operating|reserve|payroll|card\s+processor|Fargo|Chase|Schwab|Amex|PayPal|Stripe)\b/i;
+function disciplineByEffect(ss: string[]): Hit[] {
+  const out: Hit[] = [];
+  ss.forEach((s, i) => {
+    const id = MEMBER_ID.exec(s);
+    if (!id) return;
+    if (VOLUNTARY.test(s) || RESTORE.test(s)) return;
+    // "Cancel the Wells Fargo account": a bank or vendor account, not a member's.
+    if (/\saccount$/i.test(id[0]) && BANKISH.test(s)) return;
+    const hold = HOLD_EFFECT.exec(s);
+    const restrict = RESTRICT_EFFECT.exec(s);
+    const eff = hold ?? (restrict && ACCESS_OBJ.test(s) ? restrict : null);
+    if (!eff) return;
+    const a = Math.min(id.index, eff.index), b = Math.max(id.index + id[0].length, eff.index + eff[0].length);
+    out.push({ i, start: a, end: b, strong: true });
+  });
+  return out;
+}
+
 function realPropertyHits(ss: string[], maxMonths = 60): Hit[] {
   const out: Hit[] = [];
   ss.forEach((s, i) => {
@@ -468,6 +511,7 @@ export function detectElementsDetailed(text: string, opts: DetectOptions = {}): 
   const caps = opts.caps ?? {};
   const structural: Partial<Record<ElementKey, Hit[]>> = {
     assessment: memberChargeHits(ss, duesUsed),
+    discipline: disciplineByEffect(ss),
     real_property: realPropertyHits(ss, opts.maxLeaseMonths ?? 60),
     // A total the wording sets for a class with a cap on file counts only above the cap; with no cap on file it is asked about.
     membership_count: membershipCounts(t, caps).filter((c) => c.kind === 'total' && c.cls !== 'other' && (c.cap == null || c.over)).map((c) => ({ i: c.i, start: c.start, end: c.end, strong: c.over })),
