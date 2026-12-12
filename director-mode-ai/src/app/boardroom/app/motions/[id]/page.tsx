@@ -5,11 +5,14 @@ import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { evaluateMotion, readinessFor } from '@/lib/boardroom/motions';
 import { authoritySummary, CATEGORIES } from '@/lib/boardroom/preflight';
 import { canSeeNamedChoices, isMeetingMotion, legalReviewMissing, showsResult, stageNotice, voteStage, voteVisibility } from '@/lib/boardroom/voting';
-import { Badge, Card, PageHead, STATUS_TONE, fmtDate, fmtDateTime, label, usd } from '@/components/boardroom/kit';
+import { Badge, Card, PageHead, STATUS_TONE, consentCount, fmtDate, fmtDateTime, forDecision, label, usd } from '@/components/boardroom/kit';
 import PreflightPanel, { AuthorityPanel, ReadinessPanel } from '@/components/boardroom/PreflightPanel';
 import MotionControls from '@/components/boardroom/MotionControls';
 import RoomVote from '@/components/boardroom/RoomVote';
 import { LegalReviewForm } from '@/components/boardroom/VotingClient';
+import { AttachForAssignment } from '@/components/boardroom/AttachMissing';
+import { assignmentsForVisitor } from '@/lib/boardroom/demo/visitor';
+import { DEMO_PAPERS, kindForAssignment } from '@/lib/boardroom/demo/visible';
 
 export const dynamic = 'force-dynamic';
 const CAT = Object.fromEntries(CATEGORIES);
@@ -33,7 +36,9 @@ export default async function MotionPage({ params }: { params: { id: string } })
   const live = ['draft', 'open'].includes(m.status);
   // The same readiness the board packet shows; open items with an owner become linked assignments.
   const readiness = live ? await readinessFor(s.org.id, m, { preflight: pf, sync: true }) : null;
-  const { data: tasks } = await db.from('br_action_items').select('id, title, status, due_date, source_key, br_people(name)').eq('motion_id', m.id).like('source_key', 'readiness:%');
+  const { data: taskRows } = await db.from('br_action_items').select('id, title, status, due_date, source_key, motion_id, owner_id, notes, br_people(name)').eq('motion_id', m.id).like('source_key', 'readiness:%');
+  // Sample board: a visitor's own sample paper closes the matching assignment, for that visitor only.
+  const tasks = await assignmentsForVisitor(s.org.id, s.org.is_demo, s.demoVisitor, (taskRows ?? []) as any[]);
   const stage = voteStage(m, meeting);
   const notice = stageNotice(stage, meeting ? fmtDateTime(meeting.starts_at) : null);
   // Attendance comes only from a real meeting that has started (or, once decided, from the recorded result).
@@ -72,7 +77,8 @@ export default async function MotionPage({ params }: { params: { id: string } })
             <p className="font-br-serif text-lg leading-relaxed">{m.body}</p>
             <dl className="mt-4 grid grid-cols-2 gap-3 text-sm">
               {m.amount_cents != null && <div><dt className="text-[#7A766C]">Amount</dt><dd className="font-semibold">{usd(m.amount_cents)}</dd></div>}
-              {meeting && <div><dt className="text-[#7A766C]">Decided at</dt><dd className="font-semibold">{meeting.title}, {fmtDateTime(meeting.starts_at)}</dd></div>}
+              {meeting && (live ? <div><dt className="text-[#7A766C]">{forDecision(meeting.starts_at)}</dt><dd className="font-semibold">{meeting.title}, {fmtDateTime(meeting.starts_at)}</dd></div>
+                : <div><dt className="text-[#7A766C]">Decided at</dt><dd className="font-semibold">{meeting.title}, {fmtDateTime(meeting.starts_at)}</dd></div>)}
               {consent && m.closes_at && <div><dt className="text-[#7A766C]">Consents due</dt><dd className="font-semibold">{fmtDateTime(m.closes_at)}</dd></div>}
               {m.params?.rationale && <div className="col-span-2"><dt className="text-[#7A766C]">Why</dt><dd>{m.params.rationale}</dd></div>}
             </dl>
@@ -85,7 +91,7 @@ export default async function MotionPage({ params }: { params: { id: string } })
           </Card>
 
           {pf.legalReview && live && (
-            <Card title={pf.legalReview.kind === 'discipline' ? 'Legal review of the discipline procedure' : 'Review: which amendment provision governs'}>
+            <Card title={pf.legalReview.kind === 'discipline' ? 'Legal review of the discipline procedure' : pf.legalReview.kind === 'member_approval' ? 'Review: member and class approvals' : 'Review: which amendment provision governs'}>
               <LegalReviewForm motionId={m.id} need={pf.legalReview} competing={pf.competing ?? null} existing={m.params?.legal_review ?? null} canRecord={s.can.secretary} />
             </Card>
           )}
@@ -143,7 +149,7 @@ export default async function MotionPage({ params }: { params: { id: string } })
                   ))}
                 </div>
                 <div className="mt-4 rounded-lg border border-[#EFE9DE] p-3 text-sm">
-                  {consent ? <p>{ev.tally.yes} of {ev.voters.length} directors have consented. It takes all {ev.voters.length}{s.org.state === 'CA' ? ' (Corp. Code §7211(b))' : ''}.</p>
+                  {consent ? <p>{consentCount(ev.tally.yes, ev.voters.length)}. It takes all {ev.voters.length}{s.org.state === 'CA' ? ' (Corp. Code §7211(b))' : ''}.</p>
                     : <p><b>{ev.result.requiredYes}</b> yes vote{ev.result.requiredYes === 1 ? '' : 's'} needed{pf.threshold ? `: ${pf.threshold}` : ''}.</p>}
                   {presentShown != null && !consent && <p className="mt-1 text-[#5C5A55]">{presentShown} of {live ? ev.voters.length : m.result?.inOffice ?? ev.voters.length} directors present for the vote{presentAtStartShown != null && presentAtStartShown > presentShown ? ` (${presentAtStartShown - presentShown} left during the meeting)` : ''}{ev.result.quorum.required ? `; quorum is ${ev.result.quorum.required}` : ''}.</p>}
                   <p className="mt-1">{live ? 'Result so far' : 'Result'}: <Badge tone={STATUS_TONE[outcome] ?? 'amber'}>{OUTCOME_LABEL[outcome] ?? label(outcome)}</Badge></p>
@@ -180,9 +186,16 @@ export default async function MotionPage({ params }: { params: { id: string } })
                   <p className="text-xs font-semibold text-[#7A766C]">Assignments from this list</p>
                   <ul className="mt-1 space-y-1">
                     {(tasks ?? []).map((t: any) => (
-                      <li key={t.id} className="flex items-center justify-between gap-2">
-                        <Link href={`/boardroom/app/actions#a-${t.id}`} className="hover:underline">{t.br_people?.name ?? 'Unassigned'}: {t.title.split(':')[0]}{t.due_date ? `, due ${fmtDate(t.due_date)}` : ''}</Link>
-                        <Badge tone={STATUS_TONE[t.status]}>{t.status}</Badge>
+                      <li key={t.id}>
+                        <div className="flex items-center justify-between gap-2">
+                          <Link href={`/boardroom/app/actions#a-${t.id}`} className="hover:underline">{t.br_people?.name ?? 'Unassigned'}: {t.title.split(':')[0]}{t.due_date ? `, due ${fmtDate(t.due_date)}` : ''}</Link>
+                          <Badge tone={STATUS_TONE[t.status]}>{t.status}</Badge>
+                        </div>
+                        {/* "Attach now" for the owner (or the president/secretary), right where the missing paper is listed. */}
+                        {t.status !== 'completed' && kindForAssignment(t.source_key) && (
+                          <AttachForAssignment compact motionId={m.id} sourceKey={t.source_key} kind={kindForAssignment(t.source_key)!} motionTitle={m.title} ownerName={t.br_people?.name ?? null}
+                            mode={s.org.is_demo ? (t.owner_id === s.person.id && DEMO_PAPERS[t.source_key] ? 'demo' : 'demo_hint') : (t.owner_id === s.person.id || s.can.manage) && (s.can.manage || s.can.gm || s.can.treasurer) ? 'real' : 'none'} />
+                        )}
                       </li>
                     ))}
                   </ul>

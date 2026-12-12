@@ -444,8 +444,12 @@ const OPS: Record<string, Handler> = {
     // The same projection as the page, with this quote in it (linked to a component, it replaces that estimate: counted once).
     const q = cents(b.quote) ?? 0;
     const componentId = b.component_id && cap.components.some((c: any) => c.id === b.component_id) ? String(b.component_id) : null;
-    const plan = st && q > 0 ? reservePlan(cap.components as any, st, cap.planYear, { quote: { cents: q, componentId, name: String(b.name ?? '').slice(0, 120) || undefined } }) : null;
-    return { ...f, plan };
+    // When the contractor is paid ("2028-03"): the whole payment lands in that month and year. Blank = not known.
+    const pm = /^(\d{4})-(\d{2})$/.exec(String(b.pay_month ?? '').trim());
+    const pay = pm ? { year: Number(pm[1]), month: Number(pm[2]) } : null;
+    if (b.pay_month && !pm) throw new Error('The payment date isn’t a valid month. Use a month and year, like March 2027.');
+    const plan = st && q > 0 ? reservePlan(cap.components as any, st, cap.planYear, { quote: { cents: q, componentId, name: String(b.name ?? '').slice(0, 120) || undefined, pay } }) : null;
+    return { ...f, plan, pay };
   },
 
   /* ---------- AI drafting ---------- */

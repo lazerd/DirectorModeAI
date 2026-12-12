@@ -14,21 +14,74 @@ import { DEMO_BENCHMARK_FIGURES, SAMPLE_LABEL } from './sample';
 
 export const DEMO_SLUG = 'oak-valley-demo';
 
-const PEOPLE: { key: string; name: string; role: string; voting: boolean; committee?: string }[] = [
-  { key: 'pres', name: 'Pat Rivera', role: 'president', voting: true },
-  { key: 'vp', name: 'Jordan Lee', role: 'vice_president', voting: true },
-  { key: 'sec', name: 'Casey Brooks', role: 'secretary', voting: true },
-  { key: 'tres', name: 'Morgan Ellis', role: 'treasurer', voting: true },
-  { key: 'd1', name: 'Taylor Kim', role: 'director', voting: true, committee: 'Facilities' },
-  { key: 'd2', name: 'Riley Chen', role: 'director', voting: true, committee: 'Membership' },
-  { key: 'd3', name: 'Sam Ortiz', role: 'director', voting: true, committee: 'Tennis' },
-  { key: 'd4', name: 'Drew Patel', role: 'director', voting: true, committee: 'Aquatics' },
-  { key: 'd5', name: 'Avery Stone', role: 'director', voting: true, committee: 'Finance' },
-  { key: 'gm', name: 'Chris Walker', role: 'gm', voting: false },
+/**
+ * The roster follows the sample bylaws. §6.4: nine directors in staggered three-year terms, three
+ * elected at each October annual meeting (Oct 15, 2024; Oct 14, 2025; Oct 13, 2026). §8.1: the board
+ * elects officers each year at its first meeting after the annual meeting (Oct 14, 2026), for one-year
+ * terms. A director seat and an office are separate roles, so an officer can step down as president
+ * and keep serving as a director. Each director's term ends the day before the annual meeting that
+ * elects their successor; officers serve until the next annual meeting.
+ */
+export const DIRECTOR_CLASSES: Record<number, { start: string; end: string }> = {
+  2027: { start: '2024-10-15', end: '2027-10-11' },
+  2028: { start: '2025-10-14', end: '2028-10-09' },
+  2029: { start: '2026-10-13', end: '2029-10-08' },
+};
+export const OFFICER_TERM = { start: '2026-10-14', end: '2027-10-11' };
+
+const PEOPLE: { key: string; name: string; office?: string; cls?: 2027 | 2028 | 2029; gm?: boolean; committee?: string }[] = [
+  { key: 'pres', name: 'Pat Rivera', office: 'president', cls: 2027 },
+  { key: 'vp', name: 'Jordan Lee', office: 'vice_president', cls: 2028 },
+  { key: 'sec', name: 'Casey Brooks', office: 'secretary', cls: 2029 },
+  { key: 'tres', name: 'Morgan Ellis', office: 'treasurer', cls: 2028 },
+  { key: 'd1', name: 'Taylor Kim', cls: 2027, committee: 'Facilities' },
+  { key: 'd2', name: 'Riley Chen', cls: 2027, committee: 'Membership' },
+  { key: 'd3', name: 'Sam Ortiz', cls: 2028, committee: 'Tennis' },
+  { key: 'd4', name: 'Drew Patel', cls: 2029, committee: 'Aquatics' },
+  { key: 'd5', name: 'Avery Stone', cls: 2029, committee: 'Finance' },
+  { key: 'gm', name: 'Chris Walker', gm: true },
+];
+
+/** The rows the roster becomes in br_roles (pure, so a test can check it against the term rules). */
+export function demoRoleRows(): { key: string; name: string; role: string; voting: boolean; committee: string | null; term_start: string; term_end: string | null }[] {
+  const out: ReturnType<typeof demoRoleRows> = [];
+  for (const p of PEOPLE) {
+    if (p.gm) { out.push({ key: p.key, name: p.name, role: 'gm', voting: false, committee: null, term_start: '2019-04-01', term_end: null }); continue; }
+    const c = DIRECTOR_CLASSES[p.cls!];
+    out.push({ key: p.key, name: p.name, role: 'director', voting: true, committee: p.committee ?? null, term_start: c.start, term_end: c.end });
+    // The office votes through the director seat; the appointment itself is not a second vote.
+    if (p.office) out.push({ key: p.key, name: p.name, role: p.office, voting: false, committee: null, term_start: OFFICER_TERM.start, term_end: OFFICER_TERM.end });
+    if (p.committee) out.push({ key: p.key, name: p.name, role: 'committee_member', voting: false, committee: p.committee, term_start: c.start, term_end: c.end });
+  }
+  return out;
+}
+
+/** The bylaws' term rules (verbatim quotes from §6.4 and §8.1), used by the People page's terms check. */
+export const TERM_RULES = [
+  {
+    key: 'director_terms', label: 'Director terms', route: 'members', status: 'verified',
+    params: { term_years: 3, staggered: true, elected_per_year: 3 },
+    section_ref: 'Article VI – Board of Directors › Section 6.4 Terms and Elections',
+    quote: 'Directors serve staggered terms of three (3) years, so that three (3) directors are elected at each annual meeting.',
+  },
+  {
+    key: 'officer_terms', label: 'Officer terms', route: 'board_meeting', status: 'verified',
+    params: { term_years: 1, must_be_director: true },
+    section_ref: 'Article VIII – Officers and General Manager › Section 8.1 Officers',
+    quote: 'Each officer must be a director. The Board elects the officers each year at its first meeting after the annual meeting, for terms of one (1) year.',
+  },
 ];
 
 const d = (s: string) => s;
 const $ = (n: number) => Math.round(n * 100);
+
+/** A Pacific wall-clock time on a date, as an ISO timestamp (daylight saving handled). */
+export function pt(date: string, time = '19:00'): string {
+  const guess = new Date(`${date}T${time}:00Z`);
+  const off = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', timeZoneName: 'shortOffset' }).formatToParts(guess).find((x) => x.type === 'timeZoneName')?.value ?? 'GMT-8';
+  const h = Number(off.replace('GMT', '')) || 0;
+  return new Date(guess.getTime() - h * 3600_000).toISOString();
+}
 
 export async function seedDemoBoard(bylawsText: string = OAK_VALLEY_BYLAWS) {
   const db = getSupabaseAdmin();
@@ -40,20 +93,23 @@ export async function seedDemoBoard(bylawsText: string = OAK_VALLEY_BYLAWS) {
     entity_form: 'ca_mutual_benefit', state: 'CA', tax_status: '501c7', ein: null, is_demo: true,
     settings: {
       club_type: 'swim_tennis', sample_label: SAMPLE_LABEL, demo_benchmarks: DEMO_BENCHMARK_FIGURES,
-      demo_note: 'Oak Valley is a fictional club. Its bylaws, board, decisions, minutes, votes and financials were all written for this demo. Changes you make here are not saved.',
+      demo_note: 'Oak Valley is a fictional club. Its bylaws, board, decisions, minutes, votes and financials were all written for this demo. Changes you make here are not saved, except sample papers you attach, which only you see.',
     },
   }).select('*').single();
   if (oe) throw oe;
   const O = org.id;
+
+  // One clock for the whole seed: live business (the December motions) is placed relative to it.
+  const NOW = Date.now();
+  const ago = (hours: number) => new Date(NOW - hours * 3600_000).toISOString();
 
   const pid: Record<string, string> = {};
   for (const p of PEOPLE) {
     const email = `${p.name.toLowerCase().replace(/[^a-z]+/g, '.')}@example.com`;
     const { data } = await db.from('br_people').insert({ org_id: O, name: p.name, email, is_demo_persona: true }).select('id').single();
     pid[p.key] = data!.id;
-    await db.from('br_roles').insert({ org_id: O, person_id: data!.id, role: p.role, voting: p.voting, committee: p.committee ?? null, term_start: '2024-10-15', term_end: '2027-10-14' });
-    if (p.committee) await db.from('br_roles').insert({ org_id: O, person_id: data!.id, role: 'committee_member', voting: false, committee: p.committee, term_start: '2024-10-15', term_end: '2027-10-14' });
   }
+  await db.from('br_roles').insert(demoRoleRows().map(({ key, name: _n, ...r }) => ({ org_id: O, person_id: pid[key], ...r })));
 
   // Governing documents
   const { data: doc } = await db.from('br_documents').insert({ org_id: O, kind: 'bylaws', title: 'Bylaws', precedence: 20 }).select('id').single();
@@ -62,7 +118,7 @@ export async function seedDemoBoard(bylawsText: string = OAK_VALLEY_BYLAWS) {
   for (let i = 0; i < secs.length; i += 50) {
     await db.from('br_sections').insert(secs.slice(i, i + 50).map((s) => ({ org_id: O, document_id: doc!.id, version_id: ver!.id, ref: s.ref, heading: s.heading, body: s.body, ord: s.ord })));
   }
-  const rules = [...DEMO_RULES, {
+  const rules = [...DEMO_RULES, ...TERM_RULES, {
     key: 'delegated_spend', label: 'GM spending authority (board resolution)', route: 'delegated', status: 'verified',
     params: { limit_cents: $(7500) }, section_ref: 'Board resolution, Aug 12, 2025 (demo)',
     quote: 'The General Manager may approve unbudgeted purchases and contracts up to $7,500 each, reported to the board at its next meeting.',
@@ -101,10 +157,25 @@ The meeting adjourned at 8:31 pm.` },
 3. Executive session. The board went into executive session at 8:10 pm to consider a confidential member matter. Any action taken is recorded in the separate executive-session minutes.
 4. The board returned to open session at 8:35 pm.
 5. Adjournment at 8:41 pm.` },
+    { date: '2026-10-14', title: 'Regular Board Meeting, October 14, 2026', body: `Present: Pat Rivera, Jordan Lee, Casey Brooks, Morgan Ellis, Taylor Kim, Riley Chen, Drew Patel, Avery Stone. Absent: Sam Ortiz. Also present: Chris Walker (GM). A quorum was present.
+1. Call to order at 7:00 pm.
+2. Election of officers. At the annual meeting of members on October 13, 2026, Casey Brooks, Drew Patel and Avery Stone were elected to three-year terms as directors. As Section 8.1 requires at the first board meeting after the annual meeting, the directors present elected the officers for one-year terms, without objection: Pat Rivera, President; Jordan Lee, Vice President; Casey Brooks, Secretary; Morgan Ellis, Treasurer.
+3. Minutes. The minutes of September 9, 2026 were approved as distributed.
+4. 2027 pool season. Drew Patel moved to open the pool for the 2027 season on Saturday, May 22, 2027 and close it on Sunday, September 26, 2027, with lifeguards on duty during all open swim hours. Jordan Lee seconded. Riley Chen preferred closing after Labor Day weekend to reduce lifeguard costs. A roll-call vote was taken on the motion as circulated (version 1): Pat Rivera, Jordan Lee, Casey Brooks, Morgan Ellis, Taylor Kim, Drew Patel and Avery Stone voted yes; Riley Chen voted no; Sam Ortiz was absent. The motion carried, 7 in favor, 1 opposed.
+5. Adjournment at 8:22 pm.` },
   ];
+  // Minutes are approved at the board's next regular meeting, never on the night they record.
+  const APPROVED_AT: Record<string, string> = {
+    '2022-06-14': pt('2022-07-12', '19:05'), '2023-09-19': pt('2023-10-17', '19:05'), '2025-02-11': pt('2025-03-11', '19:05'),
+    '2025-08-12': pt('2025-09-09', '19:05'), '2026-03-10': pt('2026-04-09', '19:05'), '2026-05-14': pt('2026-06-11', '19:05'),
+    '2026-10-14': pt('2026-11-18', '19:06'),
+  };
+
+  // The October 14, 2026 meeting, held: attendance taken at the start, the vote confirmed in the room.
+  const { data: oct } = await db.from('br_meetings').insert({ org_id: O, kind: 'regular', title: 'Regular Board Meeting', starts_at: pt('2026-10-14', '19:00'), location: 'Clubhouse and video', status: 'held', notice_sent_at: pt('2026-10-06', '10:00'), created_at: pt('2026-09-30', '09:00') }).select('id').single();
   const minId: Record<string, string> = {};
   for (const m of minutes) {
-    const { data } = await db.from('br_minutes').insert({ org_id: O, meeting_date: m.date, title: m.title, body: m.body, status: 'approved', approved_at: m.date }).select('id').single();
+    const { data } = await db.from('br_minutes').insert({ org_id: O, meeting_id: m.date === '2026-10-14' ? oct!.id : null, meeting_date: m.date, title: m.title, body: m.body, status: 'approved', approved_at: APPROVED_AT[m.date] }).select('id').single();
     minId[m.date] = data!.id;
   }
 
@@ -120,6 +191,8 @@ The meeting adjourned at 8:31 pm.` },
   const gm = await dec({ title: 'GM spending authority up to $7,500', resolution: 'The General Manager may approve unbudgeted purchases and contracts up to $7,500 each, reported to the board at its next meeting.', decided_on: d('2025-08-12'), status: 'adopted', minutes_id: minId['2025-08-12'], tally: { yes: 7, no: 0 }, amount_cents: $(7500), tags: ['authority', 'gm', 'spending', 'policy'] });
   await dec({ title: 'Pickleball lines on Court 11 (shared use)', resolution: 'Add pickleball lines to Court 11 for shared use, with tennis priority before noon on weekends.', decided_on: d('2025-08-12'), status: 'adopted', minutes_id: minId['2025-08-12'], tally: { yes: 6, no: 1 }, tags: ['pickleball', 'courts', 'facilities'] });
   await dec({ title: '2026 operating budget', resolution: 'Adopt the 2026 operating budget as presented by the treasurer, with operating revenue of $2,180,000 and operating expenses of $1,960,000.', decided_on: d('2025-11-18'), status: 'adopted', tally: { yes: 9, no: 0 }, amount_cents: $(1960000), tags: ['budget', 'finance'] });
+  // A fully decided motion with its whole voting history, so the export's motion_records can rebuild it.
+  await seedDecidedMotion(db, O, pid, oct!.id, minId['2026-10-14']);
   await dec({ title: 'Member conduct matter (executive session)', resolution: 'Executive session: suspension of a member for 30 days under the Rules and Regulations, after notice and a written response.', decided_on: d('2026-03-10'), status: 'adopted', restricted: true, tally: { yes: 8, no: 0 }, tags: ['discipline'], minutes_id: minId['2026-03-10'] });
 
   await db.from('br_minutes').insert({ org_id: O, meeting_date: '2026-11-18', title: 'Regular Board Meeting, November 18, 2026 (draft)', status: 'draft', body: `Present: Pat Rivera, Jordan Lee, Casey Brooks, Morgan Ellis, Taylor Kim, Riley Chen, Drew Patel, Avery Stone. Absent: Sam Ortiz. Also present: Chris Walker (GM). A quorum was present.
@@ -131,7 +204,7 @@ The meeting adjourned at 8:31 pm.` },
 6. Adjournment at 8:38 pm.` });
 
   // Upcoming meeting + agenda
-  const { data: mtg } = await db.from('br_meetings').insert({ org_id: O, kind: 'regular', title: 'Regular Board Meeting', starts_at: '2026-12-16T03:00:00Z', location: 'Clubhouse and video', status: 'scheduled' }).select('id').single();
+  const { data: mtg } = await db.from('br_meetings').insert({ org_id: O, kind: 'regular', title: 'Regular Board Meeting', starts_at: '2026-12-16T03:00:00Z', location: 'Clubhouse and video', status: 'scheduled', created_at: ago(24 * 21) }).select('id').single();
   const items = [
     ['Approve minutes of November 18, 2026', 'consent', 'Casey Brooks', false],
     ["GM report and Treasurer's Brief (January–November)", 'information', 'Chris Walker, Morgan Ellis', false],
@@ -140,40 +213,44 @@ The meeting adjourned at 8:31 pm.` },
     ['Member conduct matter', 'decision', 'Pat Rivera', true],
   ] as const;
   for (let i = 0; i < items.length; i++) {
-    await db.from('br_agenda_items').insert({ org_id: O, meeting_id: mtg!.id, ord: i + 1, title: items[i][0], kind: items[i][1], presenter: items[i][2], restricted: items[i][3], body: items[i][3] ? 'Executive session. Directors only.' : null });
+    await db.from('br_agenda_items').insert({ org_id: O, meeting_id: mtg!.id, ord: i + 1, title: items[i][0], kind: items[i][1], presenter: items[i][2], restricted: items[i][3], body: items[i][3] ? 'Executive session. Directors only.' : null, created_at: ago(24 * 14) });
   }
-  for (const k of ['pres', 'vp', 'sec', 'tres', 'd1', 'd2', 'd5']) await db.from('br_rsvps').insert({ meeting_id: mtg!.id, person_id: pid[k], response: 'attending' });
-  await db.from('br_rsvps').insert({ meeting_id: mtg!.id, person_id: pid.d3, response: 'unsure' });
+  for (const [i, k] of ['pres', 'vp', 'sec', 'tres', 'd1', 'd2', 'd5'].entries()) await db.from('br_rsvps').insert({ meeting_id: mtg!.id, person_id: pid[k], response: 'attending', responded_at: ago(70 - i * 6) });
+  await db.from('br_rsvps').insert({ meeting_id: mtg!.id, person_id: pid.d3, response: 'unsure', responded_at: ago(26) });
 
-  // Motions
-  const motion = async (x: any) => {
-    const { data } = await db.from('br_motions').insert({ org_id: O, created_by: pid.sec, ...x }).select('*').single();
-    await db.from('br_motion_versions').insert({ motion_id: data!.id, version: 1, title: data!.title, body: data!.body, amount_cents: data!.amount_cents, created_by: pid.sec });
+  // Motions. Each is created, then opened; every response is timestamped after it opened (see chronology.ts).
+  const motion = async (x: any, createdAt: string) => {
+    const { data } = await db.from('br_motions').insert({ org_id: O, created_by: pid.sec, created_at: createdAt, ...x }).select('*').single();
+    await db.from('br_motion_versions').insert({ motion_id: data!.id, version: 1, title: data!.title, body: data!.body, amount_cents: data!.amount_cents, created_by: pid.sec, created_at: createdAt });
     return data!;
   };
-  const courts = await motion({ meeting_id: mtg!.id, title: 'Resurface Courts 1–8', body: 'Authorize the General Manager to contract for acrylic resurfacing of Courts 1–8 at a cost not to exceed $121,200, funded from the capital reserve, with work scheduled for March 2027.', category: 'spend', amount_cents: $(121200), method: 'roll_call', status: 'open', moved_by: pid.d1, seconded_by: pid.tres, opens_at: new Date().toISOString(), closes_at: null, params: { rationale: 'Courts are two years past their resurfacing cycle; cracking on Courts 3 and 6.' } });
+  const courtsOpened = ago(72);
+  const courts = await motion({ meeting_id: mtg!.id, title: 'Resurface Courts 1–8', body: 'Authorize the General Manager to contract for acrylic resurfacing of Courts 1–8 at a cost not to exceed $121,200, funded from the capital reserve, with work scheduled for March 2027.', category: 'spend', amount_cents: $(121200), method: 'roll_call', status: 'open', moved_by: pid.d1, seconded_by: pid.tres, opens_at: courtsOpened, closes_at: null, params: { rationale: 'Courts are two years past their resurfacing cycle; cracking on Courts 3 and 6.' } }, courtsOpened);
   // Advance indications, not votes: the value is in advance_choice; choice stays empty until the room's vote is confirmed.
-  for (const [k, c] of [['pres', 'yes'], ['d1', 'yes'], ['tres', 'yes'], ['d5', 'no']] as const) await db.from('br_votes').insert({ motion_id: courts.id, motion_version: 1, person_id: pid[k], choice: null, advance_choice: c, advance_at: new Date().toISOString() });
+  for (const [k, c, h] of [['pres', 'yes', 60], ['d1', 'yes', 50], ['tres', 'yes', 30], ['d5', 'no', 20]] as const) await db.from('br_votes').insert({ motion_id: courts.id, motion_version: 1, person_id: pid[k], choice: null, cast_at: ago(h), advance_choice: c, advance_at: ago(h) });
   const { data: courtsItem } = await db.from('br_agenda_items').select('id').eq('meeting_id', mtg!.id).eq('title', 'Court resurfacing, Courts 1–8').single();
   await db.from('br_agenda_items').update({ motion_id: courts.id }).eq('id', courtsItem!.id);
   // Three bids are in. The GM's recommendation and the treasurer's funding plan are not, so the motion isn't ready yet.
+  // Titles are the vendor's name: the packet already labels each one "Vendor bid".
   await db.from('br_attachments').insert([
-    ['Bid: Briarwood Court Surfaces', 12120000, 'Acrylic resurfacing, Courts 1–8, crack repair on Courts 3 and 6, 5-year warranty. Work in March 2027.'],
-    ['Bid: ProCourt West', 12850000, 'Acrylic resurfacing, Courts 1–8, crack repair included, 3-year warranty.'],
-    ['Bid: Valley Sport Surfaces', 13490000, 'Acrylic resurfacing, Courts 1–8, crack repair billed separately (estimate $6,000), 5-year warranty.'],
-  ].map(([title, amount, body]) => ({ org_id: O, meeting_id: mtg!.id, agenda_item_id: courtsItem!.id, motion_id: courts.id, kind: 'bid', title, amount_cents: amount, body, added_by: pid.gm })));
+    ['Briarwood Court Surfaces', 12120000, 'Acrylic resurfacing, Courts 1–8, crack repair on Courts 3 and 6, 5-year warranty. Work in March 2027.'],
+    ['ProCourt West', 12850000, 'Acrylic resurfacing, Courts 1–8, crack repair included, 3-year warranty.'],
+    ['Valley Sport Surfaces', 13490000, 'Acrylic resurfacing, Courts 1–8, crack repair billed separately (estimate $6,000), 5-year warranty.'],
+  ].map(([title, amount, body]) => ({ org_id: O, meeting_id: mtg!.id, agenda_item_id: courtsItem!.id, motion_id: courts.id, kind: 'bid', title, amount_cents: amount, body, added_by: pid.gm, created_at: ago(71) })));
 
-  const holiday = await motion({ title: 'Approve 2027 holiday closure schedule', body: 'Approve the 2027 holiday closure schedule as circulated by the General Manager: closed New Year’s Day, Thanksgiving Day and Christmas Day.', category: 'general', method: 'written_consent', status: 'open', opens_at: new Date().toISOString(), closes_at: '2026-12-20T07:00:00Z' });
+  // Written consent: opened eight hours before the seed; the six consents arrive after that, an hour apart.
+  const holidayOpened = ago(8);
+  const holiday = await motion({ title: 'Approve 2027 holiday closure schedule', body: 'Approve the 2027 holiday closure schedule as circulated by the General Manager: closed New Year’s Day, Thanksgiving Day and Christmas Day.', category: 'general', method: 'written_consent', status: 'open', opens_at: holidayOpened, closes_at: '2026-12-20T07:00:00Z' }, ago(8.25));
   // Each written consent keeps the exact text the director consented to, as the portal does.
   for (const [i, k] of ['pres', 'vp', 'sec', 'tres', 'd1', 'd2'].entries()) {
-    const at = new Date(Date.now() - (6 - i) * 3600_000).toISOString();
+    const at = ago(7 - i);
     await db.from('br_votes').insert({ motion_id: holiday.id, motion_version: 1, person_id: pid[k], choice: 'yes', cast_at: at, confirmed_at: at, signed_text: holiday.body });
   }
 
-  await motion({ title: 'Increase 2027 dues by 6%', body: 'Increase annual dues by 6% effective January 1, 2027, to fund payroll increases and the capital reserve.', category: 'dues_change', method: 'roll_call', status: 'draft', params: { dues_pct: 6 } });
+  await motion({ title: 'Increase 2027 dues by 6%', body: 'Increase annual dues by 6% effective January 1, 2027, to fund payroll increases and the capital reserve.', category: 'dues_change', method: 'roll_call', status: 'draft', params: { dues_pct: 6 } }, ago(24));
 
   // Temperature check (anonymous)
-  const { data: poll } = await db.from('br_polls').insert({ org_id: O, question: 'Should we explore adding two dedicated pickleball courts in the 2027 capital plan?', options: ['Yes, explore it', 'Not now', 'Need more data'], anonymous: true, created_by: pid.pres, closes_at: '2026-12-31T07:00:00Z' }).select('id').single();
+  const { data: poll } = await db.from('br_polls').insert({ org_id: O, question: 'Should we explore adding two dedicated pickleball courts in the 2027 capital plan?', options: ['Yes, explore it', 'Not now', 'Need more data'], anonymous: true, created_by: pid.pres, closes_at: '2026-12-31T07:00:00Z', created_at: ago(48) }).select('id').single();
   const ans = [['pres', 'Need more data'], ['vp', 'Yes, explore it'], ['d3', 'Yes, explore it'], ['d1', 'Not now'], ['d4', 'Yes, explore it']];
   for (const [k, a] of ans) { await db.from('br_poll_turnout').insert({ poll_id: poll!.id, person_id: pid[k] }); await db.from('br_poll_answers').insert({ poll_id: poll!.id, option: a }); }
 
@@ -181,15 +258,15 @@ The meeting adjourned at 8:31 pm.` },
   // "Ready to decide?" on the court motion names two owners for missing papers. Each is a linked
   // assignment that closes by itself once the paper is attached (source_key matches readiness).
   await db.from('br_action_items').insert([
-    { org_id: O, motion_id: courts.id, source_key: 'readiness:gm_recommendation', title: 'Attach a written recommendation: Resurface Courts 1–8', owner_id: pid.gm, due_date: '2026-12-12', status: 'open', notes: 'The May 14, 2026 motion asked for a recommendation before the contract is awarded. The three bids are in the packet; the recommendation isn’t.' },
-    { org_id: O, motion_id: courts.id, source_key: 'readiness:funding_plan', title: 'Attach a funding plan for the shortfall: Resurface Courts 1–8', owner_id: pid.tres, due_date: '2026-12-12', status: 'open', notes: 'Paying $121,200 from reserves leaves $148,800 after $40,000 already committed, $1,200 below the $150,000 floor. The reserve policy requires a funding plan.' },
+    { org_id: O, motion_id: courts.id, source_key: 'readiness:gm_recommendation', title: 'Attach a written recommendation: Resurface Courts 1–8', owner_id: pid.gm, due_date: '2026-12-12', status: 'open', created_at: ago(71), notes: 'The May 14, 2026 motion asked for a recommendation before the contract is awarded. The three bids are in the packet; the recommendation isn’t.' },
+    { org_id: O, motion_id: courts.id, source_key: 'readiness:funding_plan', title: 'Attach a funding plan for the shortfall: Resurface Courts 1–8', owner_id: pid.tres, due_date: '2026-12-12', status: 'open', created_at: ago(71), notes: 'The funding plan should confirm the March 2027 payment date and the reserve contributions it relies on: paid in March, the monthly forecast’s low point is $178,525, $28,525 above the $150,000 floor. It should also cover the $1,200 shortfall if the contractor is paid sooner (paying today leaves $148,800 after $40,000 already committed).' },
   ]);
   await db.from('br_action_items').insert([
-    { org_id: O, decision_id: gm, title: 'Report GM-approved purchases over $1,000 each month', owner_id: pid.gm, due_date: '2026-12-16', status: 'open' },
-    { org_id: O, title: 'Get three bids for pool plaster replacement', owner_id: pid.gm, due_date: '2026-11-15', status: 'open', budget_cents: $(175000) },
-    { org_id: O, title: 'Draft 2027 budget with 4% and 6% dues scenarios', owner_id: pid.tres, due_date: '2026-12-10', status: 'open' },
-    { org_id: O, title: 'Update junior program registration to enforce the 25% nonmember cap', owner_id: pid.gm, due_date: '2025-04-01', status: 'completed', completed_at: '2025-03-20', decision_id: jr25 },
-    { org_id: O, title: 'Neighbor outreach before any pickleball expansion', owner_id: pid.d1, due_date: '2027-01-31', status: 'blocked', notes: 'Waiting on the temperature check.' },
+    { org_id: O, decision_id: gm, title: 'Report GM-approved purchases over $1,000 each month', owner_id: pid.gm, due_date: '2026-12-16', status: 'open', created_at: pt('2025-08-13', '09:00') },
+    { org_id: O, title: 'Get three bids for pool plaster replacement', owner_id: pid.gm, due_date: '2026-11-15', status: 'open', budget_cents: $(175000), created_at: pt('2026-10-15', '09:00') },
+    { org_id: O, title: 'Draft 2027 budget with 4% and 6% dues scenarios', owner_id: pid.tres, due_date: '2026-12-10', status: 'open', created_at: pt('2026-11-19', '09:00') },
+    { org_id: O, title: 'Update junior program registration to enforce the 25% nonmember cap', owner_id: pid.gm, due_date: '2025-04-01', status: 'completed', completed_at: pt('2025-03-20', '15:00'), created_at: pt('2025-02-12', '09:00'), decision_id: jr25 },
+    { org_id: O, title: 'Neighbor outreach before any pickleball expansion', owner_id: pid.d1, due_date: '2027-01-31', status: 'blocked', notes: 'Waiting on the temperature check.', created_at: ago(48) },
   ]);
   await db.from('br_conflicts').insert([
     { org_id: O, person_id: pid.d3, year: 2026, disclosure: 'Spouse coaches in the junior tennis program as a paid contractor.' },
@@ -220,4 +297,70 @@ The meeting adjourned at 8:31 pm.` },
   await db.from('br_components').insert(C.map(([name, category, install_year, useful_life, cost, condition, notes]) => ({ org_id: O, name, category, install_year, useful_life, cost_cents: $(cost), condition, notes, cost_source: name.startsWith('Courts 1–8') ? 'Fixed-price bid for March 2027 work (Briarwood Court Surfaces)' : 'Illustrative demo estimate', cost_year: name.startsWith('Courts 1–8') ? 2027 : 2026 })));
   await db.from('br_audit').insert({ org_id: O, action: 'demo_seeded', detail: { sections: secs.length } });
   return { orgId: O, sections: secs.length, periodId: per!.id };
+}
+
+/**
+ * A motion decided at the October 14, 2026 meeting, with its complete voting history: drafted and
+ * circulated with the packet, advance indications before the meeting, attendance marked when the
+ * meeting started, each director's vote confirmed by the secretary on the final text, the recorded
+ * result, the decision record, and the approved minutes that report it. Everything is in order in time.
+ */
+async function seedDecidedMotion(db: ReturnType<typeof getSupabaseAdmin>, O: string, pid: Record<string, string>, meetingId: string, minutesId: string) {
+  const start = pt('2026-10-14', '19:00');
+  const created = pt('2026-10-06', '10:15');
+  const opened = pt('2026-10-06', '10:20');
+  const decidedAt = pt('2026-10-14', '19:47');
+  const body = 'Open the pool for the 2027 season on Saturday, May 22, 2027 and close it on Sunday, September 26, 2027, with lifeguards on duty during all open swim hours.';
+  const title = 'Adopt the 2027 pool season dates';
+
+  const items: [string, string, string][] = [
+    ['Election of officers for 2026–27', 'information', 'Pat Rivera'],
+    ['Approve minutes of September 9, 2026', 'consent', 'Casey Brooks'],
+    ['2027 pool season dates', 'decision', 'Drew Patel'],
+  ];
+  const itemIds: string[] = [];
+  for (let i = 0; i < items.length; i++) {
+    const { data } = await db.from('br_agenda_items').insert({ org_id: O, meeting_id: meetingId, ord: i + 1, title: items[i][0], kind: items[i][1], presenter: items[i][2], created_at: pt('2026-10-06', '10:00') }).select('id').single();
+    itemIds.push(data!.id);
+  }
+
+  // Sam Ortiz was absent; everyone else was marked present by the secretary as the meeting began.
+  const all = ['pres', 'vp', 'sec', 'tres', 'd1', 'd2', 'd3', 'd4', 'd5'];
+  await db.from('br_attendance').insert(all.map((k, i) => ({ meeting_id: meetingId, person_id: pid[k], present: k !== 'd3', marked_at: new Date(new Date(start).getTime() + 60_000 + i * 5_000).toISOString(), marked_by: pid.sec })));
+
+  const choice: Record<string, string> = { pres: 'yes', vp: 'yes', sec: 'yes', tres: 'yes', d1: 'yes', d2: 'no', d4: 'yes', d5: 'yes', d3: 'absent' };
+  const names: Record<string, string> = {};
+  const { data: people } = await db.from('br_people').select('id, name').eq('org_id', O);
+  const nameOf = new Map((people ?? []).map((p: any) => [p.id, p.name]));
+  for (const k of all) names[nameOf.get(pid[k]) ?? k] = choice[k] === 'absent' ? 'no response' : choice[k];
+  const tally = { yes: 7, no: 1, abstain: 0, recuse: 0 };
+  const result = {
+    outcome: 'carried', tally, requiredYes: 5, inOffice: 9, present: 8, presentAtStart: 8, notes: [], version: 1, names, legal_review: null,
+    closedBy: 'Casey Brooks, from the vote taken at the meeting', recordedFromMeeting: true, request_id: null,
+    attendance: { presentAtStart: 8, presentAtVote: 8 }, minutes_id: minutesId,
+  };
+  const { data: m } = await db.from('br_motions').insert({
+    org_id: O, meeting_id: meetingId, title, body, category: 'general', method: 'roll_call', status: 'carried', version: 1,
+    moved_by: pid.d4, seconded_by: pid.vp, created_by: pid.sec, created_at: created, opens_at: opened, decided_at: decidedAt, result,
+    params: { rationale: 'Matches the school calendar at both ends of the season; lifeguard hours are in the 2027 budget draft.' },
+  }).select('id').single();
+  await db.from('br_motion_versions').insert({ motion_id: m!.id, version: 1, title, body, amount_cents: null, created_by: pid.sec, created_at: created });
+  await db.from('br_agenda_items').update({ motion_id: m!.id }).eq('id', itemIds[2]);
+
+  // Advance indications given before the meeting stay as history beside the confirmed votes.
+  const advance: Record<string, [string, string]> = { d4: ['yes', pt('2026-10-07', '09:00')], pres: ['yes', pt('2026-10-08', '18:30')], d2: ['no', pt('2026-10-09', '20:10')] };
+  const confirmedBase = new Date(pt('2026-10-14', '19:46')).getTime();
+  await db.from('br_votes').insert(all.filter((k) => choice[k] !== 'absent').map((k, i) => {
+    const at = new Date(confirmedBase + i * 5_000).toISOString();
+    return {
+      motion_id: m!.id, motion_version: 1, person_id: pid[k], choice: choice[k], cast_at: at, recorded_by: pid.sec, confirmed_at: at, confirmed_by: pid.sec,
+      advance_choice: advance[k]?.[0] ?? null, advance_at: advance[k]?.[1] ?? null,
+    };
+  }));
+
+  await db.from('br_decisions').insert({
+    org_id: O, title, resolution: body, decided_on: '2026-10-14', status: 'adopted', review_status: 'approved', motion_id: m!.id, minutes_id: minutesId,
+    tally, tags: ['aquatics', 'pool', 'calendar'], rationale: 'Matches the school calendar at both ends of the season.',
+    source_excerpt: 'The motion carried, 7 in favor, 1 opposed.',
+  });
 }

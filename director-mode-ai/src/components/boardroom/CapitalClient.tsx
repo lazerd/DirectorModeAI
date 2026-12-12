@@ -17,13 +17,14 @@ function guess(cs: Comp[], quoteCents: number): string {
 export type Known = Record<string, { year: number; month: number; source: string }>;
 type Settings = { reserve_cents: number; committed_cents: number; floor_cents: number; annual_contribution_cents: number; inflation_pct: number; interest_pct: number };
 const monthValue = (m?: { year: number; month: number } | null) => (m ? `${m.year}-${String(m.month).padStart(2, '0')}` : '');
-const fromMonthValue = (v: string) => (/^\d{4}-\d{2}$/.test(v) ? { year: Number(v.slice(0, 4)), month: Number(v.slice(5, 7)) } : null);
 
 /**
  * The whole Capital & Reserves screen for one scenario at a time. "Saved plan" is the club's
  * settings and components; "With this quote" reruns the same projection with the quote in it.
  * The toggle switches every tile, the chart and every table together, so the page never shows
- * two scenarios side by side unlabelled.
+ * two scenarios side by side unlabelled. Question 1's quote result ("If you paid this quote today")
+ * only shows under "With this quote"; the saved plan has no quote in it. The quote's payment month and
+ * year travel inside the plan (reserve.ts), so the year-end table, chart, tiles and months all agree.
  *  1. Can we afford this one project today?
  *  2. Can we afford everything planned over the next 5 years?
  *  3. What keeps every year-end at or above the floor?
@@ -40,11 +41,16 @@ export function CapitalPlanner({ plan: base, components, defaultQuote, settings,
   const plan: ReservePlan = withQuote ? r.plan : base;
   const qCents = Math.round(Number(f.quote.replace(/[$,]/g, '')) * 100) || 0;
   const quoteName = r?.plan?.quoteComponent ? `for ${r.plan.quoteComponent}` : 'as new work';
-  const scenario = withQuote ? `With this quote: ${usd(r.plan.quote?.cents)} ${quoteName}` : 'Saved plan';
+  const paidLabel = (p?: { year: number; month: number } | null) => (p ? `paid ${MONTHS[p.month - 1]} ${p.year}` : 'payment month not entered');
+  const scenario = withQuote ? `With this quote: ${usd(r.plan.quote?.cents)} ${quoteName}, ${paidLabel(r.pay)}` : 'Saved plan';
+  // The inputs behind the result on screen; if the form has changed since, say so rather than mix the two.
+  const [ranWith, setRanWith] = useState<typeof f | null>(null);
+  const stale = !!r && !!ranWith && (ranWith.quote !== f.quote || ranWith.component_id !== f.component_id || ranWith.pay_month !== f.pay_month || ranWith.months !== f.months);
 
+  // A quote carries its own payment date inside the plan (reserve.ts); these are the club's notes for everything else.
   const timing: MonthTiming = {
     assessmentMonth,
-    paymentMonths: { ...Object.fromEntries(Object.entries(known).map(([id, m]) => [id, { year: m.year, month: m.month }])), ...(withQuote ? { quote: fromMonthValue(f.pay_month) } : {}) },
+    paymentMonths: Object.fromEntries(Object.entries(known).map(([id, m]) => [id, { year: m.year, month: m.month }])),
   };
   const monthly = (rows: YearRow[]) => monthlyProjection(rows, settings, plan.startCash, timing);
   const m = monthly(plan.baseline.rows);
@@ -52,7 +58,7 @@ export function CapitalPlanner({ plan: base, components, defaultQuote, settings,
 
   async function runQuote() {
     const x = await run('scenario', f, { refresh: false });
-    if (x) { setR(x); setView('quote'); }
+    if (x) { setR(x); setRanWith(f); setView('quote'); }
   }
 
   return (
@@ -91,15 +97,23 @@ export function CapitalPlanner({ plan: base, components, defaultQuote, settings,
                 {components.map((c) => <option key={c.id} value={c.id}>{c.name} (estimate {usd(c.cost_cents)})</option>)}
               </select>
             </Field>
-            <Field label="When is the contractor paid?" hint="From the quote or motion. Leave blank if not known: the month-by-month check then assumes January, the most cautious case, and says timing is unresolved.">
+            <Field label="When is the contractor paid?" hint={`From the quote or motion. The whole payment is charged in that month and year; if that’s a different year from the component’s scheduled replacement, the replacement moves with it. Leave blank if not known: it is then charged in ${base.planYear} and the month-by-month check assumes January, the most cautious case.`}>
               <input type="month" className={inputCls} value={f.pay_month} onChange={(e) => setF({ ...f, pay_month: e.target.value })} />
             </Field>
             <Button busy={!!busy} disabled={!qCents} onClick={runQuote}>Run the numbers</Button>
             <ErrorLine error={error} />
           </div>
           <div className="lg:col-span-3">
-            {!r ? <p className="text-sm text-[#5C5A55]">Enter a quote and run the numbers. This answer is cash only: what’s left today if the club pays for this one project, before any new contributions and ignoring the rest of the schedule. The whole page then switches to “With this quote”, and the toggle at the top switches back.</p> : (
+            {!r ? <p className="text-sm text-[#5C5A55]">Enter a quote and run the numbers. This answer is cash only: what’s left today if the club pays for this one project, before any new contributions and ignoring the rest of the schedule. The whole page then switches to “With this quote”, and the toggle at the top switches back.</p> : !withQuote ? (
+              <div className="rounded-lg border border-dashed border-[#D9D1C2] p-4 text-sm text-[#5C5A55]">
+                <p className="font-semibold text-[#0B1B2B]">The saved plan has no quote in it.</p>
+                <p className="mt-1">Your {usd(r.plan?.quote?.cents ?? qCents)} quote result is under “With this quote” at the top. Switch back to see it, or run the numbers again.</p>
+              </div>
+            ) : (
               <div className="space-y-1.5 rounded-lg bg-[#FBF9F5] p-4 text-sm">
+                <p className="text-xs font-semibold uppercase tracking-wide text-[#7A5C2E]">If you paid this quote today</p>
+                <p className="pb-1 text-[11px] text-[#7A766C]">From today’s cash, before any new contributions. The rest of the page follows the payment date{r.pay ? ` (${MONTHS[r.pay.month - 1]} ${r.pay.year})` : ''}.</p>
+                {stale && <p className="rounded-md bg-[#FFFBF2] px-2 py-1 text-xs font-semibold text-[#8A5A00]">The inputs have changed since this was run. Run the numbers again to update the page.</p>}
                 <Row k="Reserve cash after commitments" v={usd(r.cashAfterCommitments)} />
                 <Row k="Less this project" v={`−${usd(r.plan?.quote?.cents ?? qCents)}`} />
                 <Row k="Left after paying for it" v={usd(r.cashAfterProject)} red={r.cashAfterProject < 0} bold />

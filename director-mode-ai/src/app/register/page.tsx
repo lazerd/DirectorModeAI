@@ -288,8 +288,9 @@ function RegisterForm() {
 
             <div className="mt-6 text-center text-sm text-slate-400">
               Already have an account?{' '}
-              <Link href="/login" className="text-primary font-medium hover:underline">
-                Sign in
+              {/* Keep where they were going (and the Boardroom sign-in copy), not the generic login. */}
+              <Link href={rawNext && next === rawNext ? `/login?next=${encodeURIComponent(next)}` : '/login'} className="text-primary font-medium hover:underline">
+                {boardroom ? 'Sign in to Boardroom' : 'Sign in'}
               </Link>
             </div>
           </div>

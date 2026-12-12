@@ -58,7 +58,7 @@ describe('one readiness: the motion page and the packet agree on the dues draft'
     expect(w.owner).toBe('Casey Brooks (secretary)');
     expect(r.status).toBe('not_ready');
     expect(r.summary).not.toMatch(/Everything the record asks for/);
-    expect(r.summary).toMatch(/1 open item: motion wording is final/);
+    expect(r.summary).toMatch(/^Missing: Final motion wording — Casey Brooks\./);
   });
   test('the rules themselves are verified, and say so', () => {
     expect(pf.status).toBe('eligible');

@@ -2,6 +2,7 @@ import { getSession, activeRole, ROLE_LABEL } from '@/lib/boardroom/access';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { Badge, Card, PageHead, fmtDate } from '@/components/boardroom/kit';
 import { CommitteeTool, OnboardingBrief, PersonAdd, PersonStatus, PollCreate, RoleEnd } from '@/components/boardroom/PeopleClient';
+import { rosterCheck, termRulesFrom } from '@/lib/boardroom/terms';
 
 export const dynamic = 'force-dynamic';
 
@@ -15,6 +16,10 @@ export default async function People() {
   const rows = (people ?? []).map((p: any) => ({ ...p, active: visibleRoles(p).filter((r: any) => activeRole(r)), past: visibleRoles(p).filter((r: any) => !activeRole(r)) }));
   const current = rows.filter((p) => p.active.length).sort((a, b) => rank(a.active) - rank(b.active));
   const former = rows.filter((p) => !p.active.length && p.past.length);
+  // Terms check: does the roster match the club's own term rules (staggered director terms, one-year officers)?
+  const { data: termRuleRows } = await db.from('br_rules').select('key, params, section_ref').eq('org_id', s.org.id).in('key', ['director_terms', 'officer_terms']);
+  const termRules = termRulesFrom((termRuleRows ?? []) as any[]);
+  const terms = rosterCheck(current.flatMap((p) => p.active.map((r: any) => ({ person_id: p.id, name: p.name, role: r.role, voting: r.voting, term_start: r.term_start, term_end: r.term_end }))), termRules);
 
   return (
     <div className="space-y-6">
@@ -41,7 +46,22 @@ export default async function People() {
           ))}
         </ul>
         {s.can.manage && <p className="mt-3 text-xs"><a href="/api/boardroom/export" className="font-semibold text-[#7A5C2E] underline">Download all of {s.org.name}’s Boardroom records</a> <span className="text-[#7A766C]">(one file, everything the board has put in)</span></p>}
-        <p className="mt-3 text-xs text-[#7A766C]">Dark badges are voting seats. When a term ends, access to board-only material ends with it; the record of their votes stays.</p>
+        <p className="mt-3 text-xs text-[#7A766C]">Dark badges are voting seats; an office (president, treasurer…) is a separate appointment with its own term. When a term ends, access to board-only material ends with it; the record of their votes stays.</p>
+      </Card>
+
+      <Card title="Terms check">
+        {!termRules ? <p className="text-sm text-[#7A766C]">The bylaws’ term rules (how long directors and officers serve, and whether terms are staggered) aren’t on file, so terms aren’t checked yet.</p> : (
+          <div className="space-y-2 text-sm">
+            {terms.problems.length > 0 && (
+              <>
+                <p className="font-semibold text-[#8E3A28]">{terms.problems.length} place{terms.problems.length === 1 ? '' : 's'} where the roster doesn’t match the bylaws</p>
+                <ul className="list-disc space-y-1 pl-5 text-[#5C5A55]">{terms.problems.map((t, i) => <li key={i}>{t}</li>)}</ul>
+                {s.can.manage && <p className="text-xs text-[#7A766C]">Fix the term dates on each role, or check the rule on the Governance page if the bylaws say something different.</p>}
+              </>
+            )}
+            {terms.ok.map((t, i) => <p key={i} className="text-[#2F5D45]">✓ {t}</p>)}
+          </div>
+        )}
       </Card>
 
       <div className="grid gap-6 lg:grid-cols-2">

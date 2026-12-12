@@ -1,5 +1,5 @@
 import { Badge, STATUS_TONE, label } from './kit';
-import { ROUTE_LABEL, shortRef, type AuthoritySummary, type Readiness, type VoteStep } from '@/lib/boardroom/preflight';
+import { decisionOf, readinessLine, shortRef, type AuthoritySummary, type Readiness, type ReadinessItem, type VoteStep } from '@/lib/boardroom/preflight';
 
 /** One vote, in full and in the same words everywhere: who votes, quorum, denominator, abstentions, votes needed. */
 export function VoteStepBlock({ v }: { v: VoteStep }) {
@@ -25,12 +25,16 @@ export const PF_STATUS_LABEL: Record<string, string> = {
 const PF_TONE: Record<string, string> = { eligible: 'green', additional_requirements: 'amber', conflicting_rules: 'red', review_required: 'amber' };
 
 export default function PreflightPanel({ pf }: { pf: any }) {
+  // Who decides comes first, from the one authority record (the subject is tested before any threshold).
+  const d = decisionOf(pf);
+  const members = d.decider === 'members' || d.decider === 'members_maybe';
   return (
     <div className="space-y-3 rounded-xl border border-[#E4DDD0] bg-[#FBF9F5] p-4 text-sm">
       <div className="flex items-center justify-between gap-2">
-        <p className="font-br-serif text-base font-semibold">{(ROUTE_LABEL as any)[pf.route] ?? pf.route}</p>
+        <p className={`font-br-serif text-base font-semibold ${members ? 'text-[#8E3A28]' : ''}`}>{d.headline}</p>
         <Badge tone={PF_TONE[pf.status] ?? STATUS_TONE[pf.status]}>{PF_STATUS_LABEL[pf.status] ?? label(pf.status)}</Badge>
       </div>
+      {d.reason && <p className={`rounded-md px-2.5 py-1.5 text-[13px] ${members ? 'bg-[#FBF1EE] text-[#8E3A28]' : 'bg-white text-[#5C5A55] ring-1 ring-[#EFE9DE]'}`}>{d.reason}</p>}
       {pf.restricted && <p className="rounded-md bg-[#FBF1EE] px-2.5 py-1.5 text-xs text-[#8E3A28]">Executive session, set automatically: directors only. Kept out of AI processing, member letters and ordinary packets.</p>}
       {pf.votes?.length > 0 ? <div className="space-y-2">{pf.votes.map((v: VoteStep, i: number) => <VoteStepBlock key={i} v={v} />)}</div> : (
         <>
@@ -62,7 +66,7 @@ export default function PreflightPanel({ pf }: { pf: any }) {
         </div>
       )}
       {pf.legalReview && <p className="text-xs text-[#8A5A00]">A recorded legal review is required before a binding result can be recorded.</p>}
-      {pf.unresolved?.length > 0 && <ul className="space-y-1">{pf.unresolved.map((x: string, i: number) => <li key={i} className="rounded-md bg-[#FBF0D9] px-2.5 py-1.5 text-xs text-[#8A5A00]">{x}</li>)}</ul>}
+      {pf.unresolved?.filter((x: string) => x !== d.reason).length > 0 && <ul className="space-y-1">{pf.unresolved.filter((x: string) => x !== d.reason).map((x: string, i: number) => <li key={i} className="rounded-md bg-[#FBF0D9] px-2.5 py-1.5 text-xs text-[#8A5A00]">{x}</li>)}</ul>}
       {pf.authorities?.length > 0 && (
         <details className="group">
           <summary className="cursor-pointer text-xs font-semibold text-[#7A5C2E]">Sources ({pf.authorities.length})</summary>
@@ -85,9 +89,10 @@ export default function PreflightPanel({ pf }: { pf: any }) {
 export function AuthorityPanel({ a }: { a: AuthoritySummary }) {
   return (
     <dl className="space-y-2 text-sm">
-      <div><dt className="text-xs text-[#7A766C]">Decided by</dt><dd className="font-semibold">{a.decider}</dd></div>
+      <div><dt className="text-xs text-[#7A766C]">Decided by</dt><dd className={`font-semibold ${a.boardRole === 'recommends' || a.boardRole === 'unsettled' ? 'text-[#8E3A28]' : ''}`}>{a.decider}</dd></div>
+      {a.reason && <p className="text-[13px] text-[#5C5A55]">{a.reason}</p>}
       {a.quorum && <div><dt className="text-xs text-[#7A766C]">Board quorum</dt><dd>{a.quorum}</dd></div>}
-      {a.votesNeeded && <div><dt className="text-xs text-[#7A766C]">{a.votes.some((v) => v.body === 'members') ? 'Board vote needed (to put it to the members)' : 'Votes needed'}</dt><dd>{a.votesNeeded}</dd></div>}
+      {a.votesNeeded && <div><dt className="text-xs text-[#7A766C]">{a.boardRole === 'recommends' || a.votes.some((v) => v.body === 'members') ? 'Board vote to recommend it (not approval)' : 'Votes needed'}</dt><dd>{a.votesNeeded}</dd></div>}
       {a.votes.filter((v) => v.body === 'members').map((v, i) => (
         <div key={i}><dt className="text-xs text-[#7A766C]">Then the members decide</dt><dd>{`Approval needs ${v.rule}${v.ref ? ` (${shortRef(v.ref)})` : ''}. ${v.explain.needed}`}</dd></div>
       ))}
@@ -97,24 +102,43 @@ export function AuthorityPanel({ a }: { a: AuthoritySummary }) {
   );
 }
 
-const R_TONE: Record<string, string> = { ready: 'green', not_confirmed: 'amber', not_ready: 'red' };
-const R_LABEL: Record<string, string> = { ready: 'No open items found', not_confirmed: 'Not confirmed', not_ready: 'Not ready' };
-const I_LABEL: Record<string, [string, string]> = { met: ['In place', 'green'], not_confirmed: ['Not confirmed', 'amber'], missing: ['Missing', 'red'], info: ['Record', 'gray'] };
+const R_TONE: Record<string, string> = { ready: 'green', not_confirmed: 'red', not_ready: 'red' };
+const R_LABEL: Record<string, string> = { ready: 'Ready', not_confirmed: 'Not ready', not_ready: 'Not ready' };
 
-/** "Ready to decide?": prerequisites from the record. Missing evidence shows as not confirmed. */
+/** Done items get a green check; anything missing is red and says who brings it and by when. */
+export function ReadinessMark({ i, className = '' }: { i: Pick<ReadinessItem, 'state'>; className?: string }) {
+  const done = i.state === 'met';
+  return (
+    <span aria-hidden className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold text-white ${done ? 'bg-[#2F5D45]' : 'bg-[#A24936]'} ${className}`}>{done ? '✓' : '!'}</span>
+  );
+}
+
+/** "Ready to decide?": prerequisites from the record. Missing evidence shows as missing, never as done. */
 export function ReadinessPanel({ r }: { r: Readiness }) {
+  const checks = r.items.filter((i) => i.state !== 'info');
+  const record = r.items.filter((i) => i.state === 'info');
   return (
     <div className="space-y-3 text-sm">
-      <div className="flex items-center justify-between gap-2"><p className="text-[#5C5A55]">{r.summary}</p><Badge tone={R_TONE[r.status]}>{R_LABEL[r.status]}</Badge></div>
-      {r.items.length > 0 && (
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-[#5C5A55]">{r.status === 'ready' ? r.summary : `${checks.filter((i) => i.state !== 'met').length} of ${checks.length} still open.`}</p>
+        <Badge tone={R_TONE[r.status]}>{R_LABEL[r.status]}</Badge>
+      </div>
+      {checks.length > 0 && (
         <ul className="space-y-2">
-          {r.items.map((i) => (
-            <li key={i.key} className="rounded-md bg-[#FBF9F5] p-2.5">
-              <p className="flex items-center justify-between gap-2 text-xs font-semibold">{i.label} <Badge tone={I_LABEL[i.state][1]}>{I_LABEL[i.state][0]}</Badge></p>
-              <p className="mt-1 text-[13px]">{i.detail}</p>
-              {i.owner && i.state !== 'met' && <p className="mt-1 text-xs text-[#7A766C]">Next: {i.owner}</p>}
-            </li>
-          ))}
+          {checks.map((i) => {
+            const open = i.state !== 'met';
+            return (
+              <li key={i.key} className={`rounded-md p-2.5 ${open ? 'bg-[#FBF1EE] ring-1 ring-[#EBCFC6]' : 'bg-[#F1F6F2]'}`}>
+                <p className={`flex items-start gap-2 text-[13px] font-semibold ${open ? 'text-[#8E3A28]' : 'text-[#2F5D45]'}`}><ReadinessMark i={i} className="mt-0.5" />{readinessLine(i)}</p>
+                <p className="mt-1 pl-6 text-[13px] text-[#5C5A55]">{i.detail}</p>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {record.length > 0 && (
+        <ul className="space-y-2">
+          {record.map((i) => <li key={i.key} className="rounded-md bg-[#FBF9F5] p-2.5"><p className="text-xs font-semibold text-[#7A766C]">From the record</p><p className="mt-1 text-[13px]">{i.detail}</p></li>)}
         </ul>
       )}
     </div>

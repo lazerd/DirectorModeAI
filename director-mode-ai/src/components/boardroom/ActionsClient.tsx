@@ -1,17 +1,18 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Button, ErrorLine, Field, inputCls, useAct } from './ui';
 
 type A = { id?: string; title: string; owner_id: string | null; due_date: string | null; status: string; notes: string | null; budget: number | null; spent: number | null };
 
-function Editor({ a, people, onDone }: { a: A | null; people: { id: string; name: string }[]; onDone: () => void }) {
+function Editor({ a, people, onDone, extra }: { a: A | null; people: { id: string; name: string }[]; onDone: () => void; extra?: ReactNode }) {
   const { run, busy, error } = useAct();
   const [f, setF] = useState({ title: a?.title ?? '', owner_id: a?.owner_id ?? '', due_date: a?.due_date ?? '', status: a?.status ?? 'open', notes: a?.notes ?? '', budget: a?.budget != null ? String(a.budget / 100) : '', spent: a?.spent != null ? String(a.spent / 100) : '' });
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" onClick={onDone}>
       <div className="w-full max-w-lg rounded-xl bg-white p-5 shadow-xl" onClick={(e) => e.stopPropagation()}>
         <p className="mb-3 font-br-serif text-lg font-semibold">{a ? 'Update assignment' : 'New assignment'}</p>
+        {extra && <div className="mb-4 rounded-lg border border-[#E3D2B0] bg-[#FBF7EE] p-3 text-sm"><p className="font-semibold">Finish it by attaching the paper</p>{extra}</div>}
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="sm:col-span-2"><Field label="What"><input className={inputCls} value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} /></Field></div>
           <Field label="Owner"><select className={inputCls} value={f.owner_id} onChange={(e) => setF({ ...f, owner_id: e.target.value })}><option value="">Unassigned</option>{people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field>
@@ -33,7 +34,7 @@ export function ActionEditor({ people }: { people: { id: string; name: string }[
   return <>{<Button onClick={() => setOpen(true)}>+ New assignment</Button>}{open && <Editor a={null} people={people} onDone={() => setOpen(false)} />}</>;
 }
 
-export function ActionStatus({ a, people }: { a: A; people: { id: string; name: string }[] }) {
+export function ActionStatus({ a, people, extra }: { a: A; people: { id: string; name: string }[]; extra?: ReactNode }) {
   const [open, setOpen] = useState(false);
-  return <><button onClick={() => setOpen(true)} className="text-xs font-semibold text-[#7A5C2E]">Update</button>{open && <Editor a={a} people={people} onDone={() => setOpen(false)} />}</>;
+  return <><button onClick={() => setOpen(true)} className="text-xs font-semibold text-[#7A5C2E]">Update</button>{open && <Editor a={a} people={people} onDone={() => setOpen(false)} extra={extra} />}</>;
 }

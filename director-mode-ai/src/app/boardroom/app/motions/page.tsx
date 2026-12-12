@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { getSession, votingDirectors } from '@/lib/boardroom/access';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { tallyFor } from '@/lib/boardroom/motions';
-import { Badge, Card, Empty, PageHead, STATUS_TONE, fmtDate, label, usd, whenDecided } from '@/components/boardroom/kit';
+import { Badge, Card, consentCount, Empty, PageHead, STATUS_TONE, fmtDate, forDecision, label, usd, whenDecided } from '@/components/boardroom/kit';
 import NewMotion from '@/components/boardroom/NewMotion';
 import RoomVote from '@/components/boardroom/RoomVote';
 import { CATEGORIES } from '@/lib/boardroom/preflight';
@@ -43,7 +43,7 @@ export default async function Motions() {
                   <div className="min-w-0">
                     <Link href={`/boardroom/app/motions/${m.id}`} className="font-semibold hover:underline">{m.title}</Link>
                     {m.restricted && <span className="ml-2"><Badge tone="red">Executive session</Badge></span>}
-                    <p className="text-xs text-[#7A766C]">{CAT[m.category] ?? m.category}{m.amount_cents ? ` · ${usd(m.amount_cents)}` : ''} · {label(m.method)}{m.responded != null ? (m.atMeeting && m.method !== 'secret_ballot' ? ` · ${m.responded} of ${voters.length} advance indications (not votes) · decided at the meeting, ${fmtDate((m as any).br_meetings?.starts_at)}` : ` · ${m.responded} of ${voters.length} responded · ${whenDecided(m.closes_at, (m as any).br_meetings?.starts_at)}`) : m.decided_at ? ` · ${fmtDate(m.decided_at)}` : ''}{m.version > 1 ? ` · v${m.version}` : ''}</p>
+                    <p className="text-xs text-[#7A766C]">{CAT[m.category] ?? m.category}{m.amount_cents ? ` · ${usd(m.amount_cents)}` : ''} · {label(m.method)}{m.responded != null ? (m.atMeeting && m.method !== 'secret_ballot' ? ` · ${m.responded} of ${voters.length} advance indications (not votes)${(m as any).br_meetings?.starts_at ? ` · ${forDecision((m as any).br_meetings.starts_at).replace(/^For/, 'for')}` : ''}` : ` · ${m.method === 'written_consent' ? consentCount(m.responded, voters.length) : `${m.responded} of ${voters.length} responded`} · ${whenDecided(m.closes_at, (m as any).br_meetings?.starts_at)}`) : m.decided_at ? ` · ${fmtDate(m.decided_at)}` : ''}{m.version > 1 ? ` · v${m.version}` : ''}</p>
                   </div>
                   <div className="flex items-center gap-2">
                     {m.preflight && m.status === 'draft' && <Badge tone={STATUS_TONE[m.preflight.status]}>{PF_STATUS_LABEL[m.preflight.status] ?? label(m.preflight.status)}</Badge>}

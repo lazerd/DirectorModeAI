@@ -8,9 +8,13 @@ import { lawNotes } from './law';
 import { CAT } from './usfrc';
 import { capitalSnapshot } from './brief';
 import { isOverdue, remainingLife, planText } from './reserve';
+import { reserveTimingText } from './reserveTiming';
 import { votingDirectors, todayISO } from './access';
-import { readinessFor, tallyFor } from './motions';
-import { statutesFor, statutesCovered, type Statute } from './statutes';
+import { preflightFor, readinessFor, tallyFor } from './motions';
+import { authorityText } from './preflight';
+import { visibleToVisitor } from './demo/visible';
+import { assignmentsForVisitor } from './demo/visitor';
+import { statutesFor, statutesCovered, statutoryFlags, type Statute } from './statutes';
 import { currentInsights, dedupeAgainst, packetText, type PacketMotion } from './askContext';
 import { computeMetrics, type Line } from './finance';
 import { ROLE_LABEL } from './access';
@@ -58,7 +62,7 @@ You answer ONLY from the SOURCES provided: the club's governing documents, maint
 Rules:
 - STATE LAW outranks the bylaws and past decisions. When the question is whether the board (or anyone) may do something, check the STATE LAW sources FIRST, before the bylaws' vote thresholds: if a statute takes the action outside the board's power, lead with that (for example "No. California Corporations Code §7150(a)(4) ..."), then mention the bylaws only as far as they still matter. Cite a statute by name, "California Corporations Code §7150", never as the club's bylaws. A quote from a STATE LAW source must be copied from its summary text.
 - If the question turns on whether state law allows something and no STATE LAW source covers it, say plainly that the club's own documents can't establish whether state law permits it, and recommend counsel.
-- Board packet sources list the papers actually in the packet (bids with amounts, recommendations, funding plans) and what is still missing, with owners. Use them to say exactly what is in the packet and what someone still has to bring. When the person asking is an owner named there, speak to them directly ("your written recommendation").
+- Board packet sources list the papers actually in the packet (bids with amounts, recommendations, funding plans) and what is still missing, with owners. Use them to say exactly what is in the packet and what someone still has to bring. When the person asking is an owner named there, speak to them directly ("your written recommendation"). A packet's "Who decides" line is Boardroom's authority check for that motion (state law tested before the bylaws' thresholds): follow it and never contradict it. A "Deadline problem" line means the decision can't be completed in time as drafted: say so, with the fallback it names.
 - Name every vote threshold with its full denominator, exactly as the source states it: "a majority of the votes cast by the Regular Members", "two-thirds of the directors in office", "a majority of the directors present". Never shorten to "a majority of the members", "a majority of the board" or "two-thirds of the board".
 - Say each fact once. When provisions conflict, explain the conflict (both provisions and their thresholds) ONLY in "conflict"; "why" may say the documents disagree but must not restate the competing thresholds; "detail" must not repeat "why" or "conflict".
 - Every factual claim about what the bylaws say, what was decided, or a number must be backed by a citation: an exact, word-for-word quote copied from one SOURCE (keep each quote short: one sentence or clause). Never paraphrase inside a quote.
@@ -68,6 +72,7 @@ Rules:
 - Executive-session and other confidential board records are deliberately not in your sources. If the question is about one, say it is restricted to the board's own records and can't be discussed here. Never guess at it.
 - If the question needs legal, tax or accounting judgment, give what the documents say and recommend the secretary, counsel or the club's CPA confirm it.
 - For money questions, use the figures in the financial SOURCES and show simple arithmetic when you combine them. Never invent a number or a line item that isn't there; if a figure isn't in the sources, say so.
+- Reserve timing: the capital plan has a year-end table AND a month-by-month forecast for the next 24 months (when each project is paid, the contribution assumption, the lowest point in each month). For a question about a particular month, a payment date or a floor that applies "at all times", use the month-by-month forecast. Keep "if paid today" and "paid on its scheduled date" apart: give both figures and say which date the motion actually uses.
 - Never write source ids (S1, S12, S59(b)), JSON or internal labels in your text. Refer to a source by its plain name ("the bylaws on quorum", "the May 14, 2025 minutes"). Write vote counts as "7 in favor, 2 opposed".
 
 Format (directors read this in a meeting; short wins):
@@ -186,6 +191,9 @@ Components:
 ${comps}
 Projected replacements (inflated):
 ${spend}`, href: '/boardroom/app/capital' });
+      // The month-by-month forecast (question 4 on the same page), and each spending motion paid today vs on its date.
+      const timing = reserveTimingText(cap, got.motions as any[]);
+      if (timing) sources.push({ id: `S${sources.length + 1}`, kind: 'finance', label: 'Reserve forecast, month by month (next 24 months)', text: timing, href: '/boardroom/app/capital' });
     }
   }
   return { sources, got };
@@ -210,22 +218,26 @@ async function packetSources(s: Session, v: AiViewer, got: Retrieved, start: num
   const ids = ms.map((m) => m.id);
   const meetingIds = Array.from(new Set(ms.map((m) => m.meeting_id).filter(Boolean)));
   const [{ data: papers, error }, { data: meetings }] = await Promise.all([
-    db.from('br_attachments').select('id, org_id, kind, title, amount_cents, body, restricted, meeting_id, motion_id, created_at, meeting:br_meetings(kind), agenda:br_agenda_items(title, restricted), motion:br_motions(restricted, status)')
+    db.from('br_attachments').select('id, org_id, kind, title, amount_cents, body, restricted, meeting_id, motion_id, created_at, demo_visitor, meeting:br_meetings(kind), agenda:br_agenda_items(title, restricted), motion:br_motions(restricted, status)')
       .eq('org_id', O).eq('restricted', false).in('motion_id', ids).order('created_at'),
     meetingIds.length ? db.from('br_meetings').select('id, title, kind, starts_at').eq('org_id', O).in('id', meetingIds) : Promise.resolve({ data: [] as any[] }),
   ]);
   if (error) return []; // table missing on an older database: nothing confirmed, nothing said
-  const allowed = ((papers ?? []) as any[]).filter((a) => attachmentForAi(a, v));
+  // Sample board: a visitor's own sample papers are seen by that visitor only.
+  const allowed = visibleToVisitor((papers ?? []) as any[], s.demoVisitor).filter((a) => attachmentForAi(a, v));
   const out: Source[] = [];
   for (const m of ms) {
     const mine = allowed.filter((a) => a.motion_id === m.id);
     const mt = ((meetings ?? []) as any[]).find((x) => x.id === m.meeting_id && x.kind !== 'executive') ?? null;
     let readiness: PacketMotion['readiness'] = null;
-    try { readiness = await readinessFor(O, { id: m.id, title: m.title, body: m.body, category: m.category, amount_cents: m.amount_cents == null ? null : Number(m.amount_cents), params: m.params, status: m.status, method: m.method, meeting_id: m.meeting_id, restricted: m.restricted }); } catch { readiness = null; }
+    // Who decides comes from the same preflight the motion page and packet use, so Ask can't disagree with them.
+    const pf = m.method ? await preflightFor(O, { id: m.id, category: m.category, amount_cents: m.amount_cents == null ? null : Number(m.amount_cents), params: m.params, method: m.method, title: m.title, body: m.body }).catch(() => null) : null;
+    const authority = pf ? authorityText(pf) : null;
+    try { readiness = await readinessFor(O, { id: m.id, title: m.title, body: m.body, category: m.category, amount_cents: m.amount_cents == null ? null : Number(m.amount_cents), params: m.params, status: m.status, method: m.method, meeting_id: m.meeting_id, restricted: m.restricted }, { preflight: pf }); } catch { readiness = null; }
     const open = readiness?.items.some((i) => i.state !== 'info') ?? false;
     if (!mine.length && !open) continue;
     const agendaTitle = mine.find((a) => a.agenda?.title)?.agenda.title ?? null;
-    const text = packetText({ title: m.title, status: m.status, method: m.method, amount_cents: m.amount_cents, meeting: mt, agendaTitle, papers: mine, readiness }, { finance: got.finance });
+    const text = packetText({ title: m.title, status: m.status, method: m.method, amount_cents: m.amount_cents, meeting: mt, agendaTitle, papers: mine, readiness, authority }, { finance: got.finance });
     out.push({ id: `S${start + out.length + 1}`, kind: 'packet', label: `Board packet: ${m.title}`, text, href: mt ? `/boardroom/app/meetings/${mt.id}/packet` : `/boardroom/app/motions/${m.id}` });
   }
   return out;
@@ -238,7 +250,7 @@ async function businessSources(s: Session, got: Retrieved, mt: { id: string; tit
   const out: Source[] = [];
   const id = () => `S${start + out.length + 1}`;
   const [{ data: acts }, { data: polls }] = await Promise.all([
-    db.from('br_action_items').select('title, due_date, status, notes, br_people(name)').eq('org_id', O).neq('status', 'completed').order('due_date'),
+    db.from('br_action_items').select('title, due_date, status, notes, motion_id, source_key, br_people(name)').eq('org_id', O).neq('status', 'completed').order('due_date'),
     db.from('br_polls').select('id, question, status').eq('org_id', O).eq('status', 'open'),
   ]);
   const today = todayISO();
@@ -258,7 +270,8 @@ async function businessSources(s: Session, got: Retrieved, mt: { id: string; tit
     }));
     out.push({ id: id(), kind: 'business', label: 'Motions in progress', text: `Motions not yet decided (individual votes are confidential and not listed):\n${lines.join('\n')}`, href: '/boardroom/app/motions' });
   }
-  if (acts?.length) out.push({ id: id(), kind: 'business', label: 'Open assignments', text: `Open assignments as of ${today}:\n${(acts as any[]).map((a) => `- ${a.title}: owner ${a.br_people?.name ?? 'unassigned'}, due ${a.due_date ?? 'no date'}, status ${a.status}${a.due_date && a.due_date < today ? ' (overdue)' : ''}${a.notes ? `. Notes: ${a.notes}` : ''}`).join('\n')}`, href: '/boardroom/app/actions' });
+  const openActs = (await assignmentsForVisitor(O, s.org.is_demo, s.demoVisitor, (acts ?? []) as any[])).filter((a) => a.status !== 'completed');
+  if (openActs.length) out.push({ id: id(), kind: 'business', label: 'Open assignments', text: `Open assignments as of ${today}:\n${(openActs as any[]).map((a) => `- ${a.title}: owner ${a.br_people?.name ?? 'unassigned'}, due ${a.due_date ?? 'no date'}, status ${a.status}${a.due_date && a.due_date < today ? ' (overdue)' : ''}${a.notes ? `. Notes: ${a.notes}` : ''}`).join('\n')}`, href: '/boardroom/app/actions' });
   if (polls?.length) out.push({ id: id(), kind: 'business', label: 'Open temperature checks', text: `Open non-binding temperature checks (anonymous): ${polls.map((p) => p.question).join(' | ')}`, href: '/boardroom/app' });
   return out;
 }
@@ -321,9 +334,12 @@ QUESTION: ${question}`;
   // Backstop for the statutory layer: a rule that takes the action away from the board alone is
   // stated even if the model leaned on the bylaws' thresholds instead.
   const said = `${headline} ${why} ${detail} ${conflict}`;
-  for (const st of statutesFor(question, s.org)) {
-    if (st.key === 'ca_7150_new_class' && !/7150/.test(said)) {
-      warnings.push('California Corporations Code §7150(a)(4): authorizing a new class of membership is outside the board’s power to amend the bylaws on its own, even by a unanimous vote; the members must approve it, and §7150(b)(6) also calls for class approval. Confirm with counsel.');
+  // The same subject test motion preflight runs (statutoryFlags), so Ask and the motion page give the same
+  // answer, in the same words, about who decides. A new class is a bylaw (or articles) change by nature.
+  if (statutesFor(question, s.org).some((st) => st.key === 'ca_7150_new_class')) {
+    for (const f of statutoryFlags({ category: 'bylaw_amendment', body: question }, s.org)) {
+      if (f.decider !== 'members' || /7150/.test(said)) continue;
+      warnings.push(`${f.headline ?? 'Member approval required'}. ${f.reason ?? f.message}`);
       if (status === 'supported') status = 'review_required';
     }
   }

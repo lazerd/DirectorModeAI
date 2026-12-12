@@ -2,7 +2,7 @@ import { redirect } from 'next/navigation';
 import { getSession } from '@/lib/boardroom/access';
 import { capitalSnapshot } from '@/lib/boardroom/brief';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
-import { DUE_LABEL, dueStatus, parseMonthYear, remainingLife } from '@/lib/boardroom/reserve';
+import { DUE_LABEL, dueStatus, knownPaymentMonths, parseMonthYear, remainingLife } from '@/lib/boardroom/reserve';
 import { METRIC_REFERENCE } from '@/lib/boardroom/finance';
 import { Badge, Card, PageHead, usd } from '@/components/boardroom/kit';
 import { CapitalPlanner, ComponentEditor, ReserveSettingsForm, type Known } from '@/components/boardroom/CapitalClient';
@@ -25,8 +25,7 @@ export default async function Capital() {
   const { data: mo } = await getSupabaseAdmin().from('br_motions').select('amount_cents, title, body').eq('org_id', s.org.id).eq('category', 'spend').eq('status', 'open').not('amount_cents', 'is', null).order('created_at', { ascending: false }).limit(1).maybeSingle();
   const defaultQuote = Number((mo as any)?.amount_cents ?? 0) || 0;
   // Payment months the club has written down: in a component's cost note ("bid for March 2027 work") or the spending motion.
-  const known: Known = {};
-  for (const c of cap.components as any[]) { const m = parseMonthYear(c.cost_source) ?? parseMonthYear(c.notes); if (m) known[c.id] = { ...m, source: c.cost_source ?? c.notes }; }
+  const known: Known = knownPaymentMonths(cap.components as any[]);
   const motionMonth = parseMonthYear((mo as any)?.body);
 
   return (

@@ -1,0 +1,114 @@
+/**
+ * Chronology invariant for a board's records: nothing can happen before the thing it belongs to.
+ * Pure, so a unit test pins the rules and scripts/boardroom-chronology.ts runs it against the
+ * sample board after every reseed. Each problem is one plain sentence.
+ *
+ *  - Votes, consents and advance indications fall after their motion opened, and before it was
+ *    decided, its consent window closed, or now. Votes confirmed at a meeting fall after it started;
+ *    advance indications fall before it.
+ *  - A motion is created before it opens and opens before it is decided; versions fall in between.
+ *  - Attendance is marked once the meeting has started. Minutes are approved after their meeting.
+ *  - A decision made on a motion carries the day the motion was decided; a replacement decision
+ *    comes after the one it replaced. Assignments are completed after they were created.
+ *  - Terms end after they start.
+ */
+
+type T = string | null | undefined;
+export type ChronoData = {
+  now?: string;
+  meetings: { id: string; starts_at: string; title?: string | null; created_at?: T }[];
+  attendance: { meeting_id: string; person_id: string; marked_at: T }[];
+  motions: { id: string; title: string; method: string; meeting_id?: T; status: string; created_at?: T; opens_at?: T; closes_at?: T; decided_at?: T; result?: any }[];
+  motion_versions: { motion_id: string; version: number; created_at?: T }[];
+  votes: { motion_id: string; person_id: string; cast_at?: T; advance_at?: T; confirmed_at?: T; choice?: T }[];
+  minutes: { id: string; meeting_id?: T; meeting_date: string; status: string; approved_at?: T; title: string }[];
+  decisions: { id: string; title: string; decided_on: string; motion_id?: T; minutes_id?: T; superseded_by?: T }[];
+  action_items: { id: string; title: string; created_at?: T; completed_at?: T }[];
+  roles: { person_id: string; role: string; term_start: string; term_end?: T }[];
+  people?: { id: string; name: string }[];
+};
+
+const ms = (x: T) => (x ? new Date(x).getTime() : null);
+const laDay = (x: string) => new Date(x).toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' });
+
+export function chronologyProblems(d: ChronoData): string[] {
+  const out: string[] = [];
+  const now = ms(d.now ?? new Date().toISOString())!;
+  const meeting = new Map(d.meetings.map((m) => [m.id, m]));
+  const motion = new Map(d.motions.map((m) => [m.id, m]));
+  const minutes = new Map(d.minutes.map((m) => [m.id, m]));
+  const decision = new Map(d.decisions.map((x) => [x.id, x]));
+  const name = new Map((d.people ?? []).map((p) => [p.id, p.name]));
+  const who = (id: string) => name.get(id) ?? id.slice(0, 8);
+
+  for (const m of d.motions) {
+    const created = ms(m.created_at), opens = ms(m.opens_at), decided = ms(m.decided_at);
+    if (created != null && opens != null && opens < created) out.push(`“${m.title}” opened before it was created.`);
+    if (opens != null && decided != null && decided < opens) out.push(`“${m.title}” was decided before it opened.`);
+    if (decided != null && decided > now) out.push(`“${m.title}” is decided in the future.`);
+    const mt = m.meeting_id ? meeting.get(m.meeting_id) : null;
+    if (mt && decided != null && m.method !== 'written_consent' && decided < ms(mt.starts_at)!) out.push(`“${m.title}” was decided before its meeting started.`);
+    if (m.result?.minutes_id && !minutes.has(m.result.minutes_id)) out.push(`“${m.title}” points to minutes that aren’t on file.`);
+  }
+  for (const v of d.motion_versions) {
+    const m = motion.get(v.motion_id);
+    const at = ms(v.created_at);
+    if (!m || at == null) continue;
+    const created = ms(m.created_at), decided = ms(m.decided_at);
+    if (created != null && at < created - 1000) out.push(`Version ${v.version} of “${m.title}” is dated before the motion was created.`);
+    if (decided != null && at > decided) out.push(`Version ${v.version} of “${m.title}” is dated after the motion was decided.`);
+  }
+  for (const v of d.votes) {
+    const m = motion.get(v.motion_id);
+    if (!m) continue;
+    const opens = ms(m.opens_at), decided = ms(m.decided_at), closes = m.method === 'written_consent' ? ms(m.closes_at) : null;
+    const mt = m.meeting_id && m.method !== 'written_consent' ? meeting.get(m.meeting_id) : null;
+    const start = mt ? ms(mt.starts_at)! : null;
+    const what = m.method === 'written_consent' ? 'consent' : 'vote';
+    for (const [label, x] of [['cast', v.cast_at], ['advance indication', v.advance_at], ['confirmation', v.confirmed_at]] as const) {
+      const t = ms(x);
+      if (t == null) continue;
+      const tag = `${who(v.person_id)}’s ${label === 'cast' ? what : label} on “${m.title}”`;
+      if (opens != null && t < opens) out.push(`${tag} is timestamped before the motion opened.`);
+      if (decided != null && t > decided) out.push(`${tag} is timestamped after the motion was decided.`);
+      if (closes != null && t > closes) out.push(`${tag} is timestamped after the consent window closed.`);
+      if (t > now) out.push(`${tag} is timestamped in the future.`);
+    }
+    if (start != null) {
+      const conf = ms(v.confirmed_at), adv = ms(v.advance_at);
+      if (conf != null && conf < start) out.push(`${who(v.person_id)}’s vote on “${m.title}” was confirmed before the meeting started.`);
+      if (adv != null && adv > start) out.push(`${who(v.person_id)}’s advance indication on “${m.title}” is timestamped after the meeting started.`);
+    }
+  }
+  for (const a of d.attendance) {
+    const mt = meeting.get(a.meeting_id);
+    const t = ms(a.marked_at);
+    if (!mt || t == null) continue;
+    if (t < ms(mt.starts_at)!) out.push(`Attendance for ${who(a.person_id)} at ${mt.title ?? 'a meeting'} was marked before the meeting started.`);
+    if (t > now) out.push(`Attendance for ${who(a.person_id)} is marked in the future.`);
+  }
+  for (const m of d.minutes) {
+    const t = ms(m.approved_at);
+    if (m.status !== 'approved' || t == null) continue;
+    if (laDay(m.approved_at!) < m.meeting_date) out.push(`“${m.title}” were approved before the meeting they record.`);
+    const mt = m.meeting_id ? meeting.get(m.meeting_id) : null;
+    if (mt && t < ms(mt.starts_at)!) out.push(`“${m.title}” were approved before the meeting started.`);
+    if (t > now) out.push(`“${m.title}” are approved in the future.`);
+  }
+  for (const x of d.decisions) {
+    const m = x.motion_id ? motion.get(x.motion_id) : null;
+    if (m?.decided_at && laDay(m.decided_at) !== x.decided_on) out.push(`The decision “${x.title}” is dated ${x.decided_on}, but its motion was decided on ${laDay(m.decided_at)}.`);
+    const mn = x.minutes_id ? minutes.get(x.minutes_id) : null;
+    if (mn && mn.meeting_date > x.decided_on) out.push(`The decision “${x.title}” is recorded in minutes of a later meeting (${mn.meeting_date}).`);
+    const rep = x.superseded_by ? decision.get(x.superseded_by) : null;
+    if (rep && rep.decided_on < x.decided_on) out.push(`“${x.title}” was replaced by a decision made before it.`);
+  }
+  for (const a of d.action_items) {
+    const c = ms(a.created_at), done = ms(a.completed_at);
+    if (c != null && done != null && done < c) out.push(`The assignment “${a.title}” was completed before it was created.`);
+  }
+  for (const r of d.roles) {
+    if (r.term_end && r.term_end < r.term_start) out.push(`${who(r.person_id)}’s ${r.role} term ends before it starts.`);
+  }
+  return out;
+}

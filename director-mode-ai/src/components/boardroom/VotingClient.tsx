@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { Button, ErrorLine, Field, inputCls, useAct } from './ui';
 
-type Need = { kind: 'discipline' | 'bylaw_amendment'; reason: string; checklist: { key: string; label: string }[] };
+type Need = { kind: 'discipline' | 'bylaw_amendment' | 'member_approval'; reason: string; checklist: { key: string; label: string }[] };
 type Competing = { key: string; label: string; ref: string | null; thresholdText: string | null };
 
 /** Record the review a binding outcome needs. Shown to the president and secretary. */

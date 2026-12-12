@@ -6,6 +6,7 @@ import { DEMO_VISITOR_COOKIE, SHARED_DEMO_EMAIL } from '@/lib/boardroom/demo/sam
 import { cookies } from 'next/headers';
 import { signInAs } from '@/lib/demo/session';
 import { isPlatformOwnerEmail } from '@/lib/platformOwner';
+import { pruneDemoRows, resetDemoVisitor } from '@/lib/boardroom/demo/visitor';
 
 async function signInSharedDemo(): Promise<boolean> {
   if (isPlatformOwnerEmail(SHARED_DEMO_EMAIL)) return false;
@@ -42,7 +43,10 @@ export async function GET(req: Request) {
   const res = NextResponse.redirect(new URL('/boardroom/app', req.url));
   res.cookies.set(ORG_COOKIE, org.id, { path: '/', httpOnly: true, sameSite: 'lax', maxAge: 60 * 60 * 24 * 365 });
   if (pres) res.cookies.set(AS_COOKIE, pres.id, { path: '/', httpOnly: true, sameSite: 'lax', maxAge: 60 * 60 * 8 });
-  if (!isPlatformOwnerEmail(user.email) && !(await cookies()).get(DEMO_VISITOR_COOKIE)?.value) {
+  // Entering the demo starts the sample fresh: this visitor's sample papers come off, and anyone's older than a day are cleared.
+  const visitor = (await cookies()).get(DEMO_VISITOR_COOKIE)?.value;
+  await Promise.all([pruneDemoRows(), visitor ? resetDemoVisitor(visitor) : null]).catch(() => null);
+  if (!isPlatformOwnerEmail(user.email) && !visitor) {
     res.cookies.set(DEMO_VISITOR_COOKIE, crypto.randomUUID(), { path: '/', httpOnly: true, sameSite: 'lax', maxAge: 60 * 60 * 24 * 30 });
   }
   return res;

@@ -1,0 +1,109 @@
+import { describe, expect, it } from 'vitest';
+import { chronologyProblems, type ChronoData } from './demo/chronology';
+import { overlayAssignments, visibleToVisitor, kindForAssignment, DEMO_PAPERS } from './demo/visible';
+import { rosterCheck, termRulesFrom } from './terms';
+import { demoRoleRows, TERM_RULES, pt } from './demo/seed';
+import { motionReadiness } from './preflight';
+
+const empty: ChronoData = { meetings: [], attendance: [], motions: [], motion_versions: [], votes: [], minutes: [], decisions: [], action_items: [], roles: [] };
+
+describe('chronology invariant', () => {
+  it('flags consents signed before the motion opened (the round-3 holiday closure bug)', () => {
+    const d: ChronoData = {
+      ...empty, now: '2026-12-12T00:00:00Z',
+      motions: [{ id: 'm', title: 'Holiday closure', method: 'written_consent', status: 'open', created_at: '2026-12-11T01:00:00Z', opens_at: '2026-12-11T01:03:00Z', closes_at: '2026-12-20T07:00:00Z' }],
+      votes: [{ motion_id: 'm', person_id: 'p', cast_at: '2026-12-10T19:03:00Z', confirmed_at: '2026-12-10T19:03:00Z' }],
+    };
+    expect(chronologyProblems(d).join(' ')).toMatch(/before the motion opened/);
+  });
+  it('accepts an in-order decided meeting motion, and flags each kind of disorder', () => {
+    const good: ChronoData = {
+      ...empty, now: '2026-12-12T00:00:00Z',
+      meetings: [{ id: 'mt', starts_at: '2026-10-15T02:00:00Z' }],
+      attendance: [{ meeting_id: 'mt', person_id: 'p', marked_at: '2026-10-15T02:01:00Z' }],
+      motions: [{ id: 'm', title: 'Pool dates', method: 'roll_call', meeting_id: 'mt', status: 'carried', created_at: '2026-10-06T17:15:00Z', opens_at: '2026-10-06T17:20:00Z', decided_at: '2026-10-15T02:47:00Z', result: { minutes_id: 'mn' } }],
+      motion_versions: [{ motion_id: 'm', version: 1, created_at: '2026-10-06T17:15:00Z' }],
+      votes: [{ motion_id: 'm', person_id: 'p', cast_at: '2026-10-15T02:46:00Z', confirmed_at: '2026-10-15T02:46:00Z', advance_at: '2026-10-07T16:00:00Z' }],
+      minutes: [{ id: 'mn', meeting_id: 'mt', meeting_date: '2026-10-14', status: 'approved', approved_at: '2026-11-19T03:06:00Z', title: 'Oct minutes' }],
+      decisions: [{ id: 'dc', title: 'Pool dates', decided_on: '2026-10-14', motion_id: 'm', minutes_id: 'mn' }],
+      action_items: [{ id: 'a', title: 'x', created_at: '2025-02-12T17:00:00Z', completed_at: '2025-03-20T22:00:00Z' }],
+      roles: [{ person_id: 'p', role: 'director', term_start: '2024-10-15', term_end: '2027-10-11' }],
+    };
+    expect(chronologyProblems(good)).toEqual([]);
+    const bad: ChronoData = {
+      ...good,
+      attendance: [{ meeting_id: 'mt', person_id: 'p', marked_at: '2026-10-15T01:00:00Z' }],
+      votes: [{ motion_id: 'm', person_id: 'p', confirmed_at: '2026-10-15T01:30:00Z', advance_at: '2026-10-15T02:30:00Z' }],
+      minutes: [{ id: 'mn', meeting_id: 'mt', meeting_date: '2026-10-14', status: 'approved', approved_at: '2026-10-14T12:00:00Z', title: 'Oct minutes' }],
+      decisions: [{ id: 'dc', title: 'Pool dates', decided_on: '2026-10-13', motion_id: 'm' }],
+      action_items: [{ id: 'a', title: 'x', created_at: '2025-03-21T00:00:00Z', completed_at: '2025-03-20T22:00:00Z' }],
+    };
+    const p = chronologyProblems(bad).join('\n');
+    for (const re of [/marked before the meeting started/, /confirmed before the meeting started/, /advance indication .* after the meeting started/, /approved before/, /decided on 2026-10-14/, /completed before it was created/]) expect(p).toMatch(re);
+  });
+  it('pt() turns Pacific wall-clock times into UTC across daylight saving', () => {
+    expect(pt('2026-10-14', '19:00')).toBe('2026-10-15T02:00:00.000Z');
+    expect(pt('2026-11-18', '19:06')).toBe('2026-11-19T03:06:00.000Z');
+  });
+});
+
+describe('sample roster vs the bylaws’ term rules', () => {
+  const rules = termRulesFrom(TERM_RULES);
+  const asRoster = (rows: ReturnType<typeof demoRoleRows>) => rows.map((r) => ({ person_id: r.key, name: r.name, role: r.role, voting: r.voting, term_start: r.term_start, term_end: r.term_end }));
+  it('seeds nine staggered directors (3 per class) and one-year officers who are directors', () => {
+    const rows = demoRoleRows();
+    const seats = rows.filter((r) => r.role === 'director');
+    expect(seats).toHaveLength(9);
+    const byYear = seats.reduce<Record<string, number>>((a, r) => ({ ...a, [r.term_end!.slice(0, 4)]: (a[r.term_end!.slice(0, 4)] ?? 0) + 1 }), {});
+    expect(byYear).toEqual({ 2027: 3, 2028: 3, 2029: 3 });
+    expect(rows.filter((r) => ['president', 'vice_president', 'secretary', 'treasurer'].includes(r.role)).every((r) => !r.voting)).toBe(true);
+    const c = rosterCheck(asRoster(rows), rules);
+    expect(c.problems).toEqual([]);
+    expect(c.ok.length).toBe(2);
+  });
+  it('flags the old roster: identical terms for all nine, officers on three-year terms', () => {
+    const old = ['Pat', 'Jordan', 'Casey', 'Morgan', 'Taylor', 'Riley', 'Sam', 'Drew', 'Avery'].map((n, i) => ({ person_id: n, name: n, role: ['president', 'vice_president', 'secretary', 'treasurer'][i] ?? 'director', voting: true, term_start: '2024-10-15', term_end: '2027-10-14' }));
+    const c = rosterCheck(old, rules);
+    expect(c.problems.join(' ')).toMatch(/All 9 directors’ terms end in 2027/);
+    expect(c.problems.filter((p) => /longer than the one-year officer term/.test(p))).toHaveLength(4);
+  });
+  it('flags an officer who is not a director, and checks nothing without rules', () => {
+    const c = rosterCheck([{ person_id: 'x', name: 'X', role: 'treasurer', voting: false, term_start: '2026-10-14', term_end: '2027-10-11' }], rules);
+    expect(c.problems.join(' ')).toMatch(/holds no director seat/);
+    expect(rosterCheck([], null)).toEqual({ problems: [], ok: [] });
+  });
+});
+
+describe('visitor-scoped sample papers', () => {
+  const rows = [{ id: 'shared', demo_visitor: null }, { id: 'a', demo_visitor: 'A' }, { id: 'b', demo_visitor: 'B' }];
+  it('each visitor sees the shared rows and only their own', () => {
+    expect(visibleToVisitor(rows, 'A').map((r) => r.id)).toEqual(['shared', 'a']);
+    expect(visibleToVisitor(rows, 'B').map((r) => r.id)).toEqual(['shared', 'b']);
+    expect(visibleToVisitor(rows, null).map((r) => r.id)).toEqual(['shared']);
+  });
+  it('a visitor’s sample paper closes their matching assignment only', () => {
+    const tasks = [{ motion_id: 'm', source_key: 'readiness:gm_recommendation', status: 'open' }, { motion_id: 'm', source_key: 'readiness:funding_plan', status: 'open' }];
+    const out = overlayAssignments(tasks, [{ motion_id: 'm', kind: 'recommendation', title: DEMO_PAPERS['readiness:gm_recommendation'].title }]);
+    expect(out.map((t) => t.status)).toEqual(['completed', 'open']);
+    expect(kindForAssignment('readiness:funding_plan')).toBe('funding_plan');
+  });
+  it('the sample papers satisfy the readiness items they are for', () => {
+    const base = {
+      motion: { title: 'Resurface Courts 1–8', body: 'Contract for resurfacing at a cost not to exceed $121,200, funded from the capital reserve.', category: 'spend', amount_cents: 12120000 },
+      decisions: [
+        { id: 'd1', title: 'Get three bids for resurfacing Courts 1–8', resolution: 'The General Manager obtains three bids for acrylic resurfacing of Courts 1–8 and brings a recommendation to the board before the contract is awarded.', decided_on: '2026-05-14', status: 'adopted', tally: { yes: 7, no: 2 }, source_excerpt: 'No contract was approved; the contract will come back to the board for a separate vote.', tags: ['courts', 'resurfacing', 'bids'], amount_cents: null },
+        { id: 'd2', title: 'Capital reserve floor of $150,000', resolution: 'The club maintains a minimum capital reserve balance of $150,000 at all times; no capital project is approved that would take reserves below that floor without a funding plan.', decided_on: '2023-09-19', status: 'adopted', tally: null, source_excerpt: null, tags: ['reserves'], amount_cents: 15000000 },
+      ],
+      rules: null, reserve: { reserve_cents: 31000000, committed_cents: 4000000, floor_cents: 15000000 }, people: { gm: 'Chris Walker', treasurer: 'Morgan Ellis', secretary: 'Casey Brooks' },
+    } as any;
+    const bids = ['Briarwood Court Surfaces', 'ProCourt West', 'Valley Sport Surfaces'].map((title) => ({ title, kind: 'bid' }));
+    const papers = Object.values(DEMO_PAPERS).map((p) => ({ title: p.title, kind: p.kind }));
+    const before = motionReadiness({ ...base, evidence: bids });
+    const after = motionReadiness({ ...base, evidence: [...bids, ...papers] });
+    const state = (r: any, k: string) => r.items.find((i: any) => i.key === k)?.state;
+    expect(state(before, 'gm_recommendation')).not.toBe('met');
+    expect(state(after, 'gm_recommendation')).toBe('met');
+    expect(state(after, 'funding_plan')).toBe('met');
+    expect(state(after, 'bid_comparison')).toBe('met');
+  });
+});

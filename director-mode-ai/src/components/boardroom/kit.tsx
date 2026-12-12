@@ -56,9 +56,16 @@ export const CLUB_TZ = 'America/Los_Angeles';
 export const fmtDate = (s: string | null | undefined, style: 'medium' | 'long' = 'medium') => (s ? new Date(s.length === 10 ? s + 'T12:00:00Z' : s).toLocaleDateString('en-US', { dateStyle: style, timeZone: s.length === 10 ? 'UTC' : CLUB_TZ }) : '—');
 export const fmtDateTime = (s: string | null | undefined) => (s ? new Date(s).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone: CLUB_TZ }) : '—');
 
+/** "December 15" in club time: the day a meeting decides something. */
+export const meetingDay = (iso: string) => new Date(iso).toLocaleDateString('en-US', { month: 'long', day: 'numeric', timeZone: CLUB_TZ });
+/** For an undecided motion on a meeting: "For decision December 15" (never "decided", which reads as done). */
+export const forDecision = (meetingStartsAt: string) => `For decision ${meetingDay(meetingStartsAt)}`;
+/** "6 of 9 consented · 3 remaining": written consent is unanimous, so say how many are still needed. */
+export const consentCount = (consented: number, total: number) => `${consented} of ${total} consented · ${Math.max(0, total - consented)} remaining`;
+
 /** When an open vote gets settled: its close time, or the meeting it waits for. */
 export const whenDecided = (closesAt: string | null | undefined, meetingStartsAt?: string | null) =>
-  closesAt ? `closes ${fmtDateTime(closesAt)}` : meetingStartsAt ? `decided at the ${fmtDate(meetingStartsAt)} meeting` : 'open until the chair closes it';
+  closesAt ? `closes ${fmtDateTime(closesAt)}` : meetingStartsAt ? forDecision(meetingStartsAt).replace(/^For/, 'for') : 'open until the chair closes it';
 
 /** Meeting date pieces in club time, for the docket. */
 export function meetingParts(iso: string) {
@@ -73,8 +80,8 @@ export function meetingParts(iso: string) {
  * One pip per voting seat, brass once that director has responded. Boardroom's signature mark.
  * `advance`: a meeting motion not yet recorded, where responses are non-binding advance indications, not votes.
  */
-export function SeatPips({ voted, total, advance = false, dark = false, className = '' }: { voted: number; total: number; advance?: boolean; dark?: boolean; className?: string }) {
-  const said = advance ? `${voted} of ${total} directors have given an advance indication (not a vote)` : `${voted} of ${total} directors have voted`;
+export function SeatPips({ voted, total, advance = false, consent = false, dark = false, className = '' }: { voted: number; total: number; advance?: boolean; consent?: boolean; dark?: boolean; className?: string }) {
+  const said = advance ? `${voted} of ${total} directors have given an advance indication (not a vote)` : consent ? `${consentCount(voted, total)}` : `${voted} of ${total} directors have voted`;
   return (
     <span role="img" aria-label={said} className={`flex gap-1 ${className}`}>
       {Array.from({ length: total }, (_, i) => <span key={i} className={`h-1.5 flex-1 rounded-full ${i < voted ? 'bg-[#B08D57]' : dark ? 'bg-white/15' : 'bg-[#E9E2D4]'}`} />)}

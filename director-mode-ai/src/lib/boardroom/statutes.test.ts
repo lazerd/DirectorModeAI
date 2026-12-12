@@ -104,7 +104,9 @@ describe('preflight tests the statutory subject before competing thresholds', ()
     expect(pf.unresolved[0]).toMatch(/§7150\(a\)\(4\)/);
     expect(pf.counsel?.[0]).toMatch(/§7150\(a\)\(4\)/);
     expect(pf.status).not.toBe('eligible');
-    expect(pf.competing?.length).toBe(2); // the bylaws' conflict is still shown, never resolved by us
+    // The board can't adopt it at any threshold, so its competing amendment thresholds don't decide anything.
+    expect(pf.competing).toBeUndefined();
+    expect(pf.decision?.headline).toBe('Member approval required');
   });
   test('no subject text, or another entity form: unchanged behavior', () => {
     expect(runPreflight({ ...base }, rules).statutory).toEqual([]);

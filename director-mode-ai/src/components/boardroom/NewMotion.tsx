@@ -28,9 +28,10 @@ export default function NewMotion({ meetings, canRestricted }: { meetings: { id:
 
   useEffect(() => {
     if (!open) return;
-    const t = setTimeout(() => { act('motion_preflight', f).then(setPf).catch(() => setPf(null)); }, 350);
+    const t = setTimeout(() => { act('motion_preflight', f).then(setPf).catch(() => setPf(null)); }, 600);
     return () => clearTimeout(t);
-  }, [open, f.category, f.amount, f.dues_pct, f.method]); // eslint-disable-line react-hooks/exhaustive-deps
+    // The wording matters too: the subject is tested against state law before any board threshold.
+  }, [open, f.category, f.amount, f.dues_pct, f.method, f.title, f.body]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function suggest() {
     if (locked || f.restricted) return; // restricted material never goes to the AI

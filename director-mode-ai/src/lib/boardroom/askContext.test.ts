@@ -14,9 +14,9 @@ const courts: PacketMotion = {
   readiness: {
     status: 'not_confirmed', summary: '2 things not confirmed yet. Next: Jordan Lee (GM).',
     items: [
-      { key: 'bid_comparison', label: 'Bid comparison attached', state: 'met', detail: '3 bid papers attached.', owner: null },
-      { key: 'gm_recommendation', label: 'GM recommendation attached', state: 'not_confirmed', detail: 'Not confirmed: none is attached.', owner: 'Jordan Lee (GM)' },
-      { key: 'funding_plan', label: 'Funding plan', state: 'not_confirmed', detail: 'Paying $121,200 from reserves leaves $148,800, $1,200 below the $150,000 floor.', owner: 'Morgan Ellis (treasurer)' },
+      { key: 'bid_comparison', label: 'Three bids', state: 'met', detail: '3 bid papers attached.', owner: null },
+      { key: 'gm_recommendation', label: 'GM’s written recommendation', state: 'not_confirmed', detail: 'Not confirmed: none is attached.', owner: 'Jordan Lee (GM)', ownerName: 'Jordan Lee', due: '2026-12-12' },
+      { key: 'funding_plan', label: 'Treasurer’s funding plan', state: 'not_confirmed', detail: 'Paying $121,200 from reserves leaves $148,800, $1,200 below the $150,000 floor.', owner: 'Morgan Ellis (treasurer)', ownerName: 'Morgan Ellis', due: '2026-12-12' },
     ],
   },
 };
@@ -28,14 +28,16 @@ describe('board packet text for Ask', () => {
     expect(t).toMatch(/Vendor bid: ProCourt West, \$128,500/);
     expect(t).toMatch(/Vendor bid: Valley Sport Surfaces, \$134,900/);
     expect(t).toMatch(/December 15, 2026/);
-    expect(t).toMatch(/GM recommendation attached: NOT CONFIRMED.*Owner: Jordan Lee \(GM\)/);
+    expect(t).toMatch(/Missing: GM’s written recommendation — Jordan Lee, due Dec 12\. Owner: Jordan Lee \(GM\)/);
+    expect(t).toMatch(/Done: Three bids/);
+    expect(t).not.toMatch(/recommendation attached/i); // never reads as if it were already there
     expect(t).toMatch(/\$1,200 below the \$150,000 floor/);
-    expect(t).toMatch(/Still to bring before the board can decide: GM recommendation \(Jordan Lee \(GM\)\); funding plan \(Morgan Ellis \(treasurer\)\), for the \$1,200 shortfall below the reserve floor\./);
+    expect(t).toMatch(/Still to bring before the board can decide: GM’s written recommendation \(Jordan Lee, due 2026-12-12\); treasurer’s funding plan \(Morgan Ellis, due 2026-12-12\), for the \$1,200 shortfall below the reserve floor\./);
   });
   test('without financial access, reserve figures are replaced, but the owner and status stay', () => {
     const t = packetText(courts, { finance: false });
     expect(t).not.toMatch(/\$148,800|\$150,000|\$1,200/);
-    expect(t).toMatch(/Funding plan: NOT CONFIRMED.*Owner: Morgan Ellis/);
+    expect(t).toMatch(/Missing: Treasurer’s funding plan — Morgan Ellis, due Dec 12/);
     expect(t).toMatch(/\$121,200/); // a bid amount is packet content, not a financial statement
   });
 });

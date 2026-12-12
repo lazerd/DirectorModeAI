@@ -8,9 +8,9 @@ import { allSections, getDecision, getSection, searchDecisions, searchMinutes, s
 import { recordsForConnector } from './ask';
 import { aiViewer, connectorMode, CONNECTOR_MODES, decisionForAi, financeForAi, plainTally, redactForAi, RESTRICTED_REPLY, RESTRICTED_NOTICE } from './boundary';
 import { orgRules, preflightFor, tallyFor } from './motions';
-import { CATEGORIES, ROUTE_LABEL, votesText } from './preflight';
+import { authorityText, CATEGORIES, votesText } from './preflight';
 import { capitalSnapshot } from './brief';
-import { DUE_LABEL, dueStatus, fundingScenario, guessQuoteComponent, isOverdue, planText, remainingLife, reservePlan } from './reserve';
+import { DUE_LABEL, dueStatus, fundingScenario, guessQuoteComponent, isOverdue, knownPaymentMonths, planText, projectTiming, projectTimingText, remainingLife, reservePlan, timingSummary, timingSummaryText } from './reserve';
 import { DATA_NOTES, filingUrl, peerStats, type BenchRow } from './benchmarks';
 
 /**
@@ -147,14 +147,15 @@ export function buildBoardroomServer(email: string): McpServer {
       amount_dollars: z.number().nonnegative().optional(),
       dues_increase_pct: z.number().optional().describe('For dues_change: the annual percentage increase'),
       method: z.enum(['roll_call', 'counted', 'written_consent', 'secret_ballot']).optional().describe('Default roll_call at a meeting'),
+      motion_text: z.string().max(5000).optional().describe('The motion\'s title and wording. Give it: the subject is checked against state law before any vote threshold (for example, a bylaw amendment that creates a new membership class needs the members).'),
       club,
     },
   }, async (a) => guard(async () => {
     const s = await sess(a.club);
-    const pf = await preflightFor(s.org.id, { category: a.category, amount_cents: a.amount_dollars != null ? Math.round(a.amount_dollars * 100) : null, params: { dues_pct: a.dues_increase_pct ?? null }, method: a.method ?? 'roll_call' });
+    const pf = await preflightFor(s.org.id, { category: a.category, amount_cents: a.amount_dollars != null ? Math.round(a.amount_dollars * 100) : null, params: { dues_pct: a.dues_increase_pct ?? null }, method: a.method ?? 'roll_call', body: a.motion_text ?? null });
     const cov: Coverage = pf.status === 'eligible' ? 'supported' : pf.status === 'additional_requirements' ? 'partial' : 'review_required';
     // The same words the motion page and packet use: who votes, quorum, denominator, abstentions, votes needed.
-    return ok(`Route: ${ROUTE_LABEL[pf.route] ?? pf.route}.${pf.votes?.length ? `\n${votesText(pf)}` : pf.threshold ? ` ${pf.threshold}` : ''}`, env(pf, cov, pf.unresolved ?? []));
+    return ok(`Who decides: ${authorityText(pf)}${pf.votes?.length ? `\n${votesText(pf)}` : pf.threshold ? ` ${pf.threshold}` : ''}`, env(pf, cov, pf.unresolved ?? []));
   }));
 
   server.registerTool('search_decisions', {
@@ -284,6 +285,11 @@ export function buildBoardroomServer(email: string): McpServer {
       due_within_5_years: due, reconciliation: recon(c.rows),
       funding_options: p.options.map((o) => ({ option: o.title, summary: o.summary, one_time: d(o.oneTime), one_time_per_membership: o.oneTimePerUnit != null ? d(o.oneTimePerUnit) : null, contribution_first_year: d(o.firstYearContribution), contribution_later_years: d(o.laterContribution), deferred: o.deferred, verified_every_year_at_or_above_floor: o.check.passes, lowest_balance: d(o.check.minBalance ?? 0), lowest_year: o.check.worstYear })),
       summary: planText(p),
+      monthly_forecast: (() => {
+        // The month-by-month view (next 24 months): payment month of each project, contributions as annual ÷ 12, lowest points, months below the floor.
+        const t = timingSummary(c.rows, c.settings!, p.startCash, { paymentMonths: knownPaymentMonths(c.components as any) });
+        return { from: t.window.from, to: t.window.to, contribution_per_month: d(t.contribution.monthly), contribution_assumption: 'Annual contribution ÷ 12, arriving evenly; actual billing dates not on file.', payments: t.payments.map((x) => ({ project: x.name, amount: d(x.cents), month: x.label, month_known: x.known })), lowest_during_month: t.lowestLow && { month: t.lowestLow.label, balance: d(t.lowestLow.cents), vs_floor: d(t.lowestLow.cents - p.floor) }, lowest_month_end: t.lowestEnd && { month: t.lowestEnd.label, balance: d(t.lowestEnd.cents) }, months_below_floor: t.belowMonths, summary: timingSummaryText(t) };
+      })(),
       assumptions: { inflation_pct: c.settings.inflation_pct, interest_pct: c.settings.interest_pct, membership_units: c.settings.member_units, timing: p.assumptions },
       url: link('/boardroom/app/capital'),
     };
@@ -293,7 +299,7 @@ export function buildBoardroomServer(email: string): McpServer {
   server.registerTool('model_project', {
     title: 'Can we afford a project', annotations: { title: 'Model a capital project', ...RO },
     description: 'Three separate answers for a quoted project: (1) can we pay for it from today\'s cash (cash after commitments and the project, gap to the floor, per-membership charge); (2) with it, can the club afford all scheduled work over the next 5 and 30 years; (3) which contribution, assessment or deferral options keep every year above the floor, each verified by rerunning the projection. If the quote is for a component already in the plan (e.g. court resurfacing) it replaces that estimate and is counted once. Hypothetical, not an approval. Finance roles only.',
-    inputSchema: { quote_dollars: z.number().positive(), months: z.number().int().min(1).max(60).optional(), component: z.string().optional().describe('Name of the planned component this quote replaces, if any'), club },
+    inputSchema: { quote_dollars: z.number().positive(), months: z.number().int().min(1).max(60).optional(), component: z.string().optional().describe('Name of the planned component this quote replaces, if any'), pay_month: z.string().regex(/^\d{4}-\d{2}$/).optional().describe('When the contractor is paid, YYYY-MM. The whole payment is charged in that month and year. Omit if not known.'), club },
   }, async (a) => guard(async () => {
     const s = await sess(a.club); financeOnly(s);
     const c = await capitalSnapshot(s.org.id);
@@ -302,8 +308,11 @@ export function buildBoardroomServer(email: string): McpServer {
     const d = (x: number | null) => (x == null ? null : x / 100);
     const qc = Math.round(a.quote_dollars * 100);
     const componentId = guessQuoteComponent(c.components as any, qc, a.component ?? null);
-    const plan = reservePlan(c.components as any, c.settings, c.planYear, { quote: { cents: qc, componentId } });
-    const data = { today: { cash_after_commitments: d(f.cashAfterCommitments), cash_after_project: d(f.cashAfterProject), gap_to_floor: d(f.gap), one_time_per_membership: d(f.oneTimePerUnit), monthly_per_membership: d(f.monthlyPerUnit), months: a.months ?? 12 }, replaces_component: plan.quoteComponent, with_all_scheduled_work: planText(plan), notes: [...f.notes, ...plan.assumptions] };
+    // Omitted: the component's own cost note decides the month (as on the page), January if none.
+    const pay = a.pay_month ? { year: Number(a.pay_month.slice(0, 4)), month: Number(a.pay_month.slice(5, 7)) } : undefined;
+    const plan = reservePlan(c.components as any, c.settings, c.planYear, { quote: { cents: qc, componentId, pay } });
+    const timing = projectTiming(c.components as any, c.settings, c.planYear, { name: plan.quoteComponent ?? 'Quoted project', cents: qc, componentId, pay }, knownPaymentMonths(c.components as any));
+    const data = { today: { cash_after_commitments: d(f.cashAfterCommitments), cash_after_project: d(f.cashAfterProject), gap_to_floor: d(f.gap), one_time_per_membership: d(f.oneTimePerUnit), monthly_per_membership: d(f.monthlyPerUnit), months: a.months ?? 12 }, replaces_component: plan.quoteComponent, pay_today_vs_on_schedule: projectTimingText(timing), monthly_forecast: timingSummaryText(timing), with_all_scheduled_work: planText(plan), notes: [...f.notes, ...plan.assumptions] };
     const today = f.gap > 0 ? `Paid from today's cash alone, it leaves reserves $${(f.gap / 100).toLocaleString()} short of the floor.` : 'Paid from today\'s cash alone, reserves stay at or above the floor.';
     const later = plan.baseline.check.passes ? '' : ` With all scheduled work, the worst year is ${plan.baseline.check.worstYear}, $${(plan.baseline.check.gap / 100).toLocaleString()} below the floor.`;
     return ok(today + later, env(data, f.state === 'ok' ? 'supported' : 'review_required', f.gap > 0 ? ['A member assessment usually needs member approval: check with check_authority (category "assessment").'] : []));

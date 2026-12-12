@@ -12,7 +12,7 @@ type Answer = {
 type Turn = { q: string; a: Answer | null; error?: string };
 
 const STATUS: Record<string, [string, string]> = {
-  supported: ['green', 'Backed by your records'], partial: ['amber', 'Partly established'], not_found: ['gray', 'Not in your records'], review_required: ['amber', 'Secretary or counsel should confirm'],
+  supported: ['green', 'Backed by your records'], partial: ['amber', 'Partly established'], not_found: ['gray', 'Unavailable to Ask'], review_required: ['amber', 'Secretary or counsel should confirm'],
   restricted: ['gray', 'Restricted record'],
 };
 const KIND: Record<string, string> = { bylaws: 'Governing document', statute: 'State law (ClubMode summary, not the official text)', decision: 'Decision', minutes: 'Approved minutes', finance: 'Financials', business: 'Current board business', packet: 'Board packet' };
@@ -90,7 +90,7 @@ function AnswerView({ a }: { a: Answer }) {
       {a.warnings?.map((w, j) => <p key={j} className="mt-3 rounded-lg bg-[#FBF0D9] px-3 py-2 text-xs text-[#8A5A00]">{w}</p>)}
       <div className="mt-4 flex flex-wrap items-center gap-2">
         <Badge tone={STATUS[a.status]?.[0]}>{STATUS[a.status]?.[1] ?? 'Answer'}</Badge>
-        {cites.length > 0 && <Badge tone="green">Exact wording verified</Badge>}
+        {cites.length > 0 && <Badge tone="green">Source quotations verified</Badge>}
         {cites.length > 0 && unresolved && <Badge tone="amber">Which rule applies isn’t settled</Badge>}
       </div>
       {cites.length > 0 && (

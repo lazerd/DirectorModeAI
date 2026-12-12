@@ -4,6 +4,10 @@ import { currentUser, getSession, ROLE_LABEL } from '@/lib/boardroom/access';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { BoardNav, OrgSwitcher, ActAsBar } from '@/components/boardroom/Shell';
 import { markJoined } from '@/lib/boardroom/onboarding';
+import { ResetSample } from '@/components/boardroom/AttachMissing';
+
+// A persona who is both a director and an officer is labeled by the office.
+const PERSONA_ORDER = ['president', 'vice_president', 'secretary', 'treasurer', 'gm', 'director'];
 
 export const dynamic = 'force-dynamic';
 export const metadata = { robots: { index: false } };
@@ -28,9 +32,10 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   let personas: { id: string; name: string; role: string }[] = [];
   if (s.org.is_demo && (s.can.owner || s.actingAs || s.roles.some((r) => r.role === 'guest' || r.role === 'admin'))) {
     const { data } = await getSupabaseAdmin().from('br_people').select('id, name, br_roles(role)').eq('org_id', s.org.id).eq('is_demo_persona', true).order('name');
-    personas = (data ?? []).map((p: any) => ({ id: p.id, name: p.name, role: ROLE_LABEL[p.br_roles?.find((r: any) => r.role !== 'committee_member')?.role] ?? '' }));
+    personas = (data ?? []).map((p: any) => ({ id: p.id, name: p.name, role: ROLE_LABEL[PERSONA_ORDER.find((k) => (p.br_roles ?? []).some((r: any) => r.role === k)) ?? ''] ?? '' }));
   }
-  const roleText = s.roles.filter((r) => r.role !== 'committee_member').map((r) => ROLE_LABEL[r.role] ?? r.role).join(', ') || 'Member';
+  const rank = (k: string) => { const i = PERSONA_ORDER.indexOf(k); return i < 0 ? 99 : i; };
+  const roleText = s.roles.filter((r) => r.role !== 'committee_member').sort((x, y) => rank(x.role) - rank(y.role)).map((r) => ROLE_LABEL[r.role] ?? r.role).join(', ') || 'Member';
 
   return (
     <div className="flex min-h-screen">
@@ -54,6 +59,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         {s.org.is_demo && (
           <div data-print-hide className="border-b border-[#E3D2B0] bg-[#F3EAD9] px-6 py-2 text-xs text-[#6B4F22]">
             <b>{s.org.settings?.sample_label ?? 'Sample club — all records are fictional'}.</b> {s.org.settings?.demo_note ?? 'Fictional board members and records.'}
+            {s.demoVisitor && !s.demoVisitor.startsWith('u:') && <> <ResetSample className="text-[#6B4F22]" /></>}
             {personas.length > 0 && <ActAsBar personas={personas} acting={s.actingAs ? s.person.id : null} />}
           </div>
         )}

@@ -11,6 +11,9 @@ export const AGENDA_KIND: Record<string, string> = {
   consent: 'Consent', information: 'For information', discussion: 'For discussion', decision: 'For decision',
 };
 
+/** A paper's title as people say it: "Bid: Briarwood Court Surfaces" → "Briarwood Court Surfaces" (the kind is shown separately). */
+export const paperTitle = (title: string) => title.replace(/^(\s*(vendor bid|bid|quote|proposal|gm recommendation|recommendation|funding plan|report)\s*[:\-–—]\s*)+/i, '').trim() || title;
+
 export const ATTACHMENT_KIND: Record<string, string> = {
   bid: 'Vendor bid', recommendation: 'GM recommendation', funding_plan: 'Funding plan', report: 'Report', other: 'Supporting paper',
 };

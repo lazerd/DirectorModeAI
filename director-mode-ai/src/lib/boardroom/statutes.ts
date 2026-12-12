@@ -42,6 +42,8 @@ const BYLAW = /\bby-?laws?\b/i;
 const AMEND = /\b(amend\w*|chang\w*|adopt\w*|repeal\w*|revis\w*|rewrit\w*|add\w*|creat\w*|modif\w*)\b/i;
 const NEW_CLASS = /\b(new|another|additional|second|separate|creat\w*|add\w*|establish\w*|authoriz\w*|introduc\w*)\b[^.?!]{0,60}\b(class|classes|category|categories|tier|tiers)\b[^.?!]{0,40}\bmember/i;
 const NEW_CLASS_2 = /\bmember(ship)?s?\s+(class|classes|category|categories|tier|tiers)\b/i;
+/** Taking away, limiting or changing how members vote (only with "member" nearby, so a change to the board's own vote doesn't match). */
+const MEMBER_VOTE_CHANGE = /\b(remov|eliminat|reduc|limit|restrict|chang|end|suspend|strip|deny|denie|withdraw|take away|takes away)\w*\b[^.]{0,40}\b(vote|votes|voting)\b/i;
 const NEW_WORD = /\b(new|another|additional|second|separate|creat\w*|add\w*|establish\w*|authoriz\w*|introduc\w*)\b/i;
 
 export const STATUTES: Statute[] = [
@@ -181,6 +183,16 @@ export type StatuteFlag = {
   severity: 'members_required' | 'review';
   message: string;
   steps?: string[];
+  /**
+   * How the flag changes WHO DECIDES, not just what's noted: 'members' → the members decide and the
+   * board can only recommend; 'members_maybe' → counsel must confirm before the board acts. Absent → the
+   * decider is unchanged (a note for counsel).
+   */
+  decider?: 'members' | 'members_maybe';
+  /** The plain headline every screen leads with ("Member approval required"). */
+  headline?: string;
+  /** One or two sentences under the headline, with the citation. Same words in preflight, packet, Ask and MCP. */
+  reason?: string;
 };
 
 /**
@@ -199,12 +211,17 @@ export function statutoryFlags(motion: { category: string; title?: string | null
       out.push({
         key: 'ca_7150_new_class', citation: newClass.citation, severity: 'members_required',
         message: 'California Corporations Code §7150(a)(4): authorizing a new class of membership is outside the board’s power to amend the bylaws on its own, even by a unanimous board vote. The members must approve it, and §7150(b)(6) also calls for class approval. Confirm the approvals with counsel.',
+        decider: 'members', headline: 'Member approval required',
+        reason: 'The board cannot authorize a new membership class independently (California Corporations Code §7150(a)(4)). Counsel must confirm applicable class voting requirements (§7150(b)).',
         steps: ['The board may approve sending the amendment to the members.', 'The members approve it (California Corporations Code §7150(a)(4)), including any class approval §7150(b)(6) requires.'],
       });
-    } else if (/\b(number of (members|memberships)|membership (cap|limit)|cap on (members|memberships)|reclassif\w*|cancel\w*\s+(the\s+)?memberships?|voting rights?|dissolution|redemption|transfer\w*\s+(of\s+)?memberships?)\b/i.test(text)) {
+    } else if (/\b(number of (members|memberships)|membership (cap|limit)|cap on (members|memberships)|reclassif\w*|cancel\w*\s+(the\s+)?memberships?|voting rights?|voting power|dissolution|redemption|transfer\w*\s+(of\s+)?memberships?)\b/i.test(text)
+      || (/\bmember/i.test(text) && MEMBER_VOTE_CHANGE.test(text))) {
       out.push({
         key: 'ca_7150', citation: 'California Corporations Code §7150', severity: 'review',
         message: 'California Corporations Code §7150(a): the board can’t amend the bylaws on its own if the change materially and adversely affects members’ voting, dissolution, redemption or transfer rights, changes the number of members authorized, or exchanges, reclassifies or cancels memberships. This amendment appears to touch one of those subjects. Confirm with counsel whether the members must approve it.',
+        decider: 'members_maybe', headline: 'Member approval may be required',
+        reason: 'This amendment appears to affect members’ voting, dissolution, redemption or transfer rights, the number of memberships, or how memberships are classified. The board can’t make those changes alone (California Corporations Code §7150(a)). Counsel must confirm whether the members must approve it before the board acts.',
       });
     }
   }

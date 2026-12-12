@@ -74,11 +74,32 @@ export function deferredCents(cs: Component[], year: number): number {
   return cs.filter((c) => isOverdue(c, year)).reduce((a, c) => a + c.cost_cents, 0);
 }
 
-export type Spend = { name: string; cents: number; componentId: string | null; basis: string };
+export type Spend = {
+  name: string; cents: number; componentId: string | null; basis: string;
+  /** When a quoted project is paid. null = entered as not known; absent = use the component's known month, if any. */
+  pay?: YearMonth | null;
+};
+export type YearMonth = { year: number; month: number };
 export type YearRow = { year: number; start: number; oneTime: number; contribution: number; interest: number; spend: number; end: number; items: string[]; spends: Spend[] };
 
-/** A contractor quote. Linked to a component, it replaces that component's next replacement (counted once). */
-export type ProjectQuote = { cents: number; componentId: string | null; name?: string };
+/**
+ * A contractor quote. Linked to a component, it replaces that component's next replacement (counted once).
+ * `pay` is when the contractor is paid: the whole payment lands in that month AND year, and a linked
+ * component's replacement moves to that year with it. Without `pay` the work is paid in the plan year.
+ */
+export type ProjectQuote = { cents: number; componentId: string | null; name?: string; pay?: YearMonth | null };
+
+/**
+ * Why a payment date can't be modelled, or null if it can. Never substitute a different year: a date
+ * before the plan starts is a "pay today" question (question 1), and a date past the projection is out of range.
+ */
+export function payMonthProblem(pay: YearMonth | null | undefined, planYear: number, years = 30): string | null {
+  if (!pay) return null;
+  if (!Number.isInteger(pay.year) || !Number.isInteger(pay.month) || pay.month < 1 || pay.month > 12) return 'The payment date isn’t a valid month. Use a month and year, like March 2027.';
+  if (pay.year < planYear) return `The projection starts January 1, ${planYear}, so a payment in ${MONTHS[pay.month - 1]} ${pay.year} would come out of today’s cash. Question 1 shows that case. Pick a month from January ${planYear} on, or leave it blank.`;
+  if (pay.year > planYear + years - 1) return `The projection runs through ${planYear + years - 1}. Pick a payment month before then.`;
+  return null;
+}
 
 export type ProjectionOptions = {
   /** Level contribution, or one per year (index 0 = plan year). Defaults to the settings' contribution. */
@@ -101,8 +122,15 @@ export function projectReserves(cs: Component[], s: ReserveSettings, year: numbe
   const quote = o.quote && o.quote.cents > 0 ? o.quote : null;
   const linked = quote?.componentId ? cs.find((c) => c.id === quote.componentId && c.useful_life > 0) ?? null : null;
   const next = new Map(cs.map((c) => [c.id, year + remainingLife(c, year) + Math.max(0, o.deferrals?.[c.id] ?? 0)]));
-  if (linked) next.set(linked.id, year); // the quoted work is done in the plan year, replacing its scheduled replacement
+  // The quoted work is paid in its payment year (the plan year if no date is given), replacing the
+  // component's scheduled replacement; the next one follows a full useful life after that.
+  const pay = quote?.pay && payMonthProblem(quote.pay, year, years) == null ? quote.pay : null;
+  const payYear = pay?.year ?? year;
+  if (linked) next.set(linked.id, payYear);
   let quotePending = !!linked;
+  const paidIn = pay ? `, paid ${MONTHS[pay.month - 1]} ${pay.year}` : '';
+  // Given (a date, or null for "not known") → the spend carries it; not given → the month-by-month view uses the club's notes.
+  const payField = quote && quote.pay !== undefined ? { pay: pay ?? null } : {};
 
   const rows: YearRow[] = [];
   let bal = s.reserve_cents - s.committed_cents;
@@ -111,11 +139,11 @@ export function projectReserves(cs: Component[], s: ReserveSettings, year: numbe
     const start = bal;
     const oneTime = i === 0 ? Math.max(0, o.oneTime ?? 0) : 0;
     const spends: Spend[] = [];
-    if (i === 0 && quote && !linked) spends.push({ name: quote.name || 'Quoted project', cents: quote.cents, componentId: null, basis: 'Contractor quote (fixed price)' });
+    if (y === payYear && quote && !linked) spends.push({ name: quote.name || 'Quoted project', cents: quote.cents, componentId: null, basis: `Contractor quote (fixed price)${paidIn}`, ...payField });
     for (const c of cs) {
       if (next.get(c.id) !== y || c.useful_life <= 0) continue;
       if (quotePending && linked && c.id === linked.id) {
-        spends.push({ name: c.name, cents: quote!.cents, componentId: c.id, basis: 'Contractor quote (fixed price), replaces the component estimate' });
+        spends.push({ name: c.name, cents: quote!.cents, componentId: c.id, basis: `Contractor quote (fixed price)${paidIn}, replaces the component estimate`, ...payField });
         quotePending = false;
       } else {
         const base = c.cost_year ?? year;
@@ -211,6 +239,8 @@ export function reservePlan(cs: Component[], s: ReserveSettings, planYear: numbe
   const years = o.years ?? 30;
   const floor = s.floor_cents;
   const quote = o.quote && o.quote.cents > 0 ? o.quote : null;
+  const bad = payMonthProblem(quote?.pay, planYear, years);
+  if (bad) throw new Error(bad);
   const quoteComp = quote?.componentId ? cs.find((c) => c.id === quote.componentId) ?? null : null;
   const cur = s.annual_contribution_cents;
   const units = s.member_units > 0 ? s.member_units : 0;
@@ -276,7 +306,8 @@ export function reservePlan(cs: Component[], s: ReserveSettings, planYear: numbe
     `Interest: ${s.interest_pct}% on the balance at the start of each year. Construction inflation: ${s.inflation_pct}% a year from each estimate's cost year. A quote is a fixed price and is not inflated.`,
     `Each year's closing balance is tested against the ${usdText(floor)} floor. That is a year-end test only: if a project is paid before that year's contributions arrive, cash dips lower during the year. The month-by-month view covers the next 24 months.`,
     `A one-time assessment is counted from January 1 of ${planYear}, so in this year-end table it earns a full year of interest. It only does that if it is actually collected in early January and stays in the account.`,
-    quote ? (quoteComp ? `The ${usdText(quote.cents)} quote replaces the ${quoteComp.name} estimate, so it is counted once.` : `The ${usdText(quote.cents)} quote is not linked to a component, so it is added on top of the scheduled work in ${planYear}.`) : '',
+    quote ? (quoteComp ? `The ${usdText(quote.cents)} quote replaces the ${quoteComp.name} estimate, so it is counted once.` : `The ${usdText(quote.cents)} quote is not linked to a component, so it is added on top of the scheduled work in ${quote.pay ? quote.pay.year : planYear}.`) : '',
+    quote?.pay ? `The contractor is paid in ${MONTHS[quote.pay.month - 1]} ${quote.pay.year}, as entered, so the whole ${usdText(quote.cents)} is charged then.${quoteComp && quote.pay.year !== planYear + remainingLife(quoteComp, planYear) ? ` The ${quoteComp.name} replacement moves from ${planYear + remainingLife(quoteComp, planYear)} to ${quote.pay.year}, and the next one is due ${quote.pay.year + quoteComp.useful_life}.` : ''}` : quote ? `No payment date entered: the quote is charged in ${planYear}, and the month-by-month check assumes January, the most cautious case.` : '',
   ].filter(Boolean);
 
   return { planYear, years, floor, startCash, currentContribution: cur, units, today, quote, quoteComponent: quoteComp?.name ?? null, baseline, firstYearGap, options, assumptions };
@@ -350,7 +381,7 @@ export type MonthTiming = {
 };
 export type MonthRow = {
   year: number; month: number; label: string; start: number; assessment: number; contribution: number; interest: number; spend: number;
-  items: { name: string; cents: number; known: boolean }[];
+  items: { name: string; cents: number; known: boolean; componentId?: string | null }[];
   /** Lowest point in the month: after any project is paid, before that month's contribution and interest arrive. */
   low: number; end: number; below: boolean;
 };
@@ -384,12 +415,14 @@ export function monthlyProjection(rows: YearRow[], s: Pick<ReserveSettings, 'int
     const assessment = month === aMonth ? yr.oneTime : 0;
     const items: MonthRow['items'] = [];
     for (const x of yr.spends) {
+      // A quote carries its own payment date (null = entered as unknown); otherwise use the club's note for the component.
       const isQuote = x.basis.startsWith('Contractor quote');
-      const when = (isQuote ? timing.paymentMonths?.quote : null) ?? (x.componentId ? timing.paymentMonths?.[x.componentId] : null);
+      const pm = timing.paymentMonths ?? {};
+      const when = x.pay !== undefined ? x.pay : isQuote && 'quote' in pm ? pm.quote : x.componentId ? pm[x.componentId] : null;
       const known = !!when && when.year === yr.year;
       const pay = known ? when!.month : 1;
       if (pay !== month) continue;
-      items.push({ name: x.name, cents: x.cents, known });
+      items.push({ name: x.name, cents: x.cents, known, componentId: x.componentId });
       if (!known) unresolved.push(`${x.name} (${usdText(x.cents)}, ${yr.year}): payment month not known, so it is assumed paid in January ${yr.year}, the most cautious case.`);
     }
     const spend = items.reduce((a, x) => a + x.cents, 0);
@@ -411,4 +444,122 @@ export function monthlyProjection(rows: YearRow[], s: Pick<ReserveSettings, 'int
     'Interest is credited monthly here and yearly in the year-end table, so the two December balances differ slightly.',
   ].filter(Boolean);
   return { rows: out, floor, lowest, below, passes: below.length === 0, resolved: unresolved.length === 0, unresolved: Array.from(new Set(unresolved)), notes };
+}
+
+
+/* ---------- Timing summary: the month-by-month view in words, for Ask, the AI connector and readiness ---------- */
+
+/** Payment months the club has written down in a component's cost note or notes ("Fixed-price bid for March 2027 work"). */
+export function knownPaymentMonths(cs: { id: string; cost_source?: string | null; notes?: string | null }[]): Record<string, YearMonth & { source: string }> {
+  const out: Record<string, YearMonth & { source: string }> = {};
+  for (const c of cs) {
+    const m = parseMonthYear(c.cost_source) ?? parseMonthYear(c.notes);
+    if (m) out[c.id] = { ...m, source: String(parseMonthYear(c.cost_source) ? c.cost_source : c.notes) };
+  }
+  return out;
+}
+
+const longLabel = (r: MonthRow) => `${MONTHS[r.month - 1]} ${r.year}`;
+
+export type TimingSummary = {
+  planYear: number; floor: number; startCash: number; interestPct: number;
+  contribution: { annual: number; monthly: number };
+  window: { from: string; to: string; months: number };
+  /** Every project paid in the window, in its month. */
+  payments: { name: string; cents: number; label: string; known: boolean }[];
+  /** Lowest cash during a month: right after a payment, before that month's contribution and interest. */
+  lowestLow: { label: string; cents: number } | null;
+  /** Lowest month-end balance. */
+  lowestEnd: { label: string; cents: number } | null;
+  belowMonths: string[];
+  /** The plan year's year-end close from the annual table, for comparison. */
+  yearEnd: { year: number; cents: number } | null;
+  resolved: boolean; unresolved: string[];
+  /** One project seen two ways: paid today from today's cash, and on its scheduled payment date. */
+  project: null | {
+    name: string; cents: number;
+    today: { after: number; vsFloor: number };
+    scheduled: { label: string; known: boolean; low: number; monthEnd: number; vsFloor: number } | null;
+    /** Scheduled after the 24-month window: only its year is shown. */
+    laterYear: number | null;
+  };
+};
+
+/**
+ * The month-by-month check (monthlyProjection) summed up: when each project is paid, the
+ * contribution assumption, the lowest points and the months below the floor, and, for one project,
+ * "pay today" against "pay on schedule". Same figures as question 4 on the Capital & Reserves page.
+ */
+export function timingSummary(rows: YearRow[], s: ReserveSettings, startCash: number, timing: MonthTiming = {}, project?: { name: string; cents: number; componentId: string | null } | null): TimingSummary {
+  const m = monthlyProjection(rows, s, startCash, timing);
+  const floor = s.floor_cents;
+  let lowestLow: MonthRow | null = null, lowestEnd: MonthRow | null = null;
+  for (const r of m.rows) {
+    if (!lowestLow || r.low < lowestLow.low) lowestLow = r;
+    if (!lowestEnd || r.end < lowestEnd.end) lowestEnd = r;
+  }
+  const annual = rows[0]?.contribution ?? 0;
+  const payments = m.rows.flatMap((r) => r.items.map((x) => ({ name: x.name, cents: x.cents, label: longLabel(r), known: x.known })));
+  let proj: TimingSummary['project'] = null;
+  if (project) {
+    const after = s.reserve_cents - s.committed_cents - project.cents;
+    const matches = (x: { name: string; componentId?: string | null }) => (project.componentId ? x.componentId === project.componentId : x.name === project.name);
+    const r = m.rows.find((row) => row.items.some(matches)) ?? null;
+    const later = r ? null : rows.slice(Math.ceil(m.rows.length / 12)).find((y) => y.spends.some(matches))?.year ?? null;
+    proj = {
+      name: project.name, cents: project.cents,
+      today: { after, vsFloor: after - floor },
+      scheduled: r ? { label: longLabel(r), known: r.items.find(matches)!.known, low: r.low, monthEnd: r.end, vsFloor: r.low - floor } : null,
+      laterYear: later,
+    };
+  }
+  return {
+    planYear: rows[0]?.year ?? 0, floor, startCash, interestPct: Number(s.interest_pct),
+    contribution: { annual, monthly: Math.floor(annual / 12) },
+    window: { from: m.rows[0] ? longLabel(m.rows[0]) : '', to: m.rows.length ? longLabel(m.rows[m.rows.length - 1]) : '', months: m.rows.length },
+    payments,
+    lowestLow: lowestLow ? { label: longLabel(lowestLow), cents: lowestLow.low } : null,
+    lowestEnd: lowestEnd ? { label: longLabel(lowestEnd), cents: lowestEnd.end } : null,
+    belowMonths: m.below.map(longLabel),
+    yearEnd: rows[0] ? { year: rows[0].year, cents: rows[0].end } : null,
+    resolved: m.resolved, unresolved: m.unresolved,
+    project: proj,
+  };
+}
+
+/** One project's timing, from the same projection: the quote replaces its component (counted once) and is paid when the club says. */
+export function projectTiming(cs: Component[], s: ReserveSettings, planYear: number, p: { name: string; cents: number; componentId: string | null; pay?: YearMonth | null }, known: Record<string, YearMonth>): TimingSummary {
+  const pay = p.pay && payMonthProblem(p.pay, planYear) == null ? p.pay : undefined;
+  const plan = reservePlan(cs, s, planYear, { quote: { cents: p.cents, componentId: p.componentId, name: p.name, pay } });
+  const paymentMonths = Object.fromEntries(Object.entries(known).map(([id, x]) => [id, { year: x.year, month: x.month }]));
+  const comp = p.componentId ? cs.find((c) => c.id === p.componentId) : null;
+  return timingSummary(plan.baseline.rows, s, plan.startCash, { paymentMonths }, { name: comp?.name ?? p.name, cents: p.cents, componentId: p.componentId });
+}
+
+const vsFloorText = (v: number) => (v >= 0 ? `${usdText(v)} above the floor` : `${usdText(-v)} below the floor`);
+
+/** "If paid today … On the March 2027 schedule …": the two views of one project, in one sentence each. */
+export function projectTimingText(t: TimingSummary): string {
+  const p = t.project;
+  if (!p) return '';
+  const today = `If paid today from today's cash: ${usdText(p.today.after)} left, ${vsFloorText(p.today.vsFloor)}.`;
+  if (p.scheduled) {
+    const sc = p.scheduled;
+    return `${today} On the ${sc.label} schedule${sc.known ? '' : ' (month not known, so January is assumed)'}: ${usdText(sc.low)} right after the payment, ${vsFloorText(sc.vsFloor)} at the low point, and ${usdText(sc.monthEnd)} at the end of ${sc.label} once that month's contribution and interest arrive.`;
+  }
+  return `${today}${p.laterYear ? ` It is scheduled in ${p.laterYear}, after the 24-month window; see the year-end table.` : ''}`;
+}
+
+export function timingSummaryText(t: TimingSummary): string {
+  const lines = [
+    `Month-by-month reserve forecast, ${t.window.from} to ${t.window.to} (${t.window.months} months). Same projection as question 4 on the Capital & Reserves page. The annual table tests year ends only; this tests every month, as a floor that applies "at all times" requires.`,
+    `Assumptions: starts January 1, ${t.planYear} with ${usdText(t.startCash)} (reserve cash after commitments). Contributions of ${usdText(t.contribution.annual)} a year are assumed to arrive evenly, ${usdText(t.contribution.monthly)} a month (annual ÷ 12); actual billing dates are not on file. Interest ${t.interestPct}% a year, credited monthly. Each project is paid at the start of its month, before that month's contribution arrives.`,
+    t.payments.length ? `Project payments in the window: ${t.payments.map((x) => `${x.name} ${usdText(x.cents)} in ${x.label}${x.known ? '' : ' (month not known, January assumed)'}`).join('; ')}.` : 'No project payments in the window.',
+    t.lowestLow ? `Lowest cash during a month (right after a payment, before that month's contribution): ${usdText(t.lowestLow.cents)} in ${t.lowestLow.label}, ${vsFloorText(t.lowestLow.cents - t.floor)} (floor ${usdText(t.floor)}).` : '',
+    t.lowestEnd ? `Lowest month-end balance: ${usdText(t.lowestEnd.cents)} in ${t.lowestEnd.label}.` : '',
+    t.belowMonths.length ? `Months below the floor: ${t.belowMonths.join(', ')}.` : `Months below the floor: none in the ${t.window.months} months.`,
+    t.yearEnd ? `For comparison, the annual table's ${t.yearEnd.year} year-end close is ${usdText(t.yearEnd.cents)}.` : '',
+    ...t.unresolved,
+  ];
+  return lines.filter(Boolean).join('\n');
 }

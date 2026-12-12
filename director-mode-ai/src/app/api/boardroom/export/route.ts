@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { getSession } from '@/lib/boardroom/access';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { SAMPLE_LABEL } from '@/lib/boardroom/demo/sample';
+import { overlayAssignments, visibleToVisitor } from '@/lib/boardroom/demo/visible';
 import { groupInForce, replacedChain, type Dec } from '@/lib/boardroom/inForce';
 import { buildManifest, classifyVotes, EXPORT_SCHEMA_VERSION, motionRecords, redactSampleAudit } from '@/lib/boardroom/exportRecord';
 
@@ -83,6 +84,10 @@ export async function GET(req: Request) {
     out.roles = ((out.roles as any[]) ?? []).filter((r) => ids.has(r.person_id));
     // The audit trail stays in the file; guest visitors' identities don't.
     out.audit = redactSampleAudit((out.audit as any[]) ?? [], ids);
+    // Sample papers a visitor attached are theirs alone: other visitors' never appear, and their own close the matching assignments.
+    const mine = visibleToVisitor(((out.attachments as any[]) ?? []), s.demoVisitor);
+    out.attachments = mine;
+    out.action_items = overlayAssignments(((out.action_items as any[]) ?? []), mine.filter((a) => a.demo_visitor));
   }
   // Executive session stays with the people allowed to see it.
   if (!s.can.restricted) {

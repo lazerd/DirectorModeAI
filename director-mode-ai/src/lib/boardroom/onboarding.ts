@@ -135,7 +135,7 @@ export async function markJoined(personId: string) {
   await getSupabaseAdmin().from('br_people').update({ joined_at: new Date().toISOString() }).eq('id', personId).is('joined_at', null);
 }
 
-export type Step = { key: string; title: string; detail: string; done: boolean; href: string; cta: string; who: 'manager' | 'everyone' };
+export type Step = { key: string; title: string; detail: string; done: boolean; href: string; cta: string; who: 'manager' | 'everyone'; optional?: boolean };
 
 /** The setup checklist for a real (non-demo) board. */
 export async function setupSteps(s: Session): Promise<Step[]> {
@@ -154,7 +154,7 @@ export async function setupSteps(s: Session): Promise<Step[]> {
     { key: 'bylaws', who: 'manager', title: 'Upload your bylaws', detail: 'The PDF or Word file. Boardroom splits it into searchable sections and finds the voting and approval rules for the secretary to check.', done: (docs ?? 0) > 0, href: '/boardroom/app/governance', cta: 'Add bylaws' },
     { key: 'board', who: 'manager', title: 'Add your board', detail: 'Each director, officer and the GM, with the email they’ll sign in with. They get an invitation by email.', done: others.length > 0, href: '/boardroom/app/people', cta: 'Add people' },
     { key: 'invites', who: 'manager', title: 'Everyone invited', detail: others.length ? `${others.length - uninvited.length} of ${others.length} invited or signed in.` : 'Add people first.', done: others.length > 0 && uninvited.length === 0, href: '/boardroom/app/people', cta: 'Send invitations' },
-    { key: 'connect', who: 'everyone', title: 'Connect your Claude or ChatGPT', detail: 'Optional. Ask your own assistant about the bylaws, decisions and the agenda. Everything also works inside Boardroom.', done: !!(me as any)?.mcp_connected_at, href: '/boardroom/app/connect', cta: 'Connect' },
+    { key: 'connect', who: 'everyone', title: 'Connect your Claude or ChatGPT', detail: 'Optional. Ask your own assistant about the bylaws, decisions and the agenda. Everything also works inside Boardroom.', done: !!(me as any)?.mcp_connected_at, href: '/boardroom/app/connect', cta: 'Connect', optional: true },
     { key: 'financials', who: 'manager', title: 'Import a financial package', detail: 'Last month’s statements as your controller sends them (Excel or PDF from Jonas, Clubessential, Northstar or QuickBooks). The treasurer’s brief is built from it.', done: (periods ?? 0) > 0, href: '/boardroom/app/financials', cta: 'Import' },
     { key: 'meeting', who: 'manager', title: 'Schedule your next board meeting', detail: 'Agenda, attendance, motions and minutes all hang off the meeting.', done: (meetings ?? 0) > 0, href: '/boardroom/app/meetings', cta: 'Add meeting' },
   ];

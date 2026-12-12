@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { checkRows, dueStatus, monthlyProjection, parseMonthYear, fundingScenario, guessQuoteComponent, projectReserves, requiredContribution, reservePlan, type Component, type ReserveSettings } from './reserve';
+import { checkRows, dueStatus, knownPaymentMonths, monthlyProjection, parseMonthYear, payMonthProblem, projectTiming, projectTimingText, fundingScenario, guessQuoteComponent, projectReserves, requiredContribution, reservePlan, timingSummary, timingSummaryText, type Component, type ReserveSettings } from './reserve';
 
 /** The demo club's reserve study (src/lib/boardroom/demo/seed.ts), in cents. */
 const $ = (d: number) => Math.round(d * 100);
@@ -160,5 +160,123 @@ describe('month by month, next 24 months', () => {
     expect(parseMonthYear('with work scheduled for Sept 2027.')).toEqual({ year: 2027, month: 9 });
     expect(parseMonthYear('Marina 2027 dredging')).toBeNull();
     expect(parseMonthYear(null)).toBeNull();
+  });
+});
+
+describe('payment date: the whole payment moves to the month AND year entered', () => {
+  const courts: Component[] = [{ id: 'k', name: 'Courts 1–8 acrylic resurfacing', category: 'tennis', install_year: 2018, useful_life: 7, remaining_life_override: null, cost_cents: $(121200), condition: 'poor', cost_year: 2027 }];
+  const notes = { paymentMonths: { k: { year: 2027, month: 3 } } }; // the cost note says March 2027
+
+  test('2027-03: charged in March 2027', () => {
+    const p = reservePlan(courts, S, PLAN_YEAR, { quote: { cents: $(400000), componentId: 'k', pay: { year: 2027, month: 3 } } });
+    expect(p.baseline.rows[0].spend).toBe($(400000));
+    expect(p.baseline.rows[0].spends[0].basis).toMatch(/paid March 2027/);
+    const m = monthlyProjection(p.baseline.rows, S, p.startCash, notes);
+    expect(m.rows[2].spend).toBe($(400000));
+    expect(m.rows[2].items[0].known).toBe(true);
+    expect(m.lowest!.low).toBe($(-100275.25));
+    expect(m.resolved).toBe(true);
+  });
+
+  test('2028-03: nothing in 2027, the quote in March 2028, the component moved out of 2027, next replacement 2035', () => {
+    const p = reservePlan(courts, S, PLAN_YEAR, { quote: { cents: $(400000), componentId: 'k', pay: { year: 2028, month: 3 } } });
+    const r = p.baseline.rows;
+    expect(r[0].spend).toBe(0);
+    expect(r[1].spend).toBe($(400000));
+    expect(r[1].spends[0].basis).toMatch(/paid March 2028/);
+    expect(r.find((y) => y.year === 2035)!.items).toContain('Courts 1–8 acrylic resurfacing');
+    expect(r.filter((y) => y.year > 2028 && y.year < 2035).every((y) => y.spend === 0)).toBe(true);
+    expect(p.assumptions.join(' ')).toMatch(/paid in March 2028.*moves from 2027 to 2028/);
+    // Year end, chart and tiles all read these rows; the month view follows the same date.
+    const m = monthlyProjection(r, S, p.startCash, notes);
+    expect(m.rows.slice(0, 12).every((x) => x.spend === 0)).toBe(true);
+    expect(m.rows[14].label).toBe('Mar 2028');
+    expect(m.rows[14].spend).toBe($(400000));
+    expect(m.rows[14].items[0].known).toBe(true);
+    expect(m.resolved).toBe(true);
+    expect(m.unresolved).toEqual([]);
+  });
+
+  test('2028-03 for a quote not linked to a component: added in 2028 on top of the plan', () => {
+    const p = reservePlan(courts, S, PLAN_YEAR, { quote: { cents: $(50000), componentId: null, name: 'Shade structure', pay: { year: 2028, month: 6 } } });
+    expect(p.baseline.rows[0].items).toEqual(['Courts 1–8 acrylic resurfacing']);
+    expect(p.baseline.rows[1].items).toEqual(['Shade structure']);
+    const m = monthlyProjection(p.baseline.rows, S, p.startCash, notes);
+    expect(m.rows[17].items.map((x) => x.name)).toEqual(['Shade structure']);
+  });
+
+  test('blank: charged in the plan year, January assumed and flagged, even when the component has a note', () => {
+    const p = reservePlan(courts, S, PLAN_YEAR, { quote: { cents: $(400000), componentId: 'k', pay: null } });
+    expect(p.baseline.rows[0].spend).toBe($(400000));
+    const m = monthlyProjection(p.baseline.rows, S, p.startCash, notes);
+    expect(m.rows[0].spend).toBe($(400000));
+    expect(m.rows[0].items[0].known).toBe(false);
+    expect(m.resolved).toBe(false);
+    expect(p.assumptions.join(' ')).toMatch(/No payment date entered/);
+  });
+
+  test('a date before the plan starts, or past it, is refused with a reason, never moved to another year', () => {
+    expect(() => reservePlan(courts, S, PLAN_YEAR, { quote: { cents: $(400000), componentId: 'k', pay: { year: 2026, month: 12 } } })).toThrow(/today’s cash/);
+    expect(payMonthProblem({ year: 2060, month: 1 }, PLAN_YEAR)).toMatch(/runs through 2056/);
+    expect(payMonthProblem({ year: 2027, month: 13 }, PLAN_YEAR)).toMatch(/valid month/);
+    expect(payMonthProblem(null, PLAN_YEAR)).toBeNull();
+  });
+});
+
+describe('timing summary for Ask and readiness (the demo club as seeded)', () => {
+  const SEED: [string, string, number, number, number, string][] = [
+    ['Courts 1–8 acrylic resurfacing', 'tennis', 2018, 7, 121200, 'poor'],
+    ['Court fencing & windscreens', 'tennis', 2010, 20, 95000, 'fair'],
+    ['Court lighting (Courts 9–10)', 'tennis', 2004, 25, 80000, 'poor'],
+    ['Pool plaster', 'aquatics', 2014, 15, 175000, 'fair'],
+    ['Pool heater', 'aquatics', 2019, 12, 62000, 'good'],
+    ['Pool pumps & filtration', 'aquatics', 2016, 15, 48000, 'fair'],
+    ['Pool deck', 'aquatics', 2008, 25, 140000, 'fair'],
+    ['Clubhouse roof', 'clubhouse', 2006, 25, 110000, 'fair'],
+    ['Clubhouse HVAC', 'clubhouse', 2014, 15, 38000, 'fair'],
+    ['Locker room renovation', 'clubhouse', 2008, 25, 260000, 'poor'],
+    ['Parking lot reseal & stripe', 'grounds', 2022, 6, 28000, 'good'],
+  ];
+  const cs = SEED.map(([name, category, install_year, useful_life, cost, condition], i) => ({ id: `s${i}`, name, category, install_year, useful_life, remaining_life_override: null, cost_cents: $(cost), condition, cost_year: i === 0 ? 2027 : 2026, cost_source: i === 0 ? 'Fixed-price bid for March 2027 work (Briarwood Court Surfaces)' : 'Illustrative demo estimate' }));
+  const known = knownPaymentMonths(cs);
+  const plan = reservePlan(cs, S, PLAN_YEAR);
+  const t = timingSummary(plan.baseline.rows, S, plan.startCash, { paymentMonths: known }, { name: cs[0].name, cents: $(121200), componentId: 's0' });
+
+  test('known payment months come from the cost note', () => {
+    expect(known).toEqual({ s0: { year: 2027, month: 3, source: 'Fixed-price bid for March 2027 work (Briarwood Court Surfaces)' } });
+  });
+
+  test('pay today: $148,800, $1,200 below the floor; March 2027 schedule: $178,525 low, $193,424 month-end, $28,525 above', () => {
+    expect(t.project!.today).toEqual({ after: $(148800), vsFloor: $(-1200) });
+    expect(t.project!.scheduled).toEqual({ label: 'March 2027', known: true, low: $(178524.75), monthEnd: $(193424.29), vsFloor: $(28524.75) });
+    expect(t.lowestLow).toEqual({ label: 'March 2027', cents: $(178524.75) });
+    expect(t.lowestEnd).toEqual({ label: 'March 2027', cents: $(193424.29) });
+    expect(t.belowMonths).toEqual([]);
+    expect(t.contribution).toEqual({ annual: $(172800), monthly: $(14400) });
+    expect(t.payments[0]).toEqual({ name: 'Courts 1–8 acrylic resurfacing', cents: $(121200), label: 'March 2027', known: true });
+  });
+
+  test('the text says both views and the assumptions', () => {
+    const p = projectTimingText(t);
+    expect(p).toContain("If paid today from today's cash: $148,800 left, $1,200 below the floor.");
+    expect(p).toContain('On the March 2027 schedule: $178,525 right after the payment, $28,525 above the floor at the low point, and $193,424 at the end of March 2027');
+    const all = timingSummaryText(t);
+    expect(all).toContain('$14,400 a month (annual ÷ 12)');
+    expect(all).toContain('Courts 1–8 acrylic resurfacing $121,200 in March 2027');
+    expect(all).toContain('Lowest cash during a month (right after a payment, before that month\'s contribution): $178,525 in March 2027, $28,525 above the floor');
+    expect(all).toContain('Months below the floor: none in the 24 months.');
+    expect(all).toMatch(/Parking lot reseal & stripe \$29,994 in January 2028 \(month not known, January assumed\)/);
+  });
+
+  test('a motion: amount, its component and the month in its text give the same two views', () => {
+    const body = 'Authorize the General Manager to contract for acrylic resurfacing of Courts 1–8 at a cost not to exceed $121,200, funded from the capital reserve, with work scheduled for March 2027.';
+    const id = guessQuoteComponent(cs, $(121200), 'Resurface Courts 1–8');
+    const m = projectTiming(cs, S, PLAN_YEAR, { name: 'Resurface Courts 1–8', cents: $(121200), componentId: id, pay: parseMonthYear(body) }, known);
+    expect(m.project!.scheduled!.low).toBe($(178524.75));
+    expect(m.project!.today.vsFloor).toBe($(-1200));
+    // Paid in March 2028 instead: no 2027 payment at all, and the low moves to 2028.
+    const later = projectTiming(cs, S, PLAN_YEAR, { name: 'Resurface Courts 1–8', cents: $(121200), componentId: id, pay: { year: 2028, month: 3 } }, known);
+    expect(later.project!.scheduled!.label).toBe('March 2028');
+    expect(later.payments.some((x) => x.label.endsWith('2027'))).toBe(false);
   });
 });

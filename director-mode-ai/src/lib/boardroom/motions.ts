@@ -3,9 +3,13 @@ import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { sendBilledEmail } from '@/lib/email';
 import { APP_URL } from '@/lib/appUrl';
 import { evaluateVote, type Tally, type Threshold, type Quorum, type Method, type VoteResult } from './rules';
-import { motionReadiness, mustBeRestricted, planReadinessAssignments, runPreflight, type Category, type OwnerRole, type Preflight, type Readiness, type ReadinessEvidence, type RuleRow } from './preflight';
+import { decisionOf, motionReadiness, readinessLine, mustBeRestricted, planReadinessAssignments, runPreflight, type Category, type OwnerRole, type Preflight, type Readiness, type ReadinessEvidence, type RuleRow } from './preflight';
 import { canRecordOutcome, isMeetingMotion, legalReviewMissing, meetingStarted, roomAttendance, validatePaperAttestation, validateRoomRecord, type LegalReview } from './voting';
 import { votingDirectors, type Session } from './access';
+import { currentDemoVisitor } from './demo/visitor';
+import { visibleToVisitor } from './demo/visible';
+import { capitalSnapshot } from './brief';
+import { motionTiming } from './reserveTiming';
 
 /**
  * Motions and votes. The rules engine decides; this file moves the records:
@@ -386,6 +390,14 @@ export async function readinessFor(orgId: string, motion: { id?: string; title: 
     motion.id ? motionPapers(orgId, motion.id) : Promise.resolve(null),
     opts.preflight !== undefined ? Promise.resolve(opts.preflight) : motion.method ? preflightFor(orgId, motion as any).catch(() => null) : Promise.resolve(null),
   ]);
+  // Owner + due date for each open item come from its linked assignment; deadlines come from the rules.
+  const [{ data: tasks }, rules, { data: upcoming }] = await Promise.all([
+    motion.id ? db.from('br_action_items').select('source_key, due_date, status, br_people(name)').eq('motion_id', motion.id).like('source_key', 'readiness:%') : Promise.resolve({ data: [] as any[] }),
+    orgRules(orgId),
+    db.from('br_meetings').select('kind, starts_at, title').eq('org_id', orgId).gte('starts_at', new Date(Date.now() - 86400000).toISOString()).order('starts_at').limit(24),
+  ]);
+  const assignments: Record<string, { owner: string | null; due: string | null }> = {};
+  for (const t of (tasks ?? []) as any[]) if (t.status !== 'completed') assignments[String(t.source_key).replace(/^readiness:/, '')] = { owner: t.br_people?.name ?? null, due: t.due_date ?? null };
   const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' });
   const holder = (role: string) => ((roles ?? []) as any[]).find((r) => r.role === role && r.term_start <= today && (!r.term_end || r.term_end >= today)) ?? null;
   const nameFor = (role: string) => holder(role)?.br_people?.name ?? null;
@@ -396,24 +408,31 @@ export async function readinessFor(orgId: string, motion: { id?: string; title: 
   const r = motionReadiness({
     motion, decisions: (decisions ?? []) as any, evidence,
     rules: pf ? { unresolved: pf.unresolved ?? [], status: pf.status } : null,
-    reserve: reserve ? { reserve_cents: Number(reserve.reserve_cents), committed_cents: Number(reserve.committed_cents), floor_cents: Number(reserve.floor_cents) } : null,
+    reserve: reserve ? { reserve_cents: Number(reserve.reserve_cents), committed_cents: Number(reserve.committed_cents), floor_cents: Number(reserve.floor_cents), onSchedule: await reserveScheduleFor(orgId, motion) } : null,
     people: { gm: nameFor('gm'), treasurer: nameFor('treasurer'), secretary: nameFor('secretary') },
+    assignments,
+    schedule: { today, rules, meetings: (upcoming ?? []) as any[], memberStep: !!pf && ((pf.votes ?? []).some((v) => v.body === 'members') || decisionOf(pf).decider === 'members'), duesPct: motion.params?.dues_pct ?? null },
   });
-  if (opts.sync && motion.id && !motion.restricted && ['draft', 'open'].includes(String(motion.status ?? ''))) {
+  // A demo visitor's own sample paper never closes the shared assignment: other visitors still see it open.
+  const visitorRows = ((papers as any[] | null) ?? []).some((p) => p.demo_visitor);
+  if (opts.sync && !visitorRows && motion.id && !motion.restricted && ['draft', 'open'].includes(String(motion.status ?? ''))) {
     await syncReadinessAssignments(orgId, { id: motion.id, title: motion.title, meeting_id: motion.meeting_id ?? null }, r, { gm: holder('gm')?.person_id ?? null, treasurer: holder('treasurer')?.person_id ?? null, secretary: holder('secretary')?.person_id ?? null }).catch((e) => console.error('[boardroom] readiness assignments', e?.message ?? e));
   }
   return r;
 }
 
-/** Non-restricted papers for a motion: attached to it, or to an agenda item that takes it up. null if the table isn't there. */
+/**
+ * Non-restricted papers for a motion: attached to it, or to an agenda item that takes it up. null if the table isn't there.
+ * On the sample board, a visitor's own sample papers count only for that visitor (demo_visitor).
+ */
 async function motionPapers(orgId: string, motionId: string): Promise<any[] | null> {
   const db = getSupabaseAdmin();
   const { data: items } = await db.from('br_agenda_items').select('id').eq('motion_id', motionId);
   const ids = (items ?? []).map((i: any) => i.id);
-  let q = db.from('br_attachments').select('id, kind, title, url').eq('org_id', orgId).eq('restricted', false);
+  let q = db.from('br_attachments').select('id, kind, title, url, demo_visitor').eq('org_id', orgId).eq('restricted', false);
   q = ids.length ? q.or(`motion_id.eq.${motionId},agenda_item_id.in.(${ids.join(',')})`) : q.eq('motion_id', motionId);
   const r = await q;
-  return r.error ? null : r.data ?? [];
+  return r.error ? null : visibleToVisitor(r.data ?? [], await currentDemoVisitor());
 }
 
 /**
@@ -454,6 +473,10 @@ export async function nudgeNonVoters(s: Session, motionId: string) {
   const t = await tallyFor(m.id, m.version, m.method);
   const waiting = ev.voters.filter((v) => !t.voted.has(v.id));
   const consent = m.method === 'written_consent';
+  // Before a meeting vote, the email says what's still missing, in the same words as the motion page.
+  const missing = !consent && !m.restricted ? ((await readinessFor(s.org.id, m).catch(() => null))?.items ?? []).filter((i) => i.state === 'missing' || i.state === 'not_confirmed').map(readinessLine) : [];
+  const missingHtml = missing.length ? `<p><b>Still missing before the board can decide:</b></p><ul>${missing.map((x) => `<li style="color:#8E3A28">${escapeHtml(x)}</li>`).join('')}</ul>` : '';
+  const missingText = missing.length ? `\nStill missing before the board can decide:\n${missing.map((x) => `- ${x}`).join('\n')}\n` : '';
   let sent = 0, skipped = 0;
   for (const p of waiting) {
     const demo = p.is_demo_persona || /@example\.(com|org)$/.test(p.email);
@@ -465,8 +488,8 @@ export async function nudgeNonVoters(s: Session, motionId: string) {
       const r = await sendBilledEmail(null, {
         to: p.email, platformPaid: true, operational: true, fromName: `${s.org.name} Board`,
         subject: `${ask}: ${m.title}`,
-        html: `<div style="font-family:system-ui,sans-serif;font-size:15px;color:#111;line-height:1.5"><p>Hi ${p.name.split(' ')[0]},</p><p>The board ${what} <b>${escapeHtml(m.title)}</b>${consent && m.closes_at ? `, and consents are due ${new Date(m.closes_at).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/Los_Angeles' })}` : ''}. You haven't responded yet.${consent ? '' : ' An advance indication isn’t a vote: the vote is taken at the meeting.'}</p><p><a href="${link}" style="background:#0f172a;color:#fff;padding:10px 16px;border-radius:8px;text-decoration:none">Read the motion</a></p><p style="color:#666;font-size:13px">Opening this link doesn't record anything. You'll sign in and confirm on the motion page.</p></div>`,
-        text: `The board ${what} "${m.title}". You haven't responded yet.${consent ? '' : ' An advance indication isn’t a vote: the vote is taken at the meeting.'} Read the motion: ${link}\nOpening the link doesn't record anything.`,
+        html: `<div style="font-family:system-ui,sans-serif;font-size:15px;color:#111;line-height:1.5"><p>Hi ${p.name.split(' ')[0]},</p><p>The board ${what} <b>${escapeHtml(m.title)}</b>${consent && m.closes_at ? `, and consents are due ${new Date(m.closes_at).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/Los_Angeles' })}` : ''}. You haven't responded yet.${consent ? '' : ' An advance indication isn’t a vote: the vote is taken at the meeting.'}</p>${missingHtml}<p><a href="${link}" style="background:#0f172a;color:#fff;padding:10px 16px;border-radius:8px;text-decoration:none">Read the motion</a></p><p style="color:#666;font-size:13px">Opening this link doesn't record anything. You'll sign in and confirm on the motion page.</p></div>`,
+        text: `The board ${what} "${m.title}". You haven't responded yet.${consent ? '' : ' An advance indication isn’t a vote: the vote is taken at the meeting.'}${missingText} Read the motion: ${link}\nOpening the link doesn't record anything.`,
       });
       ok = r.sent;
     }
@@ -477,3 +500,19 @@ export async function nudgeNonVoters(s: Session, motionId: string) {
 }
 
 const escapeHtml = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
+
+/**
+ * A spending motion's payment on its scheduled date, from the month-by-month reserve forecast: the
+ * month (from the motion's text or the component's cost note) and the cash low right after the
+ * payment. The same projection as the Capital & Reserves page and Ask (reserveTiming.ts).
+ */
+export async function reserveScheduleFor(orgId: string, motion: { title: string; body: string; category: string; amount_cents: number | null }): Promise<{ label: string; low: number; known: boolean } | null> {
+  if (!motion.amount_cents || !/reserve/i.test(`${motion.title} ${motion.body}`)) return null;
+  try {
+    const t = motionTiming(await capitalSnapshot(orgId) as any, { title: motion.title, body: motion.body, category: motion.category, amount_cents: motion.amount_cents });
+    const sc = t?.project?.scheduled;
+    return sc ? { label: sc.label, low: sc.low, known: sc.known } : null;
+  } catch {
+    return null;
+  }
+}

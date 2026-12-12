@@ -33,6 +33,9 @@ export type RuleRow = {
     member_vote?: MemberVote;        // structured member vote: who votes, quorum, denominator
     notice_days?: number;            // discipline: days of prior notice the bylaws give
     response_days_before?: number;   // discipline: last day (before the effective date) to respond / be heard
+    /** A date the action must be decided by: e.g. dues set no later than the regular December meeting (deadlineCheck). */
+    deadline?: { applies_to: string[]; meeting_kind?: string; month: number; what: string };
+    ballot_min_days?: number;        // members' written ballot: the shortest return period the bylaws allow
   };
   section_ref: string | null;
   quote: string | null;
@@ -80,7 +83,7 @@ export type Authority = { key: string; label: string; ref: string | null; quote:
 export type CompetingProvision = { key: string; label: string; ref: string | null; quote: string | null; threshold: Threshold | null; thresholdText: string | null };
 
 export type LegalReviewNeed = {
-  kind: 'discipline' | 'bylaw_amendment';
+  kind: 'discipline' | 'bylaw_amendment' | 'member_approval';
   reason: string;
   checklist: { key: string; label: string }[]; // what the reviewer must record before a binding outcome
 };
@@ -90,6 +93,24 @@ export type LegalReviewNeed = {
  * to put it to the members (a recommendation, not approval), then the members decide.
  */
 export type VoteStep = { body: 'board' | 'members'; purpose: string; rule: string; ref: string | null; explain: ThresholdExplain };
+
+/**
+ * WHO DECIDES, as one record. Built once, in runPreflight, after the subject has been tested against
+ * state law and the bylaws' limits; the motion page, the propose form, the board packet, Ask and the AI
+ * connector all show this, so they can't give different answers about the same decision.
+ *  - members: the members decide; any board vote is only a recommendation to them.
+ *  - members_maybe: counsel must confirm whether the members decide before the board acts.
+ */
+export type Decider = 'management' | 'board' | 'board_written_consent' | 'members' | 'members_maybe' | 'review';
+export type AuthorityDecision = {
+  decider: Decider;
+  /** "Member approval required", "Board vote at a meeting"… */
+  headline: string;
+  /** Why, with the citation: "The board cannot authorize a new membership class independently (…)". */
+  reason: string | null;
+  /** decides: the board's vote is the decision. recommends: it only puts the question to the members. */
+  boardRole: 'decides' | 'recommends' | 'none' | 'unsettled';
+};
 
 export type Preflight = {
   route: Route;
@@ -111,6 +132,8 @@ export type Preflight = {
   restricted?: boolean; // this kind of action must be executive session
   /** State-law limits on the motion's subject matter (statutes.ts), tested before the bylaws' thresholds. */
   statutory?: StatuteFlag[];
+  /** Who decides, after the subject was tested. The one authority record every screen shows. */
+  decision?: AuthorityDecision;
 };
 
 const fmt$ = (c: number) => '$' + Math.round(c / 100).toLocaleString('en-US');
@@ -177,10 +200,17 @@ export function runPreflight(input: PreflightInput, rules: RuleRow[]): Preflight
   let route: Route = 'board_meeting';
   let conflicting = false;
   let needsReview = false;
-  let member: { rule: RuleRow; purpose: string } | null = null;
+  let member: { rule: RuleRow; purpose: string; reason?: string } | null = null;
   let boardPurpose: string | null = null;
 
   if (!boardAct || !boardQuorum) unresolved.push('The board’s quorum and voting rule have not been set up and verified yet.');
+
+  // The SUBJECT first, before any of the bylaws' board thresholds: state law can take the decision away
+  // from the board entirely (a bylaw amendment that authorizes a new membership class needs the members,
+  // Corp. Code §7150(a)(4)), and then the board's own amendment thresholds don't decide anything.
+  const statutory = statutoryFlags({ category: input.category, body: input.subject ?? '' }, { state: input.state ?? 'CA', entity_form: input.entity_form });
+  const membersBy = statutory.find((f) => f.decider === 'members') ?? null;
+  const maybeMembers = membersBy ? null : statutory.find((f) => f.decider === 'members_maybe') ?? null;
 
   switch (input.category) {
     case 'dues_change': {
@@ -190,7 +220,7 @@ export function runPreflight(input: PreflightInput, rules: RuleRow[]): Preflight
       else if (input.dues_pct == null) unresolved.push(`Enter the annual dues increase in percent. Above ${cap}% needs a member vote.`);
       else if (input.dues_pct > cap) {
         route = 'multiple_steps';
-        member = { rule: r!, purpose: `The ${memberWho(r!)} decide whether to approve the ${input.dues_pct}% increase. It exceeds the ${cap}% the board may approve alone.` };
+        member = { rule: r!, purpose: `The ${memberWho(r!)} decide whether to approve the ${input.dues_pct}% increase. It exceeds the ${cap}% the board may approve alone.`, reason: `A ${input.dues_pct}% increase exceeds the ${cap}% the board may approve on its own` };
         boardPurpose = `The board votes whether to recommend the ${input.dues_pct}% increase and put it to the members. This is a recommendation, not approval of the increase.`;
       }
       break;
@@ -201,12 +231,21 @@ export function runPreflight(input: PreflightInput, rules: RuleRow[]): Preflight
       const r = use(input.category);
       if (r?.route === 'members') {
         route = 'multiple_steps';
-        member = { rule: r, purpose: `The ${memberWho(r)} decide whether to approve it.` };
+        member = { rule: r, purpose: `The ${memberWho(r)} decide whether to approve it.`, reason: `The bylaws reserve this decision to the ${memberWho(r)}` };
         boardPurpose = 'The board votes whether to put it to the members. This is a recommendation, not approval.';
       } else if (!r) unresolved.push('No rule on file for this kind of action. Ask the secretary to check the bylaws.');
       break;
     }
     case 'bylaw_amendment': {
+      if (membersBy) {
+        // The board can't adopt this amendment at any threshold, so its amendment provisions (and any
+        // disagreement between them) don't decide it. The board's only vote is whether to recommend it to
+        // the members: ordinary board action.
+        const r = by.get('bylaw_amendment_board');
+        const other = r?.params.conflicts_with ? by.get(r.params.conflicts_with) : undefined;
+        if (r?.params.conflicts_with) counsel.push(`Your bylaws’ board amendment provisions disagree on the board vote${r.section_ref && other?.section_ref ? ` (${shortRef(r.section_ref)} vs ${shortRef(other.section_ref)})` : ''}, but that doesn’t decide this amendment: the board can’t adopt it at any threshold.`);
+        break;
+      }
       const r = use('bylaw_amendment_board');
       const m = use('bylaw_amendment_members');
       if (r?.params.threshold) threshold = r.params.threshold;
@@ -304,21 +343,30 @@ export function runPreflight(input: PreflightInput, rules: RuleRow[]): Preflight
       break;
   }
 
-  // State law on the subject matter, before any of the bylaws' thresholds: e.g. a bylaw amendment that
-  // authorizes a new membership class needs the members whatever the board vote (Corp. Code §7150(a)(4)).
-  const statutory = statutoryFlags({ category: input.category, body: input.subject ?? '' }, { state: input.state ?? 'CA', entity_form: input.entity_form });
-  for (const f of statutory) {
-    counsel.unshift(f.message);
-    if (f.severity !== 'members_required') continue;
+  // What the subject test found changes the decider, not just the notes.
+  for (const f of [...statutory].reverse()) counsel.unshift(f.message);
+  if (membersBy) {
     needsReview = true;
-    unresolved.unshift(f.message);
+    unresolved.unshift(membersBy.reason ?? membersBy.message);
     route = 'multiple_steps';
     const mr = by.get('bylaw_amendment_members');
-    if (mr && !member) {
+    if (mr) {
       use(mr.key);
-      member = { rule: mr, purpose: `The ${memberWho(mr)} decide whether to approve the amendment. ${f.citation}(a)(4) takes a new membership class outside the board’s power to amend the bylaws alone; §7150(b)(6) also calls for class approval.` };
-      boardPurpose = 'The board votes whether to put the amendment to the members. This is a recommendation, not approval.';
-    } else if (!mr) steps.push(...(f.steps ?? []));
+      member = { rule: mr, purpose: `The ${memberWho(mr)} decide whether to approve the amendment. ${membersBy.reason ?? membersBy.message}` };
+      steps.push('Send the members the full text of the amendment with the board’s recommendation, by written ballot or at a members’ meeting.');
+    } else steps.push(...(membersBy.steps ?? []));
+    boardPurpose = 'The board votes whether to recommend the amendment and put it to the members. This is a recommendation, not approval: the board can’t adopt it.';
+    legalReview = {
+      kind: 'member_approval',
+      reason: 'State law requires member approval for this change, and may require a separate vote of each affected class. Record what counsel confirmed before recording a binding result.',
+      checklist: [
+        { key: 'class_vote', label: 'Class approvals: which classes of members must approve (Corp. Code §7150(b)), and how' },
+        { key: 'notice', label: 'Notice: how and when the members get the amendment and the ballot or meeting notice' },
+      ],
+    };
+  } else if (maybeMembers) {
+    needsReview = true;
+    unresolved.unshift(maybeMembers.reason ?? maybeMembers.message);
   }
 
   // Method checks.
@@ -367,12 +415,41 @@ export function runPreflight(input: PreflightInput, rules: RuleRow[]): Preflight
     : unverified || needsReview || (!boardAct && route !== 'delegated') ? 'review_required'
     : unresolved.length || !methodOk ? 'additional_requirements' : 'eligible';
 
+  const decision = decideAuthority({ route, membersBy, maybeMembers, member, competing, method: input.method });
+
   return {
     route, steps, quorum: qText, votes,
     threshold: threshold ? thresholdLabel(threshold) : competing ? 'Not settled: two provisions disagree (both shown below)' : null,
     thresholdRule: threshold, quorumRule: q, methodOk, unresolved, authorities: auth, status,
-    counsel, competing, legalReview, restricted, statutory,
+    counsel, competing, legalReview, restricted, statutory, decision,
   };
+}
+
+/** The authority record from what runPreflight found. Subject (state law), then the bylaws' route. */
+function decideAuthority(x: { route: Route; membersBy: StatuteFlag | null; maybeMembers: StatuteFlag | null; member: { rule: RuleRow; purpose: string; reason?: string } | null; competing?: CompetingProvision[]; method: Method }): AuthorityDecision {
+  if (x.membersBy) return { decider: 'members', headline: x.membersBy.headline ?? 'Member approval required', reason: x.membersBy.reason ?? x.membersBy.message, boardRole: 'recommends' };
+  if (x.maybeMembers) return { decider: 'members_maybe', headline: x.maybeMembers.headline ?? 'Member approval may be required', reason: x.maybeMembers.reason ?? x.maybeMembers.message, boardRole: 'unsettled' };
+  if (x.route === 'multiple_steps' || x.route === 'members') {
+    const ref = x.member?.rule.section_ref ? shortRef(x.member.rule.section_ref) : null;
+    return { decider: 'members', headline: 'Member approval required', reason: `${x.member?.reason ?? 'The bylaws reserve this decision to the members'}${ref ? ` (${ref})` : ''}. The board’s vote only recommends it to the members.`, boardRole: 'recommends' };
+  }
+  if (x.route === 'delegated') return { decider: 'management', headline: ROUTE_LABEL.delegated, reason: null, boardRole: 'none' };
+  if (x.route === 'written_consent') return { decider: 'board_written_consent', headline: ROUTE_LABEL.written_consent, reason: null, boardRole: 'decides' };
+  if (x.route === 'needs_review') return { decider: 'review', headline: ROUTE_LABEL.needs_review, reason: null, boardRole: 'unsettled' };
+  return { decider: 'board', headline: ROUTE_LABEL.board_meeting, reason: x.competing?.length ? 'Two provisions of the bylaws disagree on the vote needed. A recorded review must say which one governs.' : null, boardRole: x.competing?.length ? 'unsettled' : 'decides' };
+}
+
+/** The authority record for a preflight, including ones stored before `decision` existed. */
+export function decisionOf(pf: Pick<Preflight, 'route' | 'decision'> & Partial<Preflight>): AuthorityDecision {
+  if (pf.decision) return pf.decision;
+  const members = pf.route === 'multiple_steps' || pf.route === 'members';
+  return { decider: members ? 'members' : pf.route === 'delegated' ? 'management' : pf.route === 'written_consent' ? 'board_written_consent' : 'board', headline: members ? 'Member approval required' : ROUTE_LABEL[pf.route] ?? pf.route, reason: null, boardRole: members ? 'recommends' : pf.route === 'delegated' ? 'none' : 'decides' };
+}
+
+/** "Who decides" as one line of text, for Ask, MCP, packet text and email. */
+export function authorityText(pf: Pick<Preflight, 'route' | 'decision'> & Partial<Preflight>): string {
+  const d = decisionOf(pf);
+  return `${d.headline}.${d.reason ? ` ${d.reason}` : ''}`;
 }
 
 /* ---------- "Who decides" (authority) ---------- */
@@ -382,7 +459,11 @@ export const ROUTE_LABEL: Record<Route, string> = {
   members: 'Members must approve', multiple_steps: 'Board recommends, then the members decide', committee_recommendation: 'Committee recommends, board decides', needs_review: 'Needs the secretary’s review',
 };
 
-export type AuthoritySummary = { decider: string; quorum: string | null; votesNeeded: string | null; sources: { label: string; ref: string | null }[]; settled: boolean;
+export type AuthoritySummary = { decider: string;
+  /** Why this body decides, with the citation (state law or bylaws). */
+  reason: string | null;
+  boardRole: AuthorityDecision['boardRole'];
+  quorum: string | null; votesNeeded: string | null; sources: { label: string; ref: string | null }[]; settled: boolean;
   /** Each vote in full (board, then members where they decide), from the same rule as everywhere else. */
   votes: VoteStep[] };
 
@@ -400,8 +481,9 @@ export function authoritySummary(pf: Preflight, inOffice: number): AuthoritySumm
     else if (t.kind === 'unanimous_in_office') votes = `${thresholdLabel(t)}: all ${inOffice} must consent in writing`;
     else votes = `${thresholdLabel(t)}: ${requiredYes(t, inOffice, null, { yes: 0, no: 0, abstain: 0, recuse: 0 })} yes votes`;
   } else if (pf.competing?.length) votes = `Not settled. ${pf.competing.map((c) => `${c.ref ?? c.label}: ${c.thresholdText ?? 'not stated'}`).join(' vs ')}.`;
+  const d = decisionOf(pf);
   return {
-    decider: ROUTE_LABEL[pf.route] ?? pf.route,
+    decider: d.headline, reason: d.reason, boardRole: d.boardRole,
     quorum: pf.quorum,
     votesNeeded: votes,
     sources: pf.authorities.map((a) => ({ label: a.label, ref: a.ref })),
@@ -428,17 +510,33 @@ export type ReadinessInput = {
   /** Attachments known for this motion. null = nobody has checked, so nothing can be confirmed. */
   evidence: ReadinessEvidence[] | null;
   /** Reserve position, or null if not on file. */
-  reserve: { reserve_cents: number; committed_cents: number; floor_cents: number } | null;
+  reserve: { reserve_cents: number; committed_cents: number; floor_cents: number;
+    /** The month-by-month forecast's view of this payment on its scheduled date (reserveTiming.ts): the cash low right after it is paid. */
+    onSchedule?: { label: string; low: number; known: boolean } | null } | null;
   /** Names for "next owner". */
   people?: { gm?: string | null; treasurer?: string | null; secretary?: string | null };
+  /** Open assignments linked to readiness items, by item key: the owner and due date shown on each missing item. */
+  assignments?: Record<string, { owner: string | null; due: string | null }>;
+  /** Deadlines from the rules (deadlineCheck). Given → a deadline item when the decision can't be made in time. */
+  schedule?: DeadlineContext | null;
 };
 export type ReadinessState = 'met' | 'not_confirmed' | 'missing' | 'info';
 export type OwnerRole = 'gm' | 'treasurer' | 'secretary';
-export type ReadinessItem = { key: string; label: string; state: ReadinessState; detail: string; owner: string | null; decisionId?: string | null;
+export type ReadinessItem = {
+  key: string;
+  /** What is needed, as a noun that reads the same whether it's there or not: "GM’s written recommendation". */
+  label: string;
+  state: ReadinessState; detail: string; owner: string | null; decisionId?: string | null;
   /** Which office owes this, so it can become an assignment for whoever holds it. */
   ownerRole?: OwnerRole | null;
   /** What the owner has to do, as a verb phrase: "attach a written recommendation". */
-  todo?: string };
+  todo?: string;
+  /** The owner's plain name and the due date, from the linked assignment when there is one. */
+  ownerName?: string | null;
+  due?: string | null;
+  /** paper: something someone brings. warning: a problem with the decision itself (a deadline). */
+  kind?: 'paper' | 'warning';
+};
 export type Readiness = { status: 'ready' | 'not_confirmed' | 'not_ready'; summary: string; items: ReadinessItem[]; nextOwner: string | null };
 
 const STOP = new Set(['the', 'and', 'for', 'with', 'from', 'that', 'this', 'into', 'board', 'club', 'approve', 'authorize', 'general', 'manager', 'motion', 'contract', 'cost', 'exceed', 'work']);
@@ -468,8 +566,6 @@ export function bidsRequired(resolutions: string[]): number | null {
   return null;
 }
 
-/** "Motion wording" → "motion wording", but "GM’s …" stays "GM’s …". */
-const lowerFirst = (s: string) => (/^[A-Z][a-z]/.test(s) ? s.charAt(0).toLowerCase() + s.slice(1) : s);
 const has = (ev: ReadinessEvidence[] | null, re: RegExp) => (ev ?? []).some((e) => re.test(`${e.kind ?? ''} ${e.title}`));
 const fmtDay = (iso: string) => new Date(`${iso.slice(0, 10)}T12:00:00Z`).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
 
@@ -487,11 +583,11 @@ export function motionReadiness(input: ReadinessInput): Readiness {
 
   if (input.rules) {
     const ok = input.rules.unresolved.length === 0 && input.rules.status === 'eligible';
-    items.push({ key: 'rules', label: 'Rules for this decision on file and verified', state: ok ? 'met' : 'not_confirmed', owner: ok ? null : secretary, ownerRole: ok ? null : 'secretary', todo: 'confirm which rules apply',
+    items.push({ key: 'rules', label: 'Verified rules for this decision', state: ok ? 'met' : 'not_confirmed', owner: ok ? null : secretary, ownerName: ok ? null : input.people?.secretary ?? null, ownerRole: ok ? null : 'secretary', todo: 'confirm which rules apply',
       detail: ok ? 'The quorum and the vote needed come from provisions the secretary verified.' : input.rules.unresolved[0] ?? 'The secretary hasn’t confirmed which rules apply.' });
   }
   if (motion.status === 'draft') {
-    items.push({ key: 'wording', label: 'Motion wording is final', state: 'missing', owner: secretary, ownerRole: 'secretary', todo: 'settle the motion’s wording',
+    items.push({ key: 'wording', label: 'Final motion wording', state: 'missing', owner: secretary, ownerName: input.people?.secretary ?? null, ownerRole: 'secretary', todo: 'settle the motion’s wording',
       detail: 'The wording is still a draft. The board votes only on final text.' });
   }
   const related = relatedDecisions(motion, input.decisions.filter((d) => ['adopted', 'amended'].includes(d.status)));
@@ -512,10 +608,10 @@ export function motionReadiness(input: ReadinessInput): Readiness {
       const wanted = bidsRequired([d.resolution]);
       const comparison = bids.some((e) => /compar|tabulat|summary/i.test(e.title)) || bids.length >= (wanted ?? 2);
       const word = wanted && NUM_WORD[wanted] ? NUM_WORD[wanted].charAt(0).toUpperCase() + NUM_WORD[wanted].slice(1) : null;
-      items.push({ key: 'bid_comparison', label: word ? `${word} bids attached` : 'Bid comparison attached', state: comparison ? 'met' : 'not_confirmed', owner: comparison ? null : gm, ownerRole: comparison ? null : 'gm', todo: word ? `attach the ${word.toLowerCase()} bids` : 'attach the bids and a comparison',
+      items.push({ key: 'bid_comparison', label: word ? `${word} bids` : 'Bid comparison', state: comparison ? 'met' : 'not_confirmed', owner: comparison ? null : gm, ownerName: comparison ? null : input.people?.gm ?? null, ownerRole: comparison ? null : 'gm', todo: word ? `attach the ${word.toLowerCase()} bids` : 'attach the bids and a comparison',
         detail: comparison ? `${bids.length} bid paper${bids.length === 1 ? '' : 's'} attached${wanted ? `, as the ${fmtDay(d.decided_on)} decision asked` : ''}.` : !evidence?.length ? 'Not confirmed: no attachments are on file for this motion.' : wanted ? `Not confirmed: ${bids.length} of ${wanted} bids attached.` : bids.length === 1 ? 'Not confirmed: only one bid is attached, with no comparison.' : 'Not confirmed: no bid comparison is attached.' });
       const rec = has(evidence, /recommend/i);
-      items.push({ key: 'gm_recommendation', label: 'GM’s written recommendation attached', state: rec ? 'met' : 'not_confirmed', owner: rec ? null : gm, ownerRole: rec ? null : 'gm', todo: 'attach a written recommendation',
+      items.push({ key: 'gm_recommendation', label: 'GM’s written recommendation', state: rec ? 'met' : 'not_confirmed', owner: rec ? null : gm, ownerName: rec ? null : input.people?.gm ?? null, ownerRole: rec ? null : 'gm', todo: 'attach a written recommendation',
         detail: rec ? 'The recommendation is attached.' : `Not confirmed: the ${fmtDay(d.decided_on)} motion asked for a recommendation before the contract is awarded, and none is attached.` });
     }
   }
@@ -524,19 +620,42 @@ export function motionReadiness(input: ReadinessInput): Readiness {
   if (motion.amount_cents && /reserve/i.test(text)) {
     const floorPolicy = input.decisions.find((d) => ['adopted', 'amended'].includes(d.status) && /reserve/i.test(d.title + d.resolution) && /floor|minimum/i.test(d.title + d.resolution));
     if (!reserve) {
-      items.push({ key: 'funding', label: 'Funding confirmed', state: 'not_confirmed', owner: treasurer, ownerRole: 'treasurer', todo: 'confirm the reserve balance', detail: 'Not confirmed: the reserve balance isn’t on file, so the effect on the reserve can’t be checked.' });
+      items.push({ key: 'funding', label: 'Reserve balance', state: 'not_confirmed', owner: treasurer, ownerName: input.people?.treasurer ?? null, ownerRole: 'treasurer', todo: 'confirm the reserve balance', detail: 'Not confirmed: the reserve balance isn’t on file, so the effect on the reserve can’t be checked.' });
     } else {
       const after = reserve.reserve_cents - reserve.committed_cents - motion.amount_cents;
       const plan = !!motion.params?.funding_plan || has(evidence, /funding[ _]plan/i);
-      if (reserve.floor_cents && after < reserve.floor_cents) {
+      // Two tests of the same payment: paid today, and paid on its scheduled date (that month's low point).
+      const sch = reserve.onSchedule ?? null;
+      const floor = reserve.floor_cents;
+      const vs = (v: number) => (v >= 0 ? `${fmt$(v)} above the floor` : `${fmt$(-v)} below the floor`);
+      const policy = floorPolicy ? `The ${fmtDay(floorPolicy.decided_on)} policy keeps the floor at all times` : 'The floor applies at all times';
+      const timing = !sch ? '' : ` On the ${sch.label} schedule${sch.known ? '' : ' (month assumed)'}: ${vs(sch.low - floor)} at the low point (${fmt$(sch.low)} right after the payment, before that month’s contribution).`
+        + (sch.low < floor ? ` ${policy}, so the funding plan must cover the ${fmt$(floor - sch.low)} shortfall at the ${sch.label} low point.`
+          : after < floor ? ` ${policy} and the payment is scheduled for ${sch.label}, so the funding plan must address the ${sch.label} schedule: confirm that payment date and the contributions it relies on, and cover the ${fmt$(floor - after)} if the contractor is paid sooner.` : '');
+      if (floor && (after < floor || (sch && sch.low < floor))) {
         items.push({
-          key: 'funding_plan', label: 'Treasurer’s funding plan attached', state: plan ? 'met' : 'not_confirmed', owner: plan ? null : treasurer, ownerRole: plan ? null : 'treasurer', todo: 'attach a funding plan for the shortfall', decisionId: floorPolicy?.id ?? null,
-          detail: `Paying ${fmt$(motion.amount_cents)} from reserves leaves ${fmt$(after)} after ${fmt$(reserve.committed_cents)} already committed, ${fmt$(reserve.floor_cents - after)} below the ${fmt$(reserve.floor_cents)} floor${floorPolicy ? ` the board set on ${fmtDay(floorPolicy.decided_on)}` : ''}.${plan ? ' A funding plan is attached.' : ' That resolution requires a funding plan; none is attached (not confirmed).'}`,
+          key: 'funding_plan', label: 'Treasurer’s funding plan', state: plan ? 'met' : 'not_confirmed', owner: plan ? null : treasurer, ownerName: plan ? null : input.people?.treasurer ?? null, ownerRole: plan ? null : 'treasurer', todo: 'attach a funding plan for the shortfall', decisionId: floorPolicy?.id ?? null,
+          detail: sch
+            ? `If paid today: ${after < floor ? `${fmt$(floor - after)} below the ${fmt$(floor)} floor` : `${fmt$(after - floor)} above the ${fmt$(floor)} floor`} (${fmt$(after)} left after ${fmt$(reserve.committed_cents)} already committed).${timing}${plan ? ' A funding plan is attached.' : ' None is attached (not confirmed).'}`
+            : `Paying ${fmt$(motion.amount_cents)} from reserves leaves ${fmt$(after)} after ${fmt$(reserve.committed_cents)} already committed, ${fmt$(reserve.floor_cents - after)} below the ${fmt$(reserve.floor_cents)} floor${floorPolicy ? ` the board set on ${fmtDay(floorPolicy.decided_on)}` : ''}.${plan ? ' A funding plan is attached.' : ' That resolution requires a funding plan; none is attached (not confirmed).'}`,
         });
       } else {
-        items.push({ key: 'funding', label: 'Funding', state: 'met', owner: null, detail: `Paying from reserves leaves ${fmt$(after)}, above the ${fmt$(reserve.floor_cents)} floor.` });
+        items.push({ key: 'funding', label: 'Funding', state: 'met', owner: null, detail: `Paying from reserves leaves ${fmt$(after)}, above the ${fmt$(reserve.floor_cents)} floor.${timing}` });
       }
     }
+  }
+
+  // Deadlines from the rules: e.g. dues must be set by the regular December meeting, and a member ballot
+  // needs at least 15 days. A decision that can't be made in time is a problem with the decision itself.
+  if (input.schedule) {
+    const dl = deadlineCheck({ category: motion.category, params: motion.params ?? null }, input.schedule);
+    if (dl) items.unshift(dl);
+  }
+
+  // Owner and due date from the linked assignment, so every summary says who brings it and by when.
+  for (const i of items) {
+    const a = input.assignments?.[i.key];
+    if (a && i.state !== 'met' && i.state !== 'info') { if (a.owner) i.ownerName = a.owner; if (a.due) i.due = a.due; }
   }
 
   const open = items.filter((i) => i.state === 'missing' || i.state === 'not_confirmed');
@@ -544,8 +663,100 @@ export function motionReadiness(input: ReadinessInput): Readiness {
   const status: Readiness['status'] = items.some((i) => i.state === 'missing') ? 'not_ready' : open.length ? 'not_confirmed' : 'ready';
   const summary = status === 'ready'
     ? (items.length ? 'Everything the record asks for is in place.' : 'No open prerequisites found in the record.')
-    : `${open.length} open item${open.length === 1 ? '' : 's'}: ${open.map((i) => lowerFirst(i.label)).join('; ')}${nextOwner ? `. Next: ${nextOwner}` : ''}.`;
+    : `${open.map(readinessLine).join('; ')}.`;
   return { status, summary, items, nextOwner };
+}
+
+const shortDay = (iso: string) => new Date(`${iso.slice(0, 10)}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+
+/**
+ * One readiness item as a line that can't be misread as done:
+ * "Missing: GM’s written recommendation — Chris Walker, due Dec 12", "Done: Three bids",
+ * "Deadline: Member approval can’t finish before December 15".
+ */
+export function readinessLine(i: { label: string; state: string; owner?: string | null; ownerName?: string | null; due?: string | null; kind?: 'paper' | 'warning' }): string {
+  if (i.kind === 'warning') return `${i.state === 'met' ? 'On time' : 'Deadline'}: ${i.label}`;
+  if (i.state === 'met') return `Done: ${i.label}`;
+  if (i.state === 'info') return i.label;
+  const who = i.ownerName ?? i.owner;
+  return `Missing: ${i.label}${who ? ` — ${who}` : ''}${i.due ? `, due ${shortDay(i.due)}` : ''}`;
+}
+
+/* ---------- deadlines ---------- */
+
+export type DeadlineContext = {
+  /** Today in club time, YYYY-MM-DD. */
+  today: string;
+  rules: RuleRow[];
+  /** Upcoming meetings (any kind), so the deadline names a real date. */
+  meetings: { kind: string; starts_at: string; title?: string | null }[];
+  /** The preflight says the members must approve (a member vote step). */
+  memberStep: boolean;
+  /** The motion's own dues percentage, when it has one. */
+  duesPct?: number | null;
+};
+
+const CLUB_TZ = 'America/Los_Angeles';
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const localDay = (iso: string) => new Date(iso).toLocaleDateString('en-CA', { timeZone: CLUB_TZ });
+const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T12:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+const monthDay = (day: string) => new Date(`${day}T12:00:00Z`).toLocaleDateString('en-US', { month: 'long', day: 'numeric', timeZone: 'UTC' });
+
+/**
+ * Can this decision still be made by the date the rules set? Rule-driven: a rule with a `deadline`
+ * param (dues set no later than the regular December meeting) applies to the categories it lists; a
+ * member step takes at least the shortest member process the rules allow (a written ballot's minimum
+ * return period, or a members' meeting's notice period), counted from today unless a member process is
+ * already underway (motion.params.member_process). Returns null when no deadline rule applies.
+ */
+export function deadlineCheck(motion: { category: string; params?: Record<string, any> | null }, ctx: DeadlineContext): ReadinessItem | null {
+  const rule = ctx.rules.find((r) => r.params.deadline?.applies_to?.includes(motion.category));
+  if (!rule) return null;
+  const d = rule.params.deadline!;
+  const month = MONTHS[d.month - 1] ?? 'the required month';
+  const meeting = ctx.meetings
+    .map((m) => ({ ...m, day: localDay(m.starts_at) }))
+    .filter((m) => (!d.meeting_kind || m.kind === d.meeting_kind) && Number(m.day.slice(5, 7)) === d.month && m.day >= ctx.today)
+    .sort((a, b) => a.day.localeCompare(b.day))[0];
+  const src = rule.section_ref ? shortRef(rule.section_ref) : 'The bylaws';
+  const kindWord = d.meeting_kind ? `${d.meeting_kind} ` : '';
+  const when = meeting ? `${monthDay(meeting.day)} (the ${kindWord}${month} meeting)` : `the ${kindWord}${month} meeting`;
+  const head = `${src} requires the board to ${d.what} no later than its ${kindWord}meeting in ${month}${meeting ? `, ${fmtDay(meeting.day)}` : ''}.`;
+  if (!meeting) {
+    return { key: 'deadline', kind: 'warning', label: `No ${kindWord}${month} meeting is on the calendar`, state: 'not_confirmed', owner: null,
+      detail: `${head} No ${kindWord}meeting in ${month} is scheduled, so the deadline can’t be checked. Add the meeting to the calendar.` };
+  }
+  if (!ctx.memberStep) return null; // the board can decide at that meeting itself
+
+  const ballot = ctx.rules.find((r) => r.params.ballot_min_days != null);
+  const notice = ctx.rules.find((r) => r.key === 'member_meeting_notice' && r.params.notice_days != null);
+  const proc = motion.params?.member_process as { kind?: string; opened_on?: string; closes_on?: string } | undefined;
+  const ways: string[] = [];
+  if (ballot) ways.push(`a written ballot must allow at least ${ballot.params.ballot_min_days} days for return${ballot.section_ref ? ` (${shortRef(ballot.section_ref)})` : ''}`);
+  if (notice) ways.push(`a members’ meeting needs at least ${notice.params.notice_days} days’ notice${notice.section_ref ? ` (${shortRef(notice.section_ref)})` : ''}`);
+  const minDays = Math.min(...[ballot?.params.ballot_min_days, notice?.params.notice_days].filter((n): n is number => n != null));
+  const earliest = proc?.closes_on ? proc.closes_on.slice(0, 10) : Number.isFinite(minDays) ? addDays(ctx.today, minDays) : null;
+  const cap = ctx.rules.find((r) => r.key === 'dues_increase_cap' && r.params.cap_pct != null);
+  const pct = ctx.duesPct != null ? `A ${ctx.duesPct}% increase` : 'This decision';
+  const needs = `${pct} needs the members’ approval${cap?.section_ref && motion.category === 'dues_change' ? ` (${shortRef(cap.section_ref)})` : ''}`;
+  const underway = proc?.opened_on ? `A member ${proc.kind === 'meeting' ? 'meeting' : 'ballot'} is underway${proc.closes_on ? `, closing ${monthDay(proc.closes_on.slice(0, 10))}` : ''}.` : 'No member ballot or members’ meeting is underway.';
+  const fallback = cap && motion.category === 'dues_change' ? ` Fallback: an increase of up to ${cap.params.cap_pct}% is within the board’s own authority${cap.section_ref ? ` (${shortRef(cap.section_ref)})` : ''}, so the board can set that on ${monthDay(meeting.day)}.` : '';
+  if (earliest && earliest > meeting.day) {
+    return {
+      key: 'deadline', kind: 'warning', state: 'missing', owner: null,
+      label: `Member approval can’t finish before the ${monthDay(meeting.day)} deadline`,
+      detail: `${head} ${needs}, and ${ways.join('; ')}. ${underway} The earliest the members could approve is ${monthDay(earliest)}, after the deadline.${fallback}`,
+    };
+  }
+  if (!proc?.opened_on && earliest) {
+    const lastStart = addDays(meeting.day, -minDays);
+    return {
+      key: 'deadline', kind: 'warning', state: 'not_confirmed', owner: null,
+      label: `Member process must start by ${monthDay(lastStart)} to meet the ${monthDay(meeting.day)} deadline`,
+      detail: `${head} ${needs}, and ${ways.join('; ')}. ${underway}${fallback}`,
+    };
+  }
+  return { key: 'deadline', kind: 'warning', state: 'met', owner: null, label: `Member approval can finish by ${when}`, detail: `${head} ${underway}` };
 }
 
 /* ---------- readiness → assignments ---------- */

@@ -10,6 +10,7 @@ const A = {
   members: 'Article II – Membership',
   dues: 'Article III – Dues, Fees and Assessments',
   discipline: 'Article IV – Discipline of Members',
+  meetings: 'Article V – Meetings of Members',
   board: 'Article VI – Board of Directors',
   committees: 'Article VII – Committees',
   finance: 'Article X – Finances and Records',
@@ -60,6 +61,26 @@ export const DEMO_RULES: RuleRow[] = [
     params: { cap_pct: 5, member_threshold: MEMBERS, member_vote: MEMBER_VOTE },
     section_ref: `${A.dues} › Section 3.3 Limit on Dues Increases`,
     quote: 'The Board may increase the annual dues for Regular Memberships by not more than five percent (5%) in any fiscal year. Any larger increase requires the approval of a majority of the votes cast by the Regular Members, at a meeting of members or by written ballot.',
+  },
+  {
+    // Rule-driven deadline: next year's dues are set no later than the regular December meeting.
+    // Readiness (deadlineCheck) names that meeting's date and warns when a member vote can't finish first.
+    key: 'dues_deadline', label: 'Deadline to set next year’s dues', route: 'board_meeting', status: 'verified',
+    params: { deadline: { applies_to: ['dues_change'], meeting_kind: 'regular', month: 12, what: 'set dues for the following fiscal year' } },
+    section_ref: `${A.dues} › Section 3.2 Annual Dues`,
+    quote: 'The Board shall set dues for the following fiscal year no later than its regular meeting in December.',
+  },
+  {
+    key: 'member_ballot', label: 'Members’ written ballot', route: 'members', status: 'verified',
+    params: { ballot_min_days: 15 },
+    section_ref: `${A.meetings} › Section 5.7 Action by Written Ballot`,
+    quote: 'The ballot shall state the proposed action, give the member an opportunity to vote for or against it, and set a deadline for return of not less than fifteen (15) days.',
+  },
+  {
+    key: 'member_meeting_notice', label: 'Notice of members’ meetings', route: 'members', status: 'verified',
+    params: { notice_days: 10 },
+    section_ref: `${A.meetings} › Section 5.3 Notice of Members' Meetings`,
+    quote: 'Written notice of each meeting of members shall be given not less than ten (10) nor more than ninety (90) days before the meeting.',
   },
   {
     key: 'assessment', label: 'Assessments', route: 'members', status: 'verified',

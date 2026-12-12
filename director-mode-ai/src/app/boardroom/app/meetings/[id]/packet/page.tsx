@@ -3,14 +3,15 @@ import { notFound } from 'next/navigation';
 import type { ReactNode } from 'react';
 import { activeRole, getSession, votingDirectors } from '@/lib/boardroom/access';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
-import { orgRules, preflightFor, readinessFor } from '@/lib/boardroom/motions';
-import { shortRef, type ReadinessItem, type VoteStep } from '@/lib/boardroom/preflight';
+import { orgRules, preflightFor, readinessFor, reserveScheduleFor } from '@/lib/boardroom/motions';
+import { decisionOf, readinessLine, shortRef, type ReadinessItem, type VoteStep } from '@/lib/boardroom/preflight';
 import { fundingScenario } from '@/lib/boardroom/reserve';
 import { quorumRequired } from '@/lib/boardroom/rules';
-import { AGENDA_KIND, ATTACHMENT_KIND, bidsRequired, dateInTitle, matchMotions, relatedDecisions } from '@/lib/boardroom/packet';
+import { AGENDA_KIND, ATTACHMENT_KIND, bidsRequired, paperTitle, dateInTitle, matchMotions, relatedDecisions } from '@/lib/boardroom/packet';
 import { sourceSentence } from '@/lib/boardroom/inForce';
 import { fmtDate, fmtDateTime, usd } from '@/components/boardroom/kit';
 import { AttachPaper, PrintButton, RemovePaper } from '@/components/boardroom/PacketClient';
+import { visibleToVisitor } from '@/lib/boardroom/demo/visible';
 
 export const dynamic = 'force-dynamic';
 
@@ -114,7 +115,8 @@ export default async function Packet({ params }: { params: { id: string } }) {
   // Decision items: an agenda item with a motion behind it (or a decision item still waiting for one).
   const decisionItems = await Promise.all(openItems.filter((a) => matched.has(a.id) || a.kind === 'decision').map(async (a) => {
     const m = matched.get(a.id) ?? null;
-    const myPapers = ((papers ?? []) as any[]).filter((p) => p.agenda_item_id === a.id || (m && p.motion_id === m.id));
+    // Sample board: a visitor's own sample papers show only to that visitor.
+    const myPapers = visibleToVisitor((papers ?? []) as any[], s.demoVisitor).filter((p) => p.agenda_item_id === a.id || (m && p.motion_id === m.id));
     if (!m) return { a, m, papers: myPapers, pf: null, related: [], readiness: null, money: null, priorStep: null, bidsWanted: null };
     const pf = ['draft', 'open'].includes(m.status) || !m.preflight ? await preflightFor(O, m) : m.preflight;
     const related = relatedDecisions(m, decisions);
@@ -125,7 +127,9 @@ export default async function Packet({ params }: { params: { id: string } }) {
     // agenda items linked to it; papers on this (title-matched) item are added here.
     const extra = myPapers.filter((p) => p.motion_id !== m.id && a.motion_id !== m.id).map((p) => ({ title: p.title, kind: p.kind, href: p.url }));
     const readiness = await readinessFor(O, m, { preflight: pf, evidence: extra.length ? extra : undefined, sync: true });
-    return { a, m, papers: myPapers, pf, related, readiness, money: sc, priorStep: prior, bidsWanted };
+    // Paid on its scheduled date (month-by-month forecast), alongside the "paid today" figures above.
+    const money = sc ? { ...sc, onSchedule: await reserveScheduleFor(O, m) } : null;
+    return { a, m, papers: myPapers, pf, related, readiness, money, priorStep: prior, bidsWanted };
   }));
   const decisionIds = new Set(decisionItems.map((x) => x.a.id));
   const canAttach = (s.can.manage || s.can.gm || s.can.treasurer) && !(s.org.is_demo && s.actingAs);
@@ -243,7 +247,12 @@ export default async function Packet({ params }: { params: { id: string } }) {
                 <div className="grid gap-4 md:grid-cols-2">
                   <div className="pk-keep rounded-lg border border-[#EFE9DE] p-4">
                     <H3>Who decides</H3>
-                    <p className="mt-1 font-semibold">{ROUTE[pf.route] ?? pf.route}</p>
+                    {(() => { const d = decisionOf(pf); const members = d.boardRole === 'recommends' || d.decider === 'members_maybe'; return (
+                      <>
+                        <p className={`mt-1 font-semibold ${members ? 'text-[#8E3A28]' : ''}`}>{pf.decision || members ? d.headline : ROUTE[pf.route] ?? pf.route}</p>
+                        {d.reason && <p className="mt-1 text-sm text-[#5C5A55]">{d.reason}</p>}
+                      </>
+                    ); })()}
                     {(pf.votes ?? []).length > 0 ? <div className="mt-2 space-y-3">{(pf.votes as VoteStep[]).map((v, i) => <VoteBlock key={i} v={v} />)}</div> : (
                       <>
                         {pf.quorum && <p className="text-sm text-[#5C5A55]">Quorum: {pf.quorum}.</p>}
@@ -254,9 +263,9 @@ export default async function Packet({ params }: { params: { id: string } }) {
                     {pf.steps?.length > 0 && !(pf.votes ?? []).some((v: VoteStep) => v.body === 'members') && <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-[#5C5A55]">{pf.steps.map((x: string) => <li key={x}>{x}</li>)}</ul>}
                   </div>
                   <div className="pk-keep rounded-lg border border-[#EFE9DE] p-4">
-                    <div className="flex flex-wrap items-center gap-2"><H3>Ready to decide?</H3>{readiness && (outstanding.length ? <Pill tone="amber">{outstanding.length} open {outstanding.length === 1 ? 'item' : 'items'}</Pill> : <Pill tone="green">Ready</Pill>)}</div>
+                    <div className="flex flex-wrap items-center gap-2"><H3>Ready to decide?</H3>{readiness && (outstanding.length ? <Pill tone="red">{outstanding.length} missing</Pill> : <Pill tone="green">Ready</Pill>)}</div>
                     <ul className="mt-2 space-y-2 text-sm">{checks.map((x) => <ReadyRow key={x.key} x={x} />)}</ul>
-                    {next && <p className="mt-3 text-sm"><b>Next step:</b> {next.owner} to {next.todo ?? next.label.charAt(0).toLowerCase() + next.label.slice(1)}.</p>}
+                    {next && <p className="mt-3 text-sm"><b>Next step:</b> {next.ownerName ?? next.owner} to {next.todo ?? `bring the ${next.label.charAt(0).toLowerCase() + next.label.slice(1)}`}{next.due ? ` by ${fmtDate(next.due)}` : ''}.</p>}
                   </div>
                 </div>
 
@@ -268,9 +277,10 @@ export default async function Packet({ params }: { params: { id: string } }) {
                         <dl className="mt-2 grid gap-3 text-sm sm:grid-cols-4">
                           <Fig label="Reserve available now" value={usd(money.cashAfterCommitments)} note={`${usd(Number(reserve!.reserve_cents))} less ${usd(Number(reserve!.committed_cents))} committed`} />
                           <Fig label="This motion" value={usd(m.amount_cents)} />
-                          <Fig label="Left afterwards" value={usd(money.cashAfterProject)} />
+                          <Fig label="Left if paid today" value={usd(money.cashAfterProject)} />
                           <Fig label="The board’s floor" value={usd(Number(reserve!.floor_cents))} tone={money.gap > 0 ? 'red' : 'green'} note={money.gap > 0 ? `${usd(money.gap)} below it` : 'Stays above it'} />
                         </dl>
+                        {money.onSchedule && (() => { const v = money.onSchedule.low - Number(reserve!.floor_cents); return <p className="mt-2 text-sm text-[#5C5A55]">On the {money.onSchedule.label} schedule{money.onSchedule.known ? '' : ' (month assumed)'}, cash is lowest right after the payment: <b>{usd(money.onSchedule.low)}</b>, {usd(Math.abs(v))} {v >= 0 ? 'above' : 'below'} the floor (contributions keep arriving until the payment). The figures above are if it were paid today. The month-by-month forecast is on Capital &amp; Reserves.</p>; })()}
                         {!/reserve/i.test(m.body) && <p className="mt-2 text-xs text-[#7A766C]">The motion doesn’t say where the money comes from. These figures assume the capital reserve.</p>}
                         {money.gap > 0 && money.oneTimePerUnit != null && <p className="mt-2 text-sm text-[#5C5A55]">Closing the gap would take about {usd(money.oneTimePerUnit)} per membership ({Number(reserve!.member_units)} memberships). That is a hypothetical, not a plan: an assessment needs the members’ approval.</p>}
                       </>
@@ -321,7 +331,7 @@ export default async function Packet({ params }: { params: { id: string } }) {
                 {ps.map((p: any) => (
                   <li key={p.id} className="pk-keep flex flex-wrap items-baseline justify-between gap-2 rounded-lg border border-[#EFE9DE] px-4 py-3">
                     <div className="min-w-0">
-                      <p><span className="text-[#7A766C]">{ATTACHMENT_KIND[p.kind] ?? 'Paper'}:</span> {p.url ? <a href={p.url} target="_blank" rel="noopener noreferrer" className="font-semibold underline">{p.title}</a> : <b>{p.title}</b>}{p.amount_cents != null ? `, ${usd(p.amount_cents)}` : ''}</p>
+                      <p>{p.url ? <a href={p.url} target="_blank" rel="noopener noreferrer" className="font-semibold underline">{paperTitle(p.title)}</a> : <b>{paperTitle(p.title)}</b>}{p.amount_cents != null ? `, ${usd(p.amount_cents)}` : ''}<span className="ml-2 text-xs text-[#7A766C]">{ATTACHMENT_KIND[p.kind] ?? 'Paper'}</span>{p.demo_visitor && <span className="ml-2 text-xs font-semibold text-[#2F5D45] print:hidden">Sample you attached (only you see it)</span>}</p>
                       {p.body && <p className="mt-1 text-[#5C5A55]">{p.body}</p>}
                       {p.url && <p className="hidden break-all text-xs text-[#7A766C] print:block">{p.url}</p>}
                     </div>
@@ -344,13 +354,16 @@ export default async function Packet({ params }: { params: { id: string } }) {
   );
 }
 
+/** Done: green check. Missing: red, with the owner and due date from the linked assignment. */
 function ReadyRow({ x }: { x: ReadinessItem }) {
-  const mark = x.state === 'met' ? { t: 'Done', c: 'text-[#2F5D45]' } : x.state === 'missing' ? { t: 'Missing', c: 'text-[#8E3A28]' } : { t: 'Not confirmed', c: 'text-[#8A5A00]' };
+  const done = x.state === 'met';
   return (
-    <li>
-      <span className={`mr-2 font-semibold ${mark.c}`}>{mark.t}.</span>{x.label}
-      {x.detail && <span className="block text-[#7A766C]">{x.detail}</span>}
-      {x.owner && x.state !== 'met' && <span className="block text-[#7A766C]">Owner: {x.owner}</span>}
+    <li className="flex gap-2">
+      <span aria-hidden className={`mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold text-white ${done ? 'bg-[#2F5D45]' : 'bg-[#A24936]'}`}>{done ? '✓' : '!'}</span>
+      <span>
+        <span className={`font-semibold ${done ? 'text-[#2F5D45]' : 'text-[#8E3A28]'}`}>{readinessLine(x)}</span>
+        {x.detail && <span className="block text-[#7A766C]">{x.detail}</span>}
+      </span>
     </li>
   );
 }

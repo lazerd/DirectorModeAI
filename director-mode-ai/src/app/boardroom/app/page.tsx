@@ -1,11 +1,13 @@
 import Link from 'next/link';
 import { getSession, todayISO, votingDirectors } from '@/lib/boardroom/access';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
-import { tallyFor } from '@/lib/boardroom/motions';
-import { Badge, Card, Empty, fmtDate, STATUS_TONE, label, meetingParts, SeatPips, usd, whenDecided } from '@/components/boardroom/kit';
+import { readinessFor, tallyFor } from '@/lib/boardroom/motions';
+import { readinessLine } from '@/lib/boardroom/preflight';
+import { Badge, Card, consentCount, Empty, fmtDate, forDecision, STATUS_TONE, label, meetingParts, SeatPips, usd, whenDecided } from '@/components/boardroom/kit';
 import { AskBox, ConnectCard, PollCard } from '@/components/boardroom/HomeWidgets';
 import { connectorMode } from '@/lib/boardroom/boundary';
 import { setupSteps } from '@/lib/boardroom/onboarding';
+import { assignmentsForVisitor } from '@/lib/boardroom/demo/visitor';
 
 export const dynamic = 'force-dynamic';
 
@@ -14,14 +16,16 @@ export default async function Home() {
   if (!s) return null;
   const db = getSupabaseAdmin();
   const O = s.org.id;
-  const [{ data: meetings }, { data: motions }, { data: actions }, { data: brief }, { data: polls }, { data: decisions }] = await Promise.all([
+  const [{ data: meetings }, { data: motions }, { data: actionRows }, { data: brief }, { data: polls }, { data: decisions }] = await Promise.all([
     db.from('br_meetings').select('id, title, starts_at, location, br_agenda_items(id, restricted)').eq('org_id', O).gte('starts_at', new Date(Date.now() - 3 * 3600_000).toISOString()).order('starts_at').limit(1),
-    db.from('br_motions').select('id, title, method, version, closes_at, restricted, category, amount_cents, meeting_id, br_meetings(starts_at)').eq('org_id', O).eq('status', 'open').order('closes_at'),
-    db.from('br_action_items').select('id, title, due_date, status, owner_id, br_people(name)').eq('org_id', O).neq('status', 'completed').order('due_date'),
+    db.from('br_motions').select('id, title, body, status, params, method, version, closes_at, restricted, category, amount_cents, meeting_id, br_meetings(starts_at)').eq('org_id', O).eq('status', 'open').order('closes_at'),
+    db.from('br_action_items').select('id, title, due_date, status, owner_id, motion_id, source_key, br_people(name)').eq('org_id', O).neq('status', 'completed').order('due_date'),
     s.can.finance ? db.from('br_briefs').select('id, insights, approved_at, br_fin_periods(label)').eq('org_id', O).eq('status', 'approved').order('created_at', { ascending: false }).limit(1).maybeSingle() : Promise.resolve({ data: null }),
     db.from('br_polls').select('*').eq('org_id', O).order('created_at', { ascending: false }).limit(3),
     db.from('br_decisions').select('id, title, decided_on, status').eq('org_id', O).eq('review_status', 'approved').eq('restricted', false).order('decided_on', { ascending: false }).limit(5),
   ]);
+  // Sample board: a visitor's own sample paper closes the matching assignment, for that visitor only.
+  const actions = (await assignmentsForVisitor(O, s.org.is_demo, s.demoVisitor, (actionRows ?? []) as any[])).filter((a) => a.status !== 'completed');
   const voters = await votingDirectors(O);
   const iVote = voters.some((v) => v.id === s.person.id);
   const open = await Promise.all((motions ?? []).filter((m) => !m.restricted || s.can.restricted).map(async (m) => {
@@ -46,10 +50,17 @@ export default async function Home() {
   const needRead = needMe.filter((m) => m.advance);
   const onDocket = next ? open.filter((m) => m.meeting_id === next.id) : [];
   const elsewhere = open.filter((m) => !onDocket.includes(m));
+  // What's still missing before the board can decide each docket motion: the same readiness the motion page and packet show.
+  const docketMissing = new Map<string, string[]>(await Promise.all(onDocket.filter((m) => !m.restricted).map(async (m) => {
+    const r = await readinessFor(O, { id: m.id, title: m.title, body: (m as any).body ?? '', category: m.category, amount_cents: m.amount_cents == null ? null : Number(m.amount_cents), params: (m as any).params, status: (m as any).status, method: m.method, meeting_id: m.meeting_id, restricted: m.restricted }).catch(() => null);
+    return [m.id, (r?.items ?? []).filter((i) => i.state === 'missing' || i.state === 'not_confirmed').map(readinessLine)] as [string, string[]];
+  })));
   const when = next ? meetingParts(next.starts_at) : null;
   const agendaCount = next ? (next.br_agenda_items as any[]).filter((a) => !a.restricted || s.can.restricted).length : 0;
   const setup = !s.org.is_demo ? (await setupSteps(s)).filter((x) => x.who === 'everyone' || s.can.manage) : [];
-  const setupLeft = setup.filter((x) => !x.done);
+  // Optional steps (connecting your own AI) never count as unfinished setup.
+  const setupLeft = setup.filter((x) => !x.done && !x.optional);
+  const setupRequired = setup.filter((x) => !x.optional);
   // The "connect your AI" card: until this person connects or dismisses it, and only if the club allows personal AI.
   const { data: me } = s.realPerson ? await db.from('br_people').select('mcp_connected_at, connect_card_dismissed_at').eq('id', s.realPerson.id).maybeSingle() : { data: null };
   const showConnect = connectorMode(s.org) !== 'boardroom_only' && !(me as any)?.mcp_connected_at && (s.org.is_demo || !(me as any)?.connect_card_dismissed_at);
@@ -58,7 +69,7 @@ export default async function Home() {
     <div className="space-y-6">
       {setupLeft.length > 0 && (
         <Link href="/boardroom/app/setup" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E3D2B0] bg-[#F3EAD9] px-5 py-4 hover:border-[#B08D57]">
-          <span><b>Finish setting up:</b> {setup.length - setupLeft.length} of {setup.length} done. Next: {setupLeft[0].title.toLowerCase()}.</span>
+          <span><b>Finish setting up:</b> {setupRequired.length - setupLeft.length} of {setupRequired.length} done. Next: {setupLeft[0].title.toLowerCase()}.</span>
           <span className="rounded-lg bg-[#0B1B2B] px-3 py-1.5 text-sm font-semibold text-white">Continue</span>
         </Link>
       )}
@@ -110,7 +121,7 @@ export default async function Home() {
               </div>
               {onDocket.length > 0 && (
                 <div className="mt-6">
-                  <h3 className="text-sm text-white/60">Decided at this meeting</h3>
+                  <h3 className="text-sm text-white/60">{forDecision(next.starts_at)}</h3>
                   <ul className="mt-2 space-y-3">
                     {onDocket.map((m) => (
                       <li key={m.id} className="rounded-xl bg-white/[0.06] px-4 py-3 ring-1 ring-white/10">
@@ -119,6 +130,11 @@ export default async function Home() {
                           <span className="text-xs text-white/60">{m.votedCount} of {voters.length} advance indications (not votes){iVote ? (m.iVoted ? ', including yours' : '') : ''}</span>
                         </div>
                         <SeatPips voted={m.votedCount} total={voters.length} advance={m.advance} dark className="mt-2.5" />
+                        {(docketMissing.get(m.id) ?? []).length > 0 && (
+                          <ul className="mt-2.5 space-y-1 text-[13px]">
+                            {docketMissing.get(m.id)!.map((x) => <li key={x} className="flex items-start gap-2 text-[#F2C4B8]"><span aria-hidden className="mt-[3px] inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full bg-[#A24936] text-[9px] font-bold text-white">!</span>{x}</li>)}
+                          </ul>
+                        )}
                         {iVote && !m.iVoted && <Link href={`/boardroom/app/motions/${m.id}`} className="mt-3 inline-block text-sm font-semibold text-[#E6D0A6] hover:underline">Read the motion</Link>}
                       </li>
                     ))}
@@ -145,8 +161,8 @@ export default async function Home() {
                     <Link href={`/boardroom/app/motions/${m.id}`} className="text-sm font-semibold leading-snug hover:underline">{m.title}</Link>
                     {iVote && (m.iVoted ? <Badge tone="green">{m.advance ? 'Indicated' : 'Voted'}</Badge> : <Link href={`/boardroom/app/motions/${m.id}`} className="shrink-0 rounded-lg bg-[#0B1B2B] px-3 py-1 text-xs font-semibold text-white">{m.advance ? 'Read' : 'Vote'}</Link>)}
                   </div>
-                  <SeatPips voted={m.votedCount} total={voters.length} advance={m.advance} className="mt-2" />
-                  <p className="mt-1.5 text-xs text-[#7A766C]">{label(m.method)}, {m.votedCount} of {voters.length} {m.advance ? 'advance indications (not votes)' : 'voted'}, {whenDecided(m.closes_at, m.meetingStartsAt)}</p>
+                  <SeatPips voted={m.votedCount} total={voters.length} advance={m.advance} consent={m.method === 'written_consent'} className="mt-2" />
+                  <p className="mt-1.5 text-xs text-[#7A766C]">{label(m.method)}, {m.method === 'written_consent' ? consentCount(m.votedCount, voters.length) : `${m.votedCount} of ${voters.length} ${m.advance ? 'advance indications (not votes)' : 'voted'}`}, {whenDecided(m.closes_at, m.meetingStartsAt)}</p>
                 </li>
               ))}
             </ul>

@@ -57,7 +57,7 @@ describe('board packet', () => {
     expect(r.items.find((x) => x.key === 'rules')!.state).toBe('met');
     const open = r.items.filter((x) => x.state === 'missing' || x.state === 'not_confirmed');
     expect(open.map((x) => x.key).sort()).toEqual(['bid_comparison', 'funding_plan', 'gm_recommendation']);
-    expect(r.items.find((x) => x.key === 'bid_comparison')!.label).toBe('Three bids attached');
+    expect(r.items.find((x) => x.key === 'bid_comparison')!.label).toBe('Three bids');
     expect(r.items.find((x) => x.key === 'bid_comparison')!.ownerRole).toBe('gm');
     expect(r.items.find((x) => x.key === 'funding_plan')!.owner).toBe('Morgan Ellis (treasurer)');
   });
