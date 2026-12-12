@@ -5,7 +5,9 @@ import { CopyUrl } from '@/components/boardroom/CopyUrl';
 import { ConnectStatus, ConnectorSetting } from '@/components/boardroom/ConnectStatus';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { connectorMode, CONNECTOR_MODES } from '@/lib/boardroom/boundary';
-import { AssistantPreview } from '@/components/boardroom/AssistantPreview';
+import { AssistantPreview, type PreviewReadiness } from '@/components/boardroom/AssistantPreview';
+import { readinessFor } from '@/lib/boardroom/motions';
+import { readinessLine } from '@/lib/boardroom/preflight';
 
 export const dynamic = 'force-dynamic';
 
@@ -29,6 +31,7 @@ export default async function Connect() {
   const mode = connectorMode(s.org);
   const off = mode === 'boardroom_only';
   const email = s.realPerson?.email ?? s.email;
+  const preview = s.org.is_demo && !off ? await previewReadiness(s.org.id) : null;
   const Step = ({ n, children }: { n: number; children: React.ReactNode }) => (
     <li className="flex gap-3"><span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#0B1B2B] text-sm font-semibold text-white">{n}</span><span className="pt-0.5">{children}</span></li>
   );
@@ -48,8 +51,8 @@ export default async function Connect() {
       ) : s.org.is_demo ? (
         <>
           <p className="rounded-lg bg-[#FBF6EC] px-4 py-3 text-[#5C5A55]">This is the sample club, so there’s nothing to connect. Here’s what it looks like when a director connects on their own club.</p>
-          <Card id="chatgpt" title="See how ChatGPT works"><AssistantPreview host="chatgpt" /></Card>
-          <Card id="claude" title="See how Claude works"><AssistantPreview host="claude" /></Card>
+          <Card id="chatgpt" title="See how ChatGPT works"><AssistantPreview host="chatgpt" readiness={preview} /></Card>
+          <Card id="claude" title="See how Claude works"><AssistantPreview host="claude" readiness={preview} /></Card>
           <Card title="What your assistant can read">
             <p className="text-[#5C5A55]">{CONNECTOR_MODES.find((m) => m.key === mode)?.detail} It sees only what the director’s own role can see.</p>
             <p className="mt-3 rounded-lg bg-[#FBF9F5] p-3 text-sm text-[#5C5A55]"><b>Never shared with any AI</b>, Boardroom’s own or yours: executive-session records, draft minutes, unapproved financials, and how any director voted.</p>
@@ -111,4 +114,23 @@ export default async function Connect() {
       </Card>
     </div>
   );
+}
+
+/**
+ * The sample conversation's "still missing" list: the same readiness check the board packet runs for
+ * the court resurfacing motion. readinessFor counts this visitor's own sample papers (cookie), so a
+ * visitor who attached the recommendation and the funding plan sees them as done. No sync: reading
+ * this page never changes assignments. null if the motion isn't there (the preview then says it's an
+ * example from before the papers were attached).
+ */
+async function previewReadiness(orgId: string): Promise<PreviewReadiness> {
+  const { data: rows } = await getSupabaseAdmin().from('br_motions').select('id, title, body, category, amount_cents, params, status, method, meeting_id, restricted').eq('org_id', orgId).eq('status', 'open').eq('restricted', false).ilike('title', '%resurfac%').limit(1);
+  const m = rows?.[0];
+  if (!m) return null;
+  const r = await readinessFor(orgId, { ...m, amount_cents: m.amount_cents == null ? null : Number(m.amount_cents) } as any).catch(() => null);
+  if (!r) return null;
+  return {
+    open: r.items.filter((i) => i.state === 'missing' || i.state === 'not_confirmed').map((i) => ({ key: i.key, line: readinessLine(i), ownerName: i.ownerName ?? null })),
+    done: r.items.filter((i) => i.state === 'met' && i.kind !== 'warning').map((i) => ({ key: i.key, label: i.label })),
+  };
 }

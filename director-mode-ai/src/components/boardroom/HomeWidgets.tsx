@@ -76,7 +76,7 @@ export function ConnectCard({ club, demo = false }: { club: string; demo?: boole
       <div className="max-w-xl">
         <p className="font-br-serif text-lg font-semibold">Take your boardroom with you: {demo ? 'ChatGPT or Claude' : 'connect ChatGPT or Claude'}</p>
         <p className="text-sm text-[#5C5A55]">{demo
-          ? 'On your own club, each director can ask their own AI assistant about the bylaws, decisions and next meeting, wherever they are. See an example conversation with the sample club’s records.'
+          ? 'On your own club, each director and the GM can ask their own AI assistant about the bylaws, decisions and next meeting, wherever they are. See an example conversation with the sample club’s records.'
           : <>Ask your own AI assistant about {club}’s bylaws, decisions and next meeting, wherever you are. Optional: everything also works right here in Boardroom.</>}</p>
       </div>
       <div className="flex flex-wrap items-center gap-2">

@@ -2,16 +2,18 @@ import Link from 'next/link';
 import { getSession, todayISO } from '@/lib/boardroom/access';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { Badge, Card, Empty, PageHead, STATUS_TONE, fmtDate, usd } from '@/components/boardroom/kit';
-import { ActionEditor, ActionStatus } from '@/components/boardroom/ActionsClient';
+import { ActionEditor, ActionStatus, ScrollToItem } from '@/components/boardroom/ActionsClient';
 import { AttachForAssignment } from '@/components/boardroom/AttachMissing';
 import { assignmentsForVisitor } from '@/lib/boardroom/demo/visitor';
 import { DEMO_PAPERS, kindForAssignment } from '@/lib/boardroom/demo/visible';
 
 export const dynamic = 'force-dynamic';
 
-export default async function Actions() {
+export default async function Actions({ searchParams }: { searchParams?: { item?: string } }) {
   const s = await getSession();
   if (!s) return null;
+  // Linked from Home (one of "your" assignments): open on that assignment and highlight it.
+  const focus = typeof searchParams?.item === 'string' ? searchParams.item : null;
   const db = getSupabaseAdmin();
   const [{ data: rawItems }, { data: people }] = await Promise.all([
     db.from('br_action_items').select('*, br_people(name), br_decisions(title)').eq('org_id', s.org.id).order('due_date', { nullsFirst: false }),
@@ -39,8 +41,9 @@ export default async function Actions() {
 
   const Row = ({ a }: { a: any }) => {
     const late = a.status !== 'completed' && a.due_date && a.due_date < today;
+    const on = focus === a.id;
     return (
-      <li id={`a-${a.id}`} className="flex flex-wrap items-center justify-between gap-3 py-3">
+      <li id={`a-${a.id}`} aria-current={on ? 'true' : undefined} className={`flex scroll-mt-24 flex-wrap items-center justify-between gap-3 py-3 ${on ? '-mx-3 rounded-lg bg-[#FBF6EC] px-3 ring-2 ring-[#B08D57]' : ''}`}>
         <div className="min-w-0">
           <p className="font-semibold">{a.title}</p>
           {a.motion_id && motionOf.has(a.motion_id) && <p className="text-xs text-[#7A766C]">{String(a.source_key ?? '').startsWith('readiness:') ? 'Needed before the board decides ' : 'For the motion '}<Link className="font-semibold text-[#7A5C2E] hover:underline" href={`/boardroom/app/motions/${a.motion_id}`}>“{motionOf.get(a.motion_id)}”</Link>{String(a.source_key ?? '').startsWith('readiness:') ? '. Closes by itself when the paper is attached.' : ''}</p>}
@@ -60,6 +63,7 @@ export default async function Actions() {
   return (
     <div className="space-y-6">
       <PageHead eyebrow="Follow-through" title="Assignments">{canAdd && <ActionEditor people={P} />}</PageHead>
+      {focus && (items ?? []).some((a) => a.id === focus) && <ScrollToItem id={focus} />}
       <Card title={`Open (${open.length})`}>{open.length === 0 ? <Empty>Nothing open.</Empty> : <ul className="divide-y divide-[#EFE9DE]">{open.map((a) => <Row key={a.id} a={a} />)}</ul>}</Card>
       {done.length > 0 && <Card title={`Completed (${done.length})`}><ul className="divide-y divide-[#EFE9DE]">{done.map((a) => <Row key={a.id} a={a} />)}</ul></Card>}
     </div>

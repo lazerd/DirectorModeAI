@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Button, ErrorLine, Field, inputCls, useAct } from './ui';
 
 type A = { id?: string; title: string; owner_id: string | null; due_date: string | null; status: string; notes: string | null; budget: number | null; spent: number | null };
@@ -37,4 +37,13 @@ export function ActionEditor({ people }: { people: { id: string; name: string }[
 export function ActionStatus({ a, people, extra }: { a: A; people: { id: string; name: string }[]; extra?: ReactNode }) {
   const [open, setOpen] = useState(false);
   return <><button onClick={() => setOpen(true)} className="text-xs font-semibold text-[#7A5C2E]">Update</button>{open && <Editor a={a} people={people} onDone={() => setOpen(false)} extra={extra} />}</>;
+}
+
+/** Opened from a link to one assignment (?item=<id>): bring that row into view. The row itself is highlighted on the server. */
+export function ScrollToItem({ id }: { id: string }) {
+  useEffect(() => {
+    const el = document.getElementById(`a-${id}`);
+    if (el) el.scrollIntoView({ block: 'center' });
+  }, [id]);
+  return null;
 }

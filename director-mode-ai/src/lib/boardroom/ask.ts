@@ -3,6 +3,7 @@ import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { claude } from './ai';
 import { allSections, rosterNames, searchMinutes, searchSections } from './knowledge';
 import { verifyQuotes } from './quotes';
+import { VERBATIM_PROMPT_RULE } from './verbatim';
 import type { Session } from './access';
 import { lawNotes } from './law';
 import { CAT } from './usfrc';
@@ -10,7 +11,8 @@ import { capitalSnapshot } from './brief';
 import { isOverdue, remainingLife, planText } from './reserve';
 import { reserveTimingText } from './reserveTiming';
 import { votingDirectors, todayISO } from './access';
-import { preflightFor, readinessFor, tallyFor } from './motions';
+import { orgRules, preflightFor, readinessFor, tallyFor } from './motions';
+import { borrowingScenarios } from './borrowing';
 import { authorityText } from './preflight';
 import { visibleToVisitor } from './demo/visible';
 import { assignmentsForVisitor } from './demo/visitor';
@@ -63,9 +65,11 @@ Rules:
 - STATE LAW outranks the bylaws and past decisions. When the question is whether the board (or anyone) may do something, check the STATE LAW sources FIRST, before the bylaws' vote thresholds: if a statute takes the action outside the board's power, lead with that (for example "No. California Corporations Code §7150(a)(4) ..."), then mention the bylaws only as far as they still matter. Cite a statute by name, "California Corporations Code §7150", never as the club's bylaws. A quote from a STATE LAW source must be copied from its summary text.
 - If the question turns on whether state law allows something and no STATE LAW source covers it, say plainly that the club's own documents can't establish whether state law permits it, and recommend counsel.
 - Board packet sources list the papers actually in the packet (bids with amounts, recommendations, funding plans) and what is still missing, with owners. Use them to say exactly what is in the packet and what someone still has to bring. When the person asking is an owner named there, speak to them directly ("your written recommendation"). A packet's "Who decides" line is Boardroom's authority check for that motion (state law tested before the bylaws' thresholds): follow it and never contradict it. A "Deadline problem" line means the decision can't be completed in time as drafted: say so, with the fallback it names.
+- A "Borrowing check" source is Boardroom's test of the bylaws' borrowing exception (for example an operating line of credit for ordinary expenses under a cap), the same test the motion screen shows: follow it and never contradict it. When it says a fact is still unknown, say what the answer turns on instead of assuming the fact.
 - Name every vote threshold with its full denominator, exactly as the source states it: "a majority of the votes cast by the Regular Members", "two-thirds of the directors in office", "a majority of the directors present". Never shorten to "a majority of the members", "a majority of the board" or "two-thirds of the board".
 - Say each fact once. When provisions conflict, explain the conflict (both provisions and their thresholds) ONLY in "conflict"; "why" may say the documents disagree but must not restate the competing thresholds; "detail" must not repeat "why" or "conflict".
 - Every factual claim about what the bylaws say, what was decided, or a number must be backed by a citation: an exact, word-for-word quote copied from one SOURCE (keep each quote short: one sentence or clause). Never paraphrase inside a quote.
+- ${VERBATIM_PROMPT_RULE}
 - Read related provisions before concluding (exceptions often sit in another section). If two provisions conflict, say both in plain words in "conflict", set "rule_resolved" to false and recommend the secretary or counsel confirm which applies. Quoting the words exactly is not the same as knowing which rule governs.
 - Past decisions show past practice; they do not override the bylaws. Note a decision's status (rescinded, superseded) when it matters.
 - If the sources don't establish the answer, say plainly what you could not establish. Never guess, never say a vote did not happen just because you have no record of it.
@@ -137,6 +141,14 @@ export async function gatherSources(s: Session, question: string, opts: { channe
 
   // State law that applies to this club and this question (summaries; see statutes.ts).
   for (const st of statutesFor(question, s.org)) sources.push(statuteSource(st, next()));
+
+  // Borrowing: the same exception test the motion screen runs (borrowing.ts), on each scenario in the question.
+  const borrowRule = (await orgRules(orgId).catch(() => [])).find((r) => r.key === 'borrowing');
+  const scenarios = borrowingScenarios(question, borrowRule);
+  if (scenarios.length) {
+    sources.push({ id: next(), kind: 'business', label: 'Borrowing check', href: '/boardroom/app/governance',
+      text: `Boardroom's borrowing check, the same test the motion screen uses, from the bylaws' borrowing rule${borrowRule?.section_ref ? ` (${plainSectionLabel('Bylaws', borrowRule.section_ref)})` : ''}.\n${scenarios.map((x) => `Scenario: "${x.scenario}". ${x.check.message}`).join('\n')}` });
+  }
 
   sources.push(...(await businessSources(s, got, mt as any, sources.length)));
   sources.push(...(await packetSources(s, v, got, sources.length, question)));

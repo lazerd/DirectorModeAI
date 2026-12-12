@@ -161,3 +161,13 @@ describe('parseAskReply: no internal labels, nothing cut off', () => {
     expect(out.length).toBeLessThanOrEqual(400);
   });
 });
+
+import { wantsVerbatim } from './verbatim';
+describe('explicit requests for the exact words', () => {
+  test('recognised', () => {
+    for (const q of ['Quote section 6.11', 'What is the exact wording of the reserve floor policy?', 'Give me §6.2 word for word', 'verbatim text of the quorum rule please', 'What exactly does the bylaw say about proxies? Quote it.', 'Read me section 6.4']) expect(wantsVerbatim(q)).toBe(true);
+  });
+  test('ordinary questions are not', () => {
+    for (const q of ['Can the board raise dues 6% on its own?', 'What does it take to amend the bylaws?', 'Who is the treasurer?', 'How many bids are in the packet?']) expect(wantsVerbatim(q)).toBe(false);
+  });
+});

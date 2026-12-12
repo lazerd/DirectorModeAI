@@ -1,6 +1,8 @@
 import { Badge, STATUS_TONE, label } from './kit';
 import { CONFIRM_ELEMENTS, decisionOf, readinessLine, shortRef, type AuthoritySummary, type Readiness, type ReadinessItem, type VoteStep } from '@/lib/boardroom/preflight';
 import ElementsConfirm, { type ElementAnswerFn } from './ElementsConfirm';
+import BorrowingQuestions from './BorrowingQuestions';
+import type { BorrowingFacts } from '@/lib/boardroom/borrowing';
 
 /** One vote, in full and in the same words everywhere: who votes, quorum, denominator, abstentions, votes needed. */
 export function VoteStepBlock({ v }: { v: VoteStep }) {
@@ -22,18 +24,22 @@ export function VoteStepBlock({ v }: { v: VoteStep }) {
 /** Authority labels. Never a bare "eligible": authority is one question, readiness is another. */
 export const PF_STATUS_LABEL: Record<string, string> = {
   eligible: 'Authority clear', additional_requirements: 'Needs information', conflicting_rules: 'Provisions disagree', review_required: 'Needs review',
-  confirm_elements: 'Confirm these before authority is final',
+  confirm_elements: 'Confirm these before authority is final', discrepancy: 'Needs review',
 };
-const PF_TONE: Record<string, string> = { eligible: 'green', additional_requirements: 'amber', conflicting_rules: 'red', review_required: 'amber', confirm_elements: 'amber' };
+const PF_TONE: Record<string, string> = { eligible: 'green', additional_requirements: 'amber', conflicting_rules: 'red', review_required: 'amber', confirm_elements: 'amber', discrepancy: 'red' };
 
 /**
  * Who decides, from the one preflight record. `onAnswer` (propose form) or `motionId` + `canAnswer`
  * (saved motion) let the proposer confirm the material elements the answer rests on.
  */
-export default function PreflightPanel({ pf, onAnswer, motionId, canAnswer = false }: { pf: any; onAnswer?: ElementAnswerFn; motionId?: string; canAnswer?: boolean }) {
+export default function PreflightPanel({ pf, onAnswer, motionId, canAnswer = false, borrowing, onBorrowing }: { pf: any; onAnswer?: ElementAnswerFn; motionId?: string; canAnswer?: boolean; borrowing?: BorrowingFacts; onBorrowing?: (f: BorrowingFacts) => void }) {
   // Who decides comes first, from the one authority record (the subject is tested before any threshold).
   const d = decisionOf(pf);
   const members = d.decider === 'members' || d.decider === 'members_maybe';
+  // Where the wording, the fields, the answers and the rules disagree. Element disputes are shown with their question.
+  const disc: { key: string; kind: string; message: string }[] = pf.discrepancies ?? [];
+  const discMessages = new Set(disc.map((x) => x.message));
+  const topDisc = disc.filter((x) => x.kind !== 'element' && x.message !== d.reason);
   return (
     <div className="space-y-3 rounded-xl border border-[#E4DDD0] bg-[#FBF9F5] p-4 text-sm">
       <div className="flex items-center justify-between gap-2">
@@ -41,7 +47,14 @@ export default function PreflightPanel({ pf, onAnswer, motionId, canAnswer = fal
         <Badge tone={PF_TONE[pf.status] ?? STATUS_TONE[pf.status]}>{PF_STATUS_LABEL[pf.status] ?? label(pf.status)}</Badge>
       </div>
       {d.reason && <p className={`rounded-md px-2.5 py-1.5 text-[13px] ${members ? 'bg-[#FBF1EE] text-[#8E3A28]' : 'bg-white text-[#5C5A55] ring-1 ring-[#EFE9DE]'}`}>{d.reason}</p>}
+      {topDisc.length > 0 && (
+        <div className="rounded-md border border-[#EBCFC6] bg-[#FBF1EE] p-2.5">
+          <p className="text-xs font-semibold text-[#8E3A28]">Needs review: these must agree before authority is clear</p>
+          <ul className="mt-1 space-y-1 text-[13px] text-[#8E3A28]">{topDisc.map((x, i) => <li key={i}>{x.message}</li>)}</ul>
+        </div>
+      )}
       {d.provisional && <p className="text-[11px] text-[#8A5A00]">Not final: this counts the suggested elements below until they are confirmed.</p>}
+      {pf.borrowing && <BorrowingQuestions check={pf.borrowing} value={borrowing} onChange={onBorrowing} motionId={motionId} editable={!!onBorrowing || canAnswer} />}
       {(pf.elements?.length > 0 || ((!!onAnswer || canAnswer) && Array.isArray(pf.elements))) && <ElementsConfirm elements={pf.elements} onAnswer={onAnswer} motionId={motionId} editable={!!onAnswer || canAnswer} />}
       {pf.restricted && <p className="rounded-md bg-[#FBF1EE] px-2.5 py-1.5 text-xs text-[#8E3A28]">Executive session, set automatically: directors only. Kept out of AI processing, member letters and ordinary packets.</p>}
       {pf.votes?.length > 0 ? <div className="space-y-2">{pf.votes.map((v: VoteStep, i: number) => <VoteStepBlock key={i} v={v} />)}</div> : (
@@ -74,7 +87,10 @@ export default function PreflightPanel({ pf, onAnswer, motionId, canAnswer = fal
         </div>
       )}
       {pf.legalReview && <p className="text-xs text-[#8A5A00]">A recorded legal review is required before a binding result can be recorded.</p>}
-      {pf.unresolved?.filter((x: string) => x !== d.reason && !x.startsWith(CONFIRM_ELEMENTS)).length > 0 && <ul className="space-y-1">{pf.unresolved.filter((x: string) => x !== d.reason && !x.startsWith(CONFIRM_ELEMENTS)).map((x: string, i: number) => <li key={i} className="rounded-md bg-[#FBF0D9] px-2.5 py-1.5 text-xs text-[#8A5A00]">{x}</li>)}</ul>}
+      {(() => {
+        const open = (pf.unresolved ?? []).filter((x: string) => x !== d.reason && !x.startsWith(CONFIRM_ELEMENTS) && !discMessages.has(x));
+        return open.length > 0 && <ul className="space-y-1">{open.map((x: string, i: number) => <li key={i} className="rounded-md bg-[#FBF0D9] px-2.5 py-1.5 text-xs text-[#8A5A00]">{x}</li>)}</ul>;
+      })()}
       {pf.authorities?.length > 0 && (
         <details className="group">
           <summary className="cursor-pointer text-xs font-semibold text-[#7A5C2E]">Sources ({pf.authorities.length})</summary>

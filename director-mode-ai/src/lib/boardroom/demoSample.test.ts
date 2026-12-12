@@ -144,3 +144,52 @@ describe('visitor-scoped sample papers', () => {
     expect(state(after, 'bid_comparison')).toBe('met');
   });
 });
+
+import { minutesNames } from './demo/chronology';
+import { FORMER_DIRECTORS } from './demo/seed';
+describe('people named in minutes', () => {
+  const body = 'Present: Pat Rivera, Quinn Alvarez and Robin Hale. Absent: Leslie Grant. Also present: Chris Walker (GM). A quorum was present.\nQuinn Alvarez moved to convert Court 8. Pat Rivera seconded.';
+  it('reads the present, absent and also-present lists and the movers', () => {
+    const n = minutesNames(body);
+    expect(n.filter((x) => x.what === 'is listed present').map((x) => x.name)).toEqual(['Pat Rivera', 'Quinn Alvarez', 'Robin Hale']);
+    expect(n.find((x) => x.what === 'is listed absent')?.name).toBe('Leslie Grant');
+    expect(n.find((x) => x.name === 'Chris Walker')).toEqual({ name: 'Chris Walker', seat: false, what: 'is listed as also present' });
+    expect(n.filter((x) => x.what === 'moved' || x.what === 'seconded').map((x) => x.name)).toEqual(['Quinn Alvarez', 'Pat Rivera']);
+    expect(minutesNames('Present: all nine directors. A quorum was present.')).toEqual([]);
+  });
+  it('flags a director named before their term and a name missing from the roster', () => {
+    const people = ['Pat Rivera', 'Quinn Alvarez', 'Robin Hale', 'Leslie Grant', 'Chris Walker'].map((name) => ({ id: name, name }));
+    const roles = [
+      { person_id: 'Pat Rivera', role: 'director', voting: true, term_start: '2024-10-15', term_end: '2027-10-11' },
+      { person_id: 'Quinn Alvarez', role: 'director', voting: true, term_start: '2019-10-15', term_end: '2022-10-10' },
+      { person_id: 'Robin Hale', role: 'director', voting: true, term_start: '2020-10-13', term_end: '2023-10-16' },
+      { person_id: 'Leslie Grant', role: 'director', voting: true, term_start: '2020-10-13', term_end: '2023-10-16' },
+      { person_id: 'Chris Walker', role: 'gm', voting: false, term_start: '2019-04-01', term_end: null },
+    ];
+    const minutes = [{ id: 'x', meeting_date: '2022-06-14', status: 'approved', title: 'June 14, 2022 minutes', body }];
+    const p = chronologyProblems({ ...empty, minutes, roles, people });
+    expect(p).toHaveLength(2); // Pat listed present and seconding before a 2024 term
+    expect(p.every((x) => x.startsWith('Pat Rivera'))).toBe(true);
+    const missing = chronologyProblems({ ...empty, minutes, roles, people: people.filter((x) => x.name !== 'Robin Hale') });
+    expect(missing.join(' ')).toMatch(/Robin Hale is named in .* but isn’t on the roster/);
+  });
+  it('the sample roster respects §6.4: no one serves more than two consecutive full terms', () => {
+    const seats = demoRoleRows().filter((r) => r.role === 'director');
+    const byPerson = new Map<string, { start: string; end: string | null }[]>();
+    for (const r of seats) byPerson.set(r.name, [...(byPerson.get(r.name) ?? []), { start: r.term_start, end: r.term_end }]);
+    for (const [, terms] of Array.from(byPerson)) {
+      terms.sort((a, b) => a.start.localeCompare(b.start));
+      let run = 1, longest = 1;
+      for (let i = 1; i < terms.length; i++) {
+        const gapDays = (Date.parse(terms[i].start) - Date.parse(terms[i - 1].end!)) / 86400000;
+        run = gapDays <= 1 ? run + 1 : 1;
+        longest = Math.max(longest, run);
+      }
+      expect(longest).toBeLessThanOrEqual(2);
+    }
+    // Former directors' terms ended before the current directors' first terms began.
+    for (const f of FORMER_DIRECTORS) expect(f.end < '2023-10-17').toBe(true);
+    expect(seats.filter((r) => r.term_start <= '2022-06-14' && r.term_end! >= '2022-06-14')).toHaveLength(9);
+    expect(seats.filter((r) => r.term_start <= '2023-09-19' && r.term_end! >= '2023-09-19')).toHaveLength(9);
+  });
+});

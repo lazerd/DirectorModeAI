@@ -176,15 +176,20 @@ describe('authority: identical before and after "Classify with AI"', () => {
 
 describe('the proposer confirms each element', () => {
   const w = WORDINGS.assessment[0];
-  test('a "no" tied to this wording removes the element; changed wording asks again', () => {
+  test('a "no" tied to this wording, with a reason, removes the element; changed wording asks again', () => {
     const states = resolveElements({ category: 'spend', text: w });
     const key = states.find((e) => e.key === 'assessment')!.evidenceKey;
-    const no = pf('spend', w, { amount_cents: 12120000, elements: { assessment: { answer: 'no', evidence: key } } });
+    // The wording says "levy … assessment" outright: a bare "no" is a discrepancy, not a clearance.
+    const bare = pf('spend', w, { amount_cents: 12120000, elements: { assessment: { answer: 'no', evidence: key } } });
+    expect(bare.elements!.find((e) => e.key === 'assessment')!.state).toBe('disputed');
+    expect(bare.status).toBe('discrepancy');
+    const reason = 'The board will fund this from reserves; the wording is being corrected.';
+    const no = pf('spend', w, { amount_cents: 12120000, elements: { assessment: { answer: 'no', evidence: key, reason } } });
     expect(decisionOf(no).headline).toBe('Board vote at a meeting');
     expect(no.elements!.find((e) => e.key === 'assessment')!.state).toBe('rejected');
     // New wording, different phrases: the earlier "no" no longer applies.
     const w2 = `${w} Members may pay in 12 monthly installments with a special charge.`;
-    const again = pf('spend', w2, { amount_cents: 12120000, elements: { assessment: { answer: 'no', evidence: key } } });
+    const again = pf('spend', w2, { amount_cents: 12120000, elements: { assessment: { answer: 'no', evidence: key, reason } } });
     expect(again.elements!.find((e) => e.key === 'assessment')!.state).toBe('suggested');
     expect(decisionOf(again).headline).toBe('Member approval required');
   });

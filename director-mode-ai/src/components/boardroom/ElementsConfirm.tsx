@@ -3,9 +3,9 @@
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { act } from './ui';
-import { ELEMENTS, type ElementState } from '@/lib/boardroom/elements';
+import { disputeMessage, ELEMENTS, MIN_REASON, type ElementState } from '@/lib/boardroom/elements';
 
-export type ElementAnswerFn = (key: string, answer: 'yes' | 'no' | 'clear', evidence: string) => void;
+export type ElementAnswerFn = (key: string, answer: 'yes' | 'no' | 'clear', evidence: string, reason?: string) => void;
 
 const SOURCE: Record<string, string> = { wording: 'the wording', ai: 'Classify with AI', kind: 'the kind of action', proposer: 'you' };
 
@@ -13,24 +13,27 @@ const SOURCE: Record<string, string> = { wording: 'the wording', ai: 'Classify w
  * The material elements behind "who decides", as questions the proposer answers. Suggestions (from the
  * wording or the AI) count until answered, most restrictive first, so the authority shown above never
  * looks final while one is open. On the propose form answers stay in the form (onAnswer); on a saved
- * motion they are saved (motionId).
+ * motion they are saved (motionId). A "No" against wording that states the element outright stays
+ * counted until the wording is corrected or a reason is recorded.
  */
 export default function ElementsConfirm({ elements, motionId, onAnswer, editable }: { elements: ElementState[]; motionId?: string; onAnswer?: ElementAnswerFn; editable: boolean }) {
   const router = useRouter();
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [more, setMore] = useState(false);
+  const [reasons, setReasons] = useState<Record<string, string>>({});
   const pending = elements.filter((e) => e.state === 'suggested');
-  const answered = elements.filter((e) => e.state !== 'suggested' && !e.sources.includes('kind'));
+  const disputed = elements.filter((e) => e.state === 'disputed');
+  const answered = elements.filter((e) => (e.state === 'confirmed' || e.state === 'rejected') && !e.sources.includes('kind'));
   const kind = elements.filter((e) => e.sources.includes('kind'));
   const others = ELEMENTS.filter((d) => !elements.some((e) => e.key === d.key));
 
-  async function answer(key: string, a: 'yes' | 'no' | 'clear', evidence: string) {
+  async function answer(key: string, a: 'yes' | 'no' | 'clear', evidence: string, reason?: string) {
     setError(null);
-    if (onAnswer) return onAnswer(key, a, evidence);
+    if (onAnswer) return onAnswer(key, a, evidence, reason);
     if (!motionId) return;
     setBusy(key);
-    try { await act('motion_elements', { id: motionId, key, answer: a, evidence }); router.refresh(); }
+    try { await act('motion_elements', { id: motionId, key, answer: a, evidence, reason }); router.refresh(); }
     catch (e: any) { setError(e.message); } finally { setBusy(null); }
   }
   const btn = 'rounded-md px-2.5 py-1 text-xs font-semibold ring-1 disabled:opacity-50';
@@ -38,6 +41,23 @@ export default function ElementsConfirm({ elements, motionId, onAnswer, editable
   if (!elements.length && !editable) return null;
   return (
     <div className="space-y-2">
+      {disputed.map((e) => (
+        <div key={e.key} className="rounded-md border border-[#EBCFC6] bg-[#FBF1EE] p-2.5">
+          <p className="text-xs font-semibold text-[#8E3A28]">Needs review</p>
+          <p className="mt-0.5 text-[13px] text-[#8E3A28]">{disputeMessage(e)}</p>
+          {editable && (
+            <div className="mt-2 space-y-1.5">
+              <textarea rows={2} value={reasons[e.key] ?? e.reason ?? ''} onChange={(x) => setReasons({ ...reasons, [e.key]: x.target.value })}
+                placeholder={`Why it isn’t ${e.label} (kept with the motion)`} className="w-full rounded-md border border-[#D9D1C2] bg-white px-2 py-1 text-xs" />
+              <div className="flex flex-wrap gap-2">
+                <button type="button" disabled={busy === e.key || (reasons[e.key] ?? '').trim().length < MIN_REASON} onClick={() => answer(e.key, 'no', e.evidenceKey, (reasons[e.key] ?? '').trim())} className={`${btn} bg-white text-[#2A3340] ring-[#D9D1C2]`}>Record the reason</button>
+                <button type="button" disabled={busy === e.key} onClick={() => answer(e.key, 'yes', e.evidenceKey)} className={`${btn} bg-[#FBF1EE] text-[#8E3A28] ring-[#EBCFC6]`}>Change to Yes</button>
+              </div>
+              <p className="text-[11px] text-[#7A766C]">Or correct the motion text above.</p>
+            </div>
+          )}
+        </div>
+      ))}
       {pending.length > 0 && (
         <div className="rounded-md border border-[#E8C9A0] bg-[#FFF8EC] p-2.5">
           <p className="text-xs font-semibold text-[#8A5A00]">Confirm these before authority is final</p>
@@ -46,9 +66,10 @@ export default function ElementsConfirm({ elements, motionId, onAnswer, editable
             {pending.map((e) => (
               <li key={e.key} className="rounded-md bg-white p-2 ring-1 ring-[#EFE9DE]">
                 <p className="text-[13px] font-semibold text-[#2A3340]">{e.question}</p>
-                <p className="mt-0.5 text-[11px] text-[#7A766C]">
-                  Suggested by {e.sources.map((s) => SOURCE[s] ?? s).join(' and ')}{e.evidence.length ? `: “${e.evidence.slice(0, 2).join('”, “')}”` : ''}
-                </p>
+                {e.lapsed && <p className="mt-0.5 text-[11px] text-[#8A5A00]">Your earlier answer was for different wording. Answer again.</p>}
+                <p className="mt-0.5 text-[11px] text-[#7A766C]">Suggested by {e.sources.map((s) => SOURCE[s] ?? s).join(' and ')}{e.sentences.length ? ':' : '.'}</p>
+                {e.sentences.slice(0, 2).map((x, i) => <p key={i} className="mt-0.5 font-br-serif text-[12px] italic text-[#2A3340]">“{x}”</p>)}
+                {e.note && <p className="mt-1 text-[11px] text-[#5C4518]">{e.note}</p>}
                 {editable ? (
                   <div className="mt-1.5 flex gap-2">
                     <button type="button" disabled={busy === e.key} onClick={() => answer(e.key, 'yes', e.evidenceKey)} className={`${btn} bg-[#FBF1EE] text-[#8E3A28] ring-[#EBCFC6]`}>Yes</button>
@@ -65,7 +86,7 @@ export default function ElementsConfirm({ elements, motionId, onAnswer, editable
           {kind.map((e) => <li key={e.key}>Includes {e.label} (the kind of action chosen).</li>)}
           {answered.map((e) => (
             <li key={e.key}>
-              {e.state === 'confirmed' ? `Confirmed: ${e.label}.` : `Confirmed not: ${e.label}.`}
+              {e.state === 'confirmed' ? `Confirmed: ${e.label}.` : `Confirmed not: ${e.label}.${e.reason ? ` Reason: ${e.reason}` : ''}`}
               {editable && <button type="button" disabled={busy === e.key} onClick={() => answer(e.key, 'clear', '')} className="ml-1.5 font-semibold text-[#7A5C2E]">Change</button>}
             </li>
           ))}

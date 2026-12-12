@@ -91,7 +91,9 @@ export const DEMO_RULES: RuleRow[] = [
   },
   {
     key: 'borrowing', label: 'Borrowing beyond the operating line of credit', route: 'members', status: 'verified',
-    params: { member_threshold: MEMBERS, member_vote: MEMBER_VOTE },
+    // §6.2(c)'s own exception, structured: the board may draw on an operating line for ordinary operating
+    // expenses up to $100,000 outstanding at any time (borrowing.ts tests every draw against it).
+    params: { member_threshold: MEMBERS, member_vote: MEMBER_VOTE, exception: { kind: 'operating_line', cap_cents: 10_000_000, purpose: 'ordinary operating expenses' } },
     section_ref: `${A.board} › Section 6.2 Limits on the Board's Powers`,
     quote: '(c) borrow money, except under an operating line of credit for ordinary operating expenses not exceeding one hundred thousand dollars ($100,000) outstanding at any time; or',
   },

@@ -91,7 +91,7 @@ export default async function Home() {
           <ul className="mt-3 space-y-1.5">
             {mine.slice(0, 4).map((a) => (
               <li key={a.id} className="flex flex-wrap items-baseline gap-x-2 text-[15px]">
-                <Link href="/boardroom/app/actions" className="font-semibold text-[#0B1B2B] hover:underline">{a.title}</Link>
+                <Link href={`/boardroom/app/actions?item=${a.id}#a-${a.id}`} className="font-semibold text-[#0B1B2B] hover:underline">{a.title}</Link>
                 {a.due_date && <span className={`text-sm ${a.due_date < today ? 'font-semibold text-[#8E3A28]' : 'text-[#7A766C]'}`}>{a.due_date < today ? 'overdue, was due' : 'due'} {fmtDate(a.due_date)}</span>}
               </li>
             ))}
@@ -186,7 +186,7 @@ export default async function Home() {
         <Card title="Assignments" action={<Link href="/boardroom/app/actions" className="text-sm font-semibold text-[#7A5C2E] hover:underline">All assignments</Link>}>
           {overdue.length > 0 && <p className="mb-3 rounded-lg bg-[#FBF1EE] px-3 py-2 text-sm text-[#8E3A28]"><b>{overdue.length}</b> overdue across the board.</p>}
           {mine.length === 0 ? <p className="text-sm text-[#7A766C]">Nothing assigned to you.</p> : (
-            <ul className="space-y-2">{mine.map((a) => <li key={a.id} className="text-sm"><span className="font-semibold">{a.title}</span><span className="block text-xs text-[#7A766C]">due {fmtDate(a.due_date)}</span></li>)}</ul>
+            <ul className="space-y-2">{mine.map((a) => <li key={a.id} className="text-sm"><Link href={`/boardroom/app/actions?item=${a.id}#a-${a.id}`} className="font-semibold text-[#0B1B2B] hover:underline">{a.title}</Link><span className="block text-xs text-[#7A766C]">due {fmtDate(a.due_date)}</span></li>)}</ul>
           )}
         </Card>
       </div>

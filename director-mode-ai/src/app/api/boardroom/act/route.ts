@@ -7,7 +7,8 @@ import { rosterNames } from '@/lib/boardroom/knowledge';
 import { aiSafeText } from '@/lib/boardroom/boundary';
 import { castVote, closeMotion, closeReadinessAssignments, nudgeNonVoters, preflightFor, recordLegalReview, recordRoomVote } from '@/lib/boardroom/motions';
 import { mustBeRestricted } from '@/lib/boardroom/preflight';
-import { cleanAi, cleanAnswers, isElementKey, wordingKey } from '@/lib/boardroom/elements';
+import { cleanAi, cleanAnswers, isElementKey, motionSubject, wordingKey } from '@/lib/boardroom/elements';
+import { cleanBorrowing } from '@/lib/boardroom/borrowing';
 import { meetingStarted } from '@/lib/boardroom/voting';
 import { committeeRecommendation, draftMinutes, extractDecisions, extractRules, memberCommunication, onboardingBrief, suggestCategory } from '@/lib/boardroom/generate';
 import { parseSections } from '@/lib/boardroom/sections';
@@ -38,7 +39,7 @@ const outsideMeetingMsg = (s: Session) => s.org.state === 'CA'
 const need = (ok: boolean, msg = 'You don’t have permission to do that.') => { if (!ok) throw new Denied(msg); };
 const cents = (v: unknown) => (v === '' || v == null ? null : Math.round(Number(String(v).replace(/[$,]/g, '')) * 100));
 /** Material-element answers and the AI's suggestions from the propose form. The AI's are kept only with the wording they were made for. */
-const elementParams = (b: any) => ({ elements: cleanAnswers(b.elements), ...(b.ai_for && b.ai_for === wordingKey(b.title, b.body) ? { ai_elements: cleanAi(b.ai_elements), ai_for: b.ai_for } : {}) });
+const elementParams = (b: any) => ({ elements: cleanAnswers(b.elements), borrowing: cleanBorrowing(b.borrowing), ...(b.ai_for && b.ai_for === wordingKey(b.title, b.body) ? { ai_elements: cleanAi(b.ai_elements), ai_for: b.ai_for } : {}) });
 
 type Handler = (s: Session, b: any) => Promise<unknown>;
 
@@ -75,12 +76,26 @@ const OPS: Record<string, Handler> = {
     if (!['draft', 'open'].includes(m.status)) throw new Error('Only draft or open motions can be changed.');
     if (!isElementKey(b.key) || !['yes', 'no', 'clear'].includes(b.answer)) throw new Error('Unknown question.');
     const elements = { ...cleanAnswers(m.params?.elements) };
+    // Each answer is tied to the wording it was given for: the phrases that suggested it and the text itself.
+    const reason = b.answer === 'no' && b.reason != null && String(b.reason).trim() ? String(b.reason).trim().slice(0, 1000) : null;
     if (b.answer === 'clear') delete elements[b.key];
-    else elements[b.key] = { answer: b.answer, evidence: b.answer === 'no' ? String(b.evidence ?? '') : null };
+    else elements[b.key] = { answer: b.answer, evidence: String(b.evidence ?? ''), basis: motionSubject(m.title, m.body), ...(reason ? { reason } : {}) };
     const params = { ...(m.params ?? {}), elements, elements_confirmed_by: s.person.id || null };
     const pf = await preflightFor(s.org.id, { ...m, params });
     await db.from('br_motions').update({ params, preflight: pf }).eq('id', m.id);
-    await audit(s, 'motion_element_answered', m.id, { element: b.key, answer: b.answer });
+    await audit(s, 'motion_element_answered', m.id, { element: b.key, answer: b.answer, ...(reason ? { reason } : {}) });
+    return { ok: true };
+  },
+  /** The proposer answers the borrowing questions (operating-line exception) on a draft or open motion. */
+  async motion_borrowing(s, b) {
+    const db = getSupabaseAdmin();
+    const { data: m } = await db.from('br_motions').select('*').eq('id', b.id).eq('org_id', s.org.id).single();
+    need(!!m && (s.can.manage || m.created_by === s.person.id), 'Only the proposer, the president or the secretary can answer these.');
+    if (!['draft', 'open'].includes(m.status)) throw new Error('Only draft or open motions can be changed.');
+    const params = { ...(m.params ?? {}), borrowing: cleanBorrowing(b.borrowing) };
+    const pf = await preflightFor(s.org.id, { ...m, params });
+    await db.from('br_motions').update({ params, preflight: pf }).eq('id', m.id);
+    await audit(s, 'motion_borrowing_answered', m.id, { borrowing: params.borrowing });
     return { ok: true };
   },
   async motion_create(s, b) {
@@ -122,6 +137,7 @@ const OPS: Record<string, Handler> = {
     if (m.status !== 'draft') throw new Error('Already opened.');
     const pf = await preflightFor(s.org.id, m);
     if (pf.route === 'delegated') throw new Error('This is within management’s delegated authority; no board vote is needed.');
+    if (pf.discrepancies?.length) throw new Error(`Resolve this before opening voting: ${pf.discrepancies.map((d) => d.message).join(' ')}`);
     if (!pf.methodOk) throw new Error(pf.unresolved.join(' '));
     const closes = b.closes_at ? new Date(b.closes_at).toISOString() : new Date(Date.now() + 5 * 86400000).toISOString();
     await db.from('br_motions').update({ status: 'open', preflight: pf, opens_at: new Date().toISOString(), closes_at: closes }).eq('id', m.id);

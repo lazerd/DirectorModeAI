@@ -14,6 +14,10 @@
  *  - Everyone who acts holds a role that day: whoever creates, moves or seconds a motion, votes, gives an
  *    advance indication, consents, confirms or records a vote, marks attendance or is given an assignment.
  *    Voting acts (moving, seconding, votes, indications, consents) need a voting seat; the rest any role.
+ *  - The same for people the minutes name: directors listed present or absent, and whoever moved or
+ *    seconded a motion, held a director seat on the meeting date; anyone else listed ("Also present:
+ *    Chris Walker (GM)") held some role. A name in the minutes that isn't on the roster at all is a gap
+ *    in the roster history, reported as such.
  */
 
 type T = string | null | undefined;
@@ -24,7 +28,7 @@ export type ChronoData = {
   motions: { id: string; title: string; method: string; meeting_id?: T; status: string; created_at?: T; opens_at?: T; closes_at?: T; decided_at?: T; result?: any; created_by?: T; moved_by?: T; seconded_by?: T }[];
   motion_versions: { motion_id: string; version: number; created_at?: T }[];
   votes: { motion_id: string; person_id: string; cast_at?: T; advance_at?: T; confirmed_at?: T; choice?: T; confirmed_by?: T; recorded_by?: T }[];
-  minutes: { id: string; meeting_id?: T; meeting_date: string; status: string; approved_at?: T; title: string }[];
+  minutes: { id: string; meeting_id?: T; meeting_date: string; status: string; approved_at?: T; title: string; body?: T }[];
   decisions: { id: string; title: string; decided_on: string; motion_id?: T; minutes_id?: T; superseded_by?: T }[];
   action_items: { id: string; title: string; created_at?: T; completed_at?: T; owner_id?: T }[];
   roles: { person_id: string; role: string; term_start: string; term_end?: T; voting?: boolean | null }[];
@@ -146,6 +150,40 @@ export function chronologyProblems(d: ChronoData): string[] {
       check(a.marked_by, a.marked_at, false, `marked attendance for ${mt?.title ?? 'a meeting'}`);
     }
     for (const a of d.action_items) check(a.owner_id, a.created_at, false, `was given the assignment “${a.title}”`);
+
+    // People named in the minutes (needs the people list to match names).
+    if (d.people?.length) {
+      const byName = new Map(d.people.map((p) => [p.name, p.id]));
+      for (const m of d.minutes) {
+        const named = minutesNames(m.body ?? '');
+        const at = `${m.meeting_date}T20:00:00Z`; // midday in club time, so the day can't shift
+        for (const n of named) {
+          const pid = byName.get(n.name);
+          if (!pid) { out.push(`${n.name} is named in “${m.title}” but isn’t on the roster, so the roster history doesn’t cover that meeting.`); continue; }
+          if (!holds(pid, at, n.seat)) out.push(`${n.name} ${n.what} in “${m.title}” (${m.meeting_date}) without ${n.seat ? 'a director seat' : 'any role on the board or staff'} that day.`);
+        }
+      }
+    }
   }
+  return out;
+}
+
+const NAME = '[A-Z][a-z]+(?:[ -][A-Z][a-z]+)+';
+
+/**
+ * Who the minutes say took part: the "Present:" and "Absent:" lists (directors), "Also present:" (staff
+ * or guests, any role), and whoever "moved" or "seconded". "Present: all nine directors" names no one.
+ */
+export function minutesNames(body: string): { name: string; seat: boolean; what: string }[] {
+  const out: { name: string; seat: boolean; what: string }[] = [];
+  const seen = new Set<string>();
+  const add = (name: string, seat: boolean, what: string) => { const k = `${name}|${what}`; if (!seen.has(k)) { seen.add(k); out.push({ name, seat, what }); } };
+  const list = (text: string) => text.replace(/\([^)]*\)/g, '').split(/,\s*|\s+and\s+/).map((x) => x.trim()).filter((x) => new RegExp(`^${NAME}$`).test(x));
+  const first = body.split('\n')[0] ?? '';
+  const grab = (label: string) => new RegExp(`(?:^|\\.\\s)${label}:\\s*([^.]*)`, 'i').exec(first)?.[1] ?? '';
+  for (const n of list(grab('Present'))) add(n, true, 'is listed present');
+  for (const n of list(grab('Absent'))) add(n, true, 'is listed absent');
+  for (const n of list(grab('Also present'))) add(n, false, 'is listed as also present');
+  for (const m of Array.from(body.matchAll(new RegExp(`(${NAME}) (moved|seconded)\\b`, 'g')))) add(m[1], true, m[2]);
   return out;
 }

@@ -13,8 +13,13 @@
  * restrictive winning, so pressing "Classify with AI" never changes the answer for wording the patterns
  * already catch, and nothing shows "Authority clear" while a suggestion is unconfirmed.
  *
- * A "no" is tied to the wording it rejected: if the wording changes so that different phrases now
- * suggest the element, the "no" lapses and the proposer is asked again. A "yes" always stands.
+ * Every answer is tied to the wording it was given for. A "no" lapses when different phrases now suggest
+ * the element; a "yes" lapses when the phrases it confirmed are gone (or, for a "yes" given with no phrase
+ * in the wording, when the wording changes substantially). The proposer is then asked again.
+ *
+ * A "no" can't silently clear something the wording states outright ("levy a one-time $337 assessment"):
+ * the element stays counted and is shown as a discrepancy until the wording is corrected or the proposer
+ * records why it isn't one.
  *
  * Pure: no database, no AI. Preflight, the propose form, the motion page and the tests share it.
  */
@@ -40,7 +45,7 @@ export const ELEMENTS: ElementDef[] = [
   { key: 'member_voting_rights', question: 'Does it change members’ voting rights (or their transfer, redemption or dissolution rights)?', label: 'a change to members’ voting rights', implies: null },
   { key: 'membership_count', question: 'Does it change how many memberships the club may have, or reclassify or cancel memberships?', label: 'a change to the number or classification of memberships', implies: null },
   { key: 'bylaw_change', question: 'Does it amend the bylaws?', label: 'a bylaw amendment', implies: 'bylaw_amendment' },
-  { key: 'assessment', question: 'Does it charge members an assessment (any charge other than dues and fees for services)?', label: 'a member assessment', implies: 'assessment' },
+  { key: 'assessment', question: 'Does it make members pay a mandatory charge, whatever it’s called (fee, levy, contribution, surcharge), for a capital project, a deficit or another club cost? Dues, fees for services members choose to use, and food and merchandise don’t count.', label: 'a member assessment', implies: 'assessment' },
   { key: 'borrowing', question: 'Does the club borrow money (a loan, line of credit or other financing)?', label: 'borrowing', implies: 'borrowing' },
   { key: 'real_property', question: 'Does it sell, mortgage, lease long-term or otherwise encumber club property?', label: 'selling or encumbering club property', implies: 'real_property' },
   { key: 'dues_increase', question: 'Does it change annual dues?', label: 'a dues change', implies: 'dues_change' },
@@ -58,8 +63,11 @@ export const categoryElement = (category: string | null | undefined): ElementKey
 
 /* ---------------- detection ---------------- */
 
-/** A pattern, optionally skipped when the sentence it matched in also matches `unless` (or lacks `needs`). */
-type P = { re: RegExp; unless?: RegExp; needs?: RegExp; textNeeds?: RegExp };
+/**
+ * A pattern, optionally skipped when the sentence it matched in also matches `unless` (or lacks `needs`).
+ * `strong`: the wording states the element outright, so a plain "no" can't clear it (see resolveElements).
+ */
+type P = { re: RegExp; unless?: RegExp; needs?: RegExp; textNeeds?: RegExp; strong?: boolean };
 
 const MEMBERISH = /\b(members?|memberships?|households?|families|family|accounts?)\b/i;
 const NEW_WORD = /\b(new|another|additional|second|separate|creat\w*|add\w*|establish\w*|authoriz\w*|introduc\w*|launch\w*|offer\w*)\b/i;
@@ -101,38 +109,41 @@ const PATTERNS: Record<ElementKey, P[]> = {
     { re: /\b(?:convert|exchang|cancel)\w*\s+(?:the\s+|all\s+|existing\s+)?(?:\w+\s+)?memberships?\b/i },
   ],
   bylaw_change: [
-    { re: /\bby-?laws?\b/i, needs: /\b(amend\w*|chang\w*|adopt\w*|repeal\w*|revis\w*|rewrit\w*|add\w*|modif\w*|delet\w*|insert\w*|replac\w*)\b/i },
-    { re: /\b(?:amend|revise|repeal|replace|delete|rewrite|modify|add\s+(?:a\s+)?new)\w*\s+(?:the\s+)?(?:article|section|§)\s*[\dIVXLC]+/i },
-    { re: /\b(?:article|section|§)\s*[\dIVXLC]+(?:\.\d+)*\b[^.]{0,30}\b(?:is|be|shall be)\s+(?:amended|revised|repealed|replaced|deleted)/i },
+    { re: /\bby-?laws?\b/i, needs: /\b(amend\w*|chang\w*|adopt\w*|repeal\w*|revis\w*|rewrit\w*|add\w*|modif\w*|delet\w*|insert\w*|replac\w*)\b/i, strong: true },
+    { re: /\b(?:amend|revise|repeal|replace|delete|rewrite|modify|add\s+(?:a\s+)?new)\w*\s+(?:the\s+)?(?:article|section|§)\s*[\dIVXLC]+/i, strong: true },
+    { re: /\b(?:article|section|§)\s*[\dIVXLC]+(?:\.\d+)*\b[^.]{0,30}\b(?:is|be|shall be)\s+(?:amended|revised|repealed|replaced|deleted)/i, strong: true },
   ],
   assessment: [
-    { re: /\b(?<!(?:risk|needs?|condition|engineering|environmental|structural|site|impact|self|performance|tax|credit|safety|energy|traffic|noise|court-condition)[\s-])assess(?:ment|ments|ed|ing)?\b/i, unless: NEGATED_ASSESSMENT },
-    { re: /\blev(?:y|ies|ied|ying)\b/i, unless: /\b(fines?|penalt(y|ies))\b|\bno\s+lev/i },
-    { re: /\bspecial\s+(?:charge|fee|levy|contribution|billing|dues|surcharge)\b/i, unless: NEGATED_ASSESSMENT },
-    { re: /\bcapital\s+(?:charge|levy|contribution|call|surcharge|improvement\s+(?:fee|charge))\b/i },
-    { re: /\b(?:one[- ]time|extra|additional|mandatory|special)\s+(?:\$?[\d,.]+\s+)?(?:charge|fee|payment|contribution|surcharge|levy|bill)\b/i, needs: MEMBERISH, unless: /\b(guest|initiation|transfer fee|late fee|lesson|program|court fee)\b/i },
-    { re: /\b(?:charge|bill|invoice)\s+(?:each|every|all|the)\s+(?:\w+\s+)?(?:members?|memberships?|households?)\b/i, unless: /\bdues\b/i },
-    { re: /\$\s?[\d,]+(?:\.\d\d)?\s+(?:per|from each|from every|on each|on every|to each|each|a)\s+(?:regular\s+|equity\s+)?(?:member|membership|household|family)\b/i, unless: /\b(dues|initiation|guest|lesson|program|monthly minimum|food)\b/i },
-    { re: /\bsurcharge\b/i, needs: MEMBERISH },
-    { re: /\b(?:members?|memberships?|households?)\s+(?:will|shall|must|would)\s+(?:each\s+)?(?:pay|contribute)\b/i, unless: /\b(dues|guest|lesson|program)\b/i },
+    { re: /\b(?<!(?:risk|needs?|condition|engineering|environmental|structural|site|impact|self|performance|tax|credit|safety|energy|traffic|noise|court-condition)[\s-])assess(?:ment|ments|ed|ing)?\b/i, unless: NEGATED_ASSESSMENT, strong: true },
+    { re: /\blev(?:y|ies|ied|ying)\b/i, unless: /\b(fines?|penalt(y|ies))\b|\bno\s+lev/i, strong: true },
+    { re: /\bspecial\s+(?:charge|fee|levy|contribution|billing|dues|surcharge)\b/i, unless: NEGATED_ASSESSMENT, strong: true },
+    { re: /\bcapital\s+(?:charge|levy|contribution|call|surcharge|improvement\s+(?:fee|charge))\b/i, strong: true },
+    // A charge named for what it pays for: "court improvement fee", "pool replacement charge", "building fund contribution".
+    { re: /\b(?:improvement|replacement|renovation|construction|building|rebuild|reserve|resurfacing|facilit(?:y|ies))\s+(?:fund\s+)?(?:fee|charge|levy|contribution|surcharge)s?\b/i, needs: /\b(each|every|all|per|members?|memberships?|households?|families)\b/i, strong: true },
+    { re: /\b(?:one[- ]time|extra|additional|mandatory|special|required)\s+(?:\$?[\d,.]+\s+)?(?:[\w-]+\s+){0,3}?(?:charge|fee|payment|contribution|surcharge|levy|bill)\b/i, needs: MEMBERISH, unless: /\b(guest|initiation|transfer fee|late fee|lesson|program|court fee|locker|cart|food|merchandise)\b/i, strong: true },
+    // "charge every Regular Membership a $337 … fee": a mandatory per-membership charge, even next to a dues change.
+    { re: /\b(?:charge|bill|invoice)\s+(?:each|every|all|the)\s+(?:[\w-]+\s+){0,2}?(?:members?|memberships?|households?|families|accounts?)\b(?![^.;]{0,12}\bdues\b)/i, strong: true },
+    { re: /\$\s?[\d,]+(?:\.\d\d)?\s+(?:per|from each|from every|on each|on every|to each|each|a)\s+(?:regular\s+|equity\s+)?(?:member|membership|household|family)\b/i, unless: /\b(dues|initiation|guest|lesson|program|monthly minimum|food)\b/i, strong: true },
+    { re: /\bsurcharge\b/i, needs: MEMBERISH, strong: true },
+    { re: /\b(?:members?|memberships?|households?)\s+(?:will|shall|must|would)\s+(?:each\s+)?(?:pay|contribute)\b/i, unless: /\b(dues|guest|lesson|program)\b/i, strong: true },
   ],
   borrowing: [
-    { re: /\bborrow(?:s|ed|ing)?\b/i },
-    { re: /\bmortgag\w*\b/i },
-    { re: /\bloans?\b/i },
-    { re: /\b(?:lines? of credit|credit (?:line|facility)|revolving credit)\b/i },
-    { re: /\b(?:refinanc\w*|financ(?:e|ed|ing)\b)/i, unless: /\bfinance committee\b|\bfinance director\b|\bchief financ/i },
-    { re: /\b(?:promissory note|debt|bonds? (?:issue|offering)|lease[- ]purchase|capital lease|equipment lease)\b/i },
+    { re: /\bborrow(?:s|ed|ing)?\b/i, strong: true },
+    { re: /\bmortgag\w*\b/i, strong: true },
+    { re: /\bloans?\b/i, strong: true },
+    { re: /\b(?:lines? of credit|credit (?:line|facility)|revolving credit)\b/i, strong: true },
+    { re: /\b(?:refinanc\w*|financ(?:e|ed|ing)\b)/i, unless: /\bfinance committee\b|\bfinance director\b|\bchief financ/i, strong: true },
+    { re: /\b(?:promissory note|debt|bonds? (?:issue|offering)|lease[- ]purchase|capital lease|equipment lease)\b/i, strong: true },
   ],
   real_property: [
-    { re: /\b(?:sell|sale\s+of|selling|sold|convey\w*|dispose\s+of|mortgag\w*|encumb\w*|pledg\w*)\b[^.]{0,80}\b(?:land|property|parcel|lot|acre\w*|real estate|clubhouse|building|premises|grounds|frontage|courts?|pool|parking|site)\b/i },
-    { re: /\b(?:mortgage|encumbrance|deed of trust|easement|lien on)\b/i },
-    { re: /\b(?:\d+|six|seven|eight|nine|ten|twelve|fifteen|twenty|twenty-five|thirty|fifty|ninety-nine)[- ]year\s+(?:ground\s+)?lease\b/i },
-    { re: /\blease\w*\b[^.]{0,80}\b(?:land|parcel|lot|clubhouse|building|premises|grounds|courts?|pool|parking)\b[^.]{0,60}\b(?:\d+|six|seven|eight|nine|ten|fifteen|twenty|thirty)\s+years?\b/i },
+    { re: /\b(?:sell|sale\s+of|selling|sold|convey\w*|dispose\s+of|mortgag\w*|encumb\w*|pledg\w*)\b[^.]{0,80}\b(?:land|property|parcel|lot|acre\w*|real estate|clubhouse|building|premises|grounds|frontage|courts?|pool|parking|site)\b/i, strong: true },
+    { re: /\b(?:mortgage|encumbrance|deed of trust|easement|lien on)\b/i, strong: true },
+    { re: /\b(?:\d+|six|seven|eight|nine|ten|twelve|fifteen|twenty|twenty-five|thirty|fifty|ninety-nine)[- ]year\s+(?:ground\s+)?lease\b/i, strong: true },
+    { re: /\blease\w*\b[^.]{0,80}\b(?:land|parcel|lot|clubhouse|building|premises|grounds|courts?|pool|parking)\b[^.]{0,60}\b(?:\d+|six|seven|eight|nine|ten|fifteen|twenty|thirty)\s+years?\b/i, strong: true },
   ],
   dues_increase: [
-    { re: /\bdues\b[^.]{0,50}\b(?:increas\w*|rais\w*|adjust\w*|chang\w*|go(?:es)?\s+up|reduc\w*|decreas\w*|cut|freez\w*)\b/i },
-    { re: /\b(?:increas\w*|rais\w*|adjust\w*|chang\w*|reduc\w*|decreas\w*|set|freez\w*)\b[^.]{0,40}\bdues\b/i, unless: /\b(no|not|without)\b[^.]{0,15}\bdues\b/i },
+    { re: /\bdues\b[^.]{0,50}\b(?:increas\w*|rais\w*|adjust\w*|chang\w*|go(?:es)?\s+up|reduc\w*|decreas\w*|cut|freez\w*)\b/i, strong: true },
+    { re: /\b(?:increas\w*|rais\w*|adjust\w*|chang\w*|reduc\w*|decreas\w*|set|freez\w*)\b[^.]{0,40}\bdues\b/i, unless: /\b(no|not|without)\b[^.]{0,15}\bdues\b/i, strong: true },
   ],
   director_interest: [
     { re: /\b(?:conflicts?\s+of\s+interest|interested\s+directors?|self[- ]dealing|related[- ]party)\b/i },
@@ -153,28 +164,82 @@ function namePatterns(names: string[]): P[] {
   });
 }
 
-/** Phrases in the wording that suggest each element (empty when none). Deterministic. */
-export function detectElements(text: string, opts: { directorNames?: string[] } = {}): Record<ElementKey, string[]> {
-  const out = Object.fromEntries(ELEMENT_KEYS.map((k) => [k, [] as string[]])) as Record<ElementKey, string[]>;
+/* Negation: "No assessment or borrowing is authorized" mentions both and suggests neither. */
+const CLAUSE_BREAK = /[,;:(]|\b(?:but|however|while|whereas|then)\b/gi;
+const NEG_BEFORE = /\b(?:no|not|without|nor|never|neither|rather than|instead of|avoid\w*|excluding|in lieu of)\b(?:\s+\S+){0,4}\s*$/i;
+const NEG_AFTER = /^(?:\s+\S+){0,3}?\s+(?:is|are|will|shall|would|may|can)\s+(?:not|never)\s+(?:be\s+)?(?:authoriz|approv|permit|allow|levied|impos|requir|need|used|made|taken|sought|incurred)/i;
+function negated(s: string, start: number, end: number): boolean {
+  let before = s.slice(0, start);
+  let cut = 0;
+  for (const m of Array.from(before.matchAll(CLAUSE_BREAK))) cut = (m.index ?? 0) + m[0].length;
+  before = before.slice(cut);
+  if (NEG_BEFORE.test(before)) return true;
+  const after = s.slice(end).split(/[,;:]|\bbut\b/i)[0];
+  return NEG_AFTER.test(after);
+}
+
+/** What suggested one element: the phrases, the complete sentences they sit in, and whether any is stated outright. */
+export type Detection = {
+  phrases: string[];
+  /** The complete triggering sentences, shown with the suggestion. */
+  sentences: string[];
+  /** The wording states it outright (a strong pattern matched): a plain "no" can't clear it. */
+  strong: boolean;
+  /** The words to quote back when a "no" contradicts the wording: "levy a one-time $337 assessment". */
+  quote: string | null;
+};
+const emptyDetection = (): Detection => ({ phrases: [], sentences: [], strong: false, quote: null });
+const trimEnd = (x: string) => x.trim().replace(/[.!?;:,]+$/, '');
+
+/** Every element with what suggested it. Deterministic. */
+export function detectElementsDetailed(text: string, opts: { directorNames?: string[] } = {}): Record<ElementKey, Detection> {
+  const out = Object.fromEntries(ELEMENT_KEYS.map((k) => [k, emptyDetection()])) as Record<ElementKey, Detection>;
   const t = String(text ?? '');
   if (!t.trim()) return out;
   const ss = sentences(t);
   for (const key of ELEMENT_KEYS) {
     const pats = key === 'director_interest' ? [...PATTERNS[key], ...namePatterns(opts.directorNames ?? [])] : PATTERNS[key];
     const found = new Set<string>();
+    const sents: string[] = [];
+    // Per sentence, the span covered by strong matches: the quote.
+    const spans = new Map<number, [number, number]>();
+    let strong = false;
     for (const p of pats) {
       if (p.textNeeds && !p.textNeeds.test(t)) continue;
-      for (const s of ss) {
-        const m = p.re.exec(s);
-        if (!m) continue;
-        if (p.unless && p.unless.test(s)) continue;
-        if (p.needs && !p.needs.test(s)) continue;
-        found.add(m[0].trim().replace(/\s+/g, ' '));
-      }
+      const g = new RegExp(p.re.source, p.re.flags.includes('g') ? p.re.flags : `${p.re.flags}g`);
+      ss.forEach((s, i) => {
+        if (p.unless && p.unless.test(s)) return;
+        if (p.needs && !p.needs.test(s)) return;
+        for (const m of Array.from(s.matchAll(g))) {
+          const start = m.index ?? 0, end = start + m[0].length;
+          if (negated(s, start, end)) continue;
+          found.add(m[0].trim().replace(/\s+/g, ' '));
+          if (!sents.includes(s)) sents.push(s);
+          if (p.strong) {
+            strong = true;
+            const cur = spans.get(i);
+            spans.set(i, cur ? [Math.min(cur[0], start), Math.max(cur[1], end)] : [start, end]);
+          }
+          break;
+        }
+      });
     }
-    out[key] = Array.from(found);
+    let quote: string | null = null;
+    const first = Array.from(spans.keys()).sort((a, b) => a - b)[0];
+    if (first != null) {
+      const [a, b] = spans.get(first)!;
+      const span = trimEnd(ss[first].slice(a, b));
+      quote = span.split(/\s+/).length >= 3 ? span : trimEnd(ss[first]);
+    }
+    out[key] = { phrases: Array.from(found), sentences: ss.filter((s) => sents.includes(s)), strong, quote };
   }
   return out;
+}
+
+/** Phrases in the wording that suggest each element (empty when none). Deterministic. */
+export function detectElements(text: string, opts: { directorNames?: string[] } = {}): Record<ElementKey, string[]> {
+  const d = detectElementsDetailed(text, opts);
+  return Object.fromEntries(ELEMENT_KEYS.map((k) => [k, d[k].phrases])) as Record<ElementKey, string[]>;
 }
 
 /** A dues percentage named in the wording ("increase dues by 6%"), if any. */
@@ -187,24 +252,54 @@ export function duesPctFromText(text: string): number | null {
   return null;
 }
 
+/** The motion's wording as one string, the same way everywhere (preflight subject, answer basis). */
+export const motionSubject = (title: string | null | undefined, body: string | null | undefined) => [title, body].filter((x) => x && String(x).trim()).join('. ');
+
 /* ---------------- resolution ---------------- */
 
-export type ElementAnswer = { answer: 'yes' | 'no'; evidence?: string | null };
+export type ElementAnswer = {
+  answer: 'yes' | 'no';
+  /** The fingerprint of what suggested the element when it was answered (evidenceKey). */
+  evidence?: string | null;
+  /** Why it isn't one, when the wording states it outright: required for such a "no" to hold. */
+  reason?: string | null;
+  /** The wording when it was answered: a "yes" given with nothing in the wording lapses when this changes substantially. */
+  basis?: string | null;
+};
 export type ElementSource = 'kind' | 'wording' | 'ai' | 'proposer';
 export type ElementState = {
   key: ElementKey;
   question: string;
   label: string;
-  /** confirmed: counts, settled. suggested: counts (most restrictive wins) until the proposer answers. rejected: the proposer said no to this wording. */
-  state: 'confirmed' | 'suggested' | 'rejected';
+  /**
+   * confirmed: counts, settled. suggested: counts (most restrictive wins) until the proposer answers.
+   * rejected: the proposer said no to this wording. disputed: the proposer said no, but the wording states
+   * it outright; it still counts, and authority isn't clear until the wording is corrected or a reason recorded.
+   */
+  state: 'confirmed' | 'suggested' | 'rejected' | 'disputed';
   sources: ElementSource[];
   /** The phrases in the wording that suggested it. */
   evidence: string[];
-  /** What a "no" must carry to stay valid for this wording (see evidenceKey). */
+  /** The complete sentences those phrases sit in. */
+  sentences: string[];
+  /** The wording states it outright. */
+  strong: boolean;
+  /** The words quoted back in a discrepancy. */
+  quote: string | null;
+  /** What an answer must carry to stay valid for this wording (see evidenceKey). */
   evidenceKey: string;
+  /** The proposer's recorded reason for a "no" against explicit wording. */
+  reason?: string | null;
+  /** An earlier answer was for different wording and no longer applies. */
+  lapsed?: boolean;
+  /** Extra guidance for the question (e.g. an assessment is defined by purpose, not by name). */
+  note?: string | null;
 };
 
-/** The fingerprint of what suggested an element. A "no" stays valid only while this is unchanged. */
+/** A "no" against explicit wording holds only with a reason at least this long. */
+export const MIN_REASON = 12;
+
+/** The fingerprint of what suggested an element. An answer stays valid only while this holds. */
 export const evidenceKey = (phrases: string[], ai: boolean) => [...phrases.map((p) => p.toLowerCase()).sort(), ...(ai ? ['ai'] : [])].join(' | ');
 
 /** A stable key for a motion's wording, so an AI classification can be dropped when the wording changes. */
@@ -213,6 +308,29 @@ export function wordingKey(title: string | null | undefined, body: string | null
   let h = 5381;
   for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
   return `w${(h >>> 0).toString(36)}${s.length.toString(36)}`;
+}
+
+const wordSet = (s: string) => new Set(String(s ?? '').toLowerCase().split(/[^a-z0-9$%]+/).filter((w) => w.length >= 3));
+/** Two wordings are "the same motion" when most of their words are shared (a typo fix or a changed figure, not a new motion). */
+export function sameWording(a: string, b: string): boolean {
+  const A = wordSet(a), B = wordSet(b);
+  if (!A.size && !B.size) return true;
+  let shared = 0;
+  for (const w of Array.from(A)) if (B.has(w)) shared++;
+  return shared / (A.size + B.size - shared) >= 0.6;
+}
+
+/** Does a "yes" still apply to this wording? It confirmed particular phrases (or the AI's reading of particular wording). */
+function yesHolds(ans: ElementAnswer, phrases: string[], fromAi: boolean, text: string): boolean {
+  const stored = String(ans.evidence ?? '').split(' | ').map((x) => x.trim()).filter(Boolean);
+  const tokens = stored.filter((x) => x !== 'ai');
+  if (tokens.length) {
+    const now = new Set(phrases.map((p) => p.toLowerCase()));
+    return tokens.every((x) => now.has(x));
+  }
+  if (stored.includes('ai')) return fromAi || (ans.basis != null && sameWording(ans.basis, text));
+  // Confirmed with nothing in the wording: holds while the wording is substantially the same.
+  return ans.basis == null ? true : sameWording(ans.basis, text);
 }
 
 export type ElementInput = {
@@ -225,13 +343,17 @@ export type ElementInput = {
   directorNames?: string[];
 };
 
+/** Assessment evidence that never uses the words "assessment" or "levy": a mandatory charge called something else. */
+const NAMED_ASSESSMENT = /\b(assess\w*|lev(?:y|ies|ied|ying))\b/i;
+
 export function resolveElements(x: ElementInput): ElementState[] {
-  const detected = detectElements(x.text, { directorNames: x.directorNames });
+  const detected = detectElementsDetailed(x.text, { directorNames: x.directorNames });
   const ai = new Set((x.ai ?? []).filter(isElementKey));
   const implied = categoryElement(x.category);
   const out: ElementState[] = [];
   for (const def of ELEMENTS) {
-    const ev = detected[def.key];
+    const det = detected[def.key];
+    const ev = det.phrases;
     const fromAi = ai.has(def.key);
     const key = evidenceKey(ev, fromAi);
     const raw = x.answers?.[def.key];
@@ -240,18 +362,41 @@ export function resolveElements(x: ElementInput): ElementState[] {
     if (implied === def.key) sources.push('kind');
     if (ev.length) sources.push('wording');
     if (fromAi) sources.push('ai');
-    const base = { key: def.key, question: def.question, label: def.label, evidence: ev, evidenceKey: key };
+    const note = def.key === 'assessment' && ev.length && !ev.some((p) => NAMED_ASSESSMENT.test(p))
+      ? 'An assessment is defined by what a charge pays for, not by its name. If this mandatory charge pays for a capital project, a deficit or another club cost, it is an assessment even if it’s called a fee.'
+      : null;
+    const base = { key: def.key, question: def.question, label: def.label, evidence: ev, sentences: det.sentences, strong: det.strong, quote: det.quote, evidenceKey: key, note };
     if (implied === def.key) { out.push({ ...base, state: 'confirmed', sources }); continue; }
-    if (ans?.answer === 'yes') { out.push({ ...base, state: 'confirmed', sources: [...sources, 'proposer'] }); continue; }
     const suggested = ev.length > 0 || fromAi;
-    if (ans?.answer === 'no' && (ans.evidence ?? '') === key) { if (suggested) out.push({ ...base, state: 'rejected', sources: [...sources, 'proposer'] }); continue; }
-    if (suggested) out.push({ ...base, state: 'suggested', sources });
+    let lapsed = false;
+    if (ans?.answer === 'yes') {
+      if (yesHolds(ans, ev, fromAi, x.text)) { out.push({ ...base, state: 'confirmed', sources: [...sources, 'proposer'] }); continue; }
+      lapsed = true;
+    } else if (ans?.answer === 'no') {
+      if ((ans.evidence ?? '') === key) {
+        if (!suggested) continue;
+        const reason = String(ans.reason ?? '').trim();
+        // A "no" against wording that states the element outright needs a recorded reason; until then it still counts.
+        if (det.strong && reason.length < MIN_REASON) { out.push({ ...base, state: 'disputed', sources: [...sources, 'proposer'], reason: reason || null }); continue; }
+        out.push({ ...base, state: 'rejected', sources: [...sources, 'proposer'], reason: reason || null });
+        continue;
+      }
+      lapsed = suggested;
+    }
+    if (suggested) out.push({ ...base, state: 'suggested', sources, lapsed });
   }
   return out;
 }
 
 export const activeElementKeys = (els: ElementState[]) => new Set(els.filter((e) => e.state !== 'rejected').map((e) => e.key));
 export const pendingElements = (els: ElementState[]) => els.filter((e) => e.state === 'suggested');
+export const disputedElements = (els: ElementState[]) => els.filter((e) => e.state === 'disputed');
+
+/** The discrepancy shown when the proposer said no to something the wording states outright. */
+export function disputeMessage(e: Pick<ElementState, 'quote' | 'label' | 'sentences'>): string {
+  const q = e.quote ?? (e.sentences[0] ? trimEnd(e.sentences[0]) : null);
+  return `You selected No, but the motion says ${q ? `“${q}.”` : 'otherwise.'} Resolve this before relying on the voting rule: correct the wording, or record why it isn’t ${e.label}.`;
+}
 
 /** Normalize answers sent from a form or stored on a motion: only known keys, only yes/no. */
 export function cleanAnswers(raw: unknown): Record<string, ElementAnswer> {
@@ -261,7 +406,13 @@ export function cleanAnswers(raw: unknown): Record<string, ElementAnswer> {
     if (!isElementKey(k)) continue;
     const a = typeof v === 'string' ? v : v?.answer;
     if (a !== 'yes' && a !== 'no') continue;
-    out[k] = { answer: a, evidence: typeof v === 'object' && v?.evidence != null ? String(v.evidence).slice(0, 2000) : a === 'no' ? '' : null };
+    const o = typeof v === 'object' && v ? v : {};
+    out[k] = {
+      answer: a,
+      evidence: o.evidence != null ? String(o.evidence).slice(0, 2000) : a === 'no' ? '' : null,
+      ...(o.reason != null && String(o.reason).trim() ? { reason: String(o.reason).trim().slice(0, 1000) } : {}),
+      ...(o.basis != null ? { basis: String(o.basis).slice(0, 5000) } : {}),
+    };
   }
   return out;
 }

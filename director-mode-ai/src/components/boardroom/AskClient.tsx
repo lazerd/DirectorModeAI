@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { act, Badge } from './ui';
 import { scrubInternal } from '@/lib/boardroom/boundary';
+import { wantsVerbatim } from '@/lib/boardroom/verbatim';
 
 type Answer = {
   answer: string; headline?: string; why?: string; next_step?: string; detail?: string; conflict?: string; rule_resolved?: boolean;
@@ -52,7 +53,7 @@ export default function AskClient({ initialQ, history }: { initialQ: string; his
           <div key={i}>
             <p className="ml-auto w-fit max-w-[85%] rounded-2xl rounded-br-sm bg-[#0B1B2B] px-4 py-2.5 text-sm text-white">{t.q}</p>
             <div className="mt-3 rounded-2xl rounded-tl-sm border border-[#E4DDD0] bg-white p-5">
-              {t.error ? <p className="text-sm text-[#8E3A28]">{t.error}</p> : !t.a ? <Thinking /> : <AnswerView a={t.a} />}
+              {t.error ? <p className="text-sm text-[#8E3A28]">{t.error}</p> : !t.a ? <Thinking /> : <AnswerView a={t.a} q={t.q} />}
             </div>
           </div>
         ))}
@@ -74,12 +75,32 @@ function shape(a: Answer) {
   return { headline: paras[0] ?? '', why: '', next: '', detail: paras.slice(1).join('\n\n'), conflict: '' };
 }
 
-function AnswerView({ a }: { a: Answer }) {
+function Quote({ c, big }: { c: Answer['citations'][number]; big?: boolean }) {
+  return (
+    <figure className="rounded-lg bg-[#FBF9F5] px-4 py-3">
+      <blockquote className={`font-br-serif italic leading-snug text-[#2A3340] ${big ? 'text-[17px]' : 'text-[15px]'}`}>“{c.quote}”</blockquote>
+      <figcaption className="mt-1.5 text-xs text-[#7A766C]">{KIND[c.kind ?? ''] ?? 'Source'} · {c.href ? <Link href={c.href} className="font-semibold text-[#7A5C2E] hover:underline">{scrubInternal(c.label ?? '')}</Link> : scrubInternal(c.label ?? '')}</figcaption>
+    </figure>
+  );
+}
+
+function AnswerView({ a, q }: { a: Answer; q?: string }) {
   const x = shape(a);
   const cites = a.citations ?? [];
   const unresolved = a.rule_resolved === false || !!x.conflict;
+  // Asked for the exact words: the verified quotation comes first, in full view; the rest stay below.
+  const verbatim = wantsVerbatim(q) && cites.length > 0;
+  const lead = verbatim ? cites.filter((c) => c.kind !== 'business' && c.kind !== 'packet').slice(0, 2) : [];
+  const shown = lead.length ? lead : verbatim ? cites.slice(0, 1) : [];
+  const rest = cites.filter((c) => !shown.includes(c));
   return (
     <>
+      {shown.length > 0 && (
+        <div className="mb-4">
+          <p className="mb-2 text-xs font-semibold text-[#3E6B54]">Exact wording, checked word for word against the club’s record</p>
+          <div className="space-y-2">{shown.map((c, j) => <Quote key={j} c={c} big />)}</div>
+        </div>
+      )}
       <p className="text-[17px] font-semibold leading-snug text-[#0B1B2B]">{x.headline}</p>
       {x.why && <p className="mt-2 text-[15px] leading-relaxed text-[#2A3340]">{x.why}</p>}
       {x.detail && <div className="mt-3 whitespace-pre-wrap text-[15px] leading-relaxed text-[#2A3340]">{x.detail}</div>}
@@ -93,21 +114,14 @@ function AnswerView({ a }: { a: Answer }) {
         {cites.length > 0 && <Badge tone="green">Source quotations verified</Badge>}
         {cites.length > 0 && unresolved && <Badge tone="amber">Which rule applies isn’t settled</Badge>}
       </div>
-      {cites.length > 0 && (
+      {rest.length > 0 && (
         <details className="group mt-3 border-t border-[#EFE9DE] pt-3">
           <summary className="cursor-pointer list-none text-sm font-semibold text-[#7A5C2E] hover:underline">
-            <span className="group-open:hidden">View {cites.length} supporting record{cites.length === 1 ? '' : 's'} ▾</span>
+            <span className="group-open:hidden">View {rest.length}{shown.length ? ' more' : ''} supporting record{rest.length === 1 ? '' : 's'} ▾</span>
             <span className="hidden group-open:inline">Hide supporting records ▴</span>
           </summary>
           <p className="mt-3 text-xs text-[#6B675F]">Each quotation below was checked word for word against the club’s record.</p>
-          <div className="mt-2 space-y-2">
-            {cites.map((c, j) => (
-              <figure key={j} className="rounded-lg bg-[#FBF9F5] px-4 py-3">
-                <blockquote className="font-br-serif text-[15px] italic leading-snug text-[#2A3340]">“{c.quote}”</blockquote>
-                <figcaption className="mt-1.5 text-xs text-[#7A766C]">{KIND[c.kind ?? ''] ?? 'Source'} · {c.href ? <Link href={c.href} className="font-semibold text-[#7A5C2E] hover:underline">{scrubInternal(c.label ?? '')}</Link> : scrubInternal(c.label ?? '')}</figcaption>
-              </figure>
-            ))}
-          </div>
+          <div className="mt-2 space-y-2">{rest.map((c, j) => <Quote key={j} c={c} />)}</div>
         </details>
       )}
     </>

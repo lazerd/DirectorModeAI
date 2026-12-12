@@ -9,8 +9,9 @@
  *
  * Timing assumptions (stated on the page):
  *  - The plan starts January 1 of the plan year with reserve cash less commitments.
- *  - Contributions for a year arrive during that year; a one-time assessment is collected before
- *    the first project of the plan year is paid.
+ *  - Contributions for a year arrive during that year; a one-time assessment is counted from
+ *    January 1 of the plan year in the year-end table. The month it is actually collected (and
+ *    whether that is before the first project is paid) is spelled out by assessmentTiming().
  *  - Interest is earned on the balance at the start of the year (after any assessment).
  *  - Balances are tested at each year end against the board's floor.
  *  - Component costs are in their cost year's dollars and grow with construction inflation; a
@@ -235,7 +236,7 @@ export type ReservePlan = {
  *  3. Which contributions, assessments and deferrals keep every year at or above the floor? Each
  *     option is proved by rerunning projectReserves with it.
  */
-export function reservePlan(cs: Component[], s: ReserveSettings, planYear: number, o: { years?: number; quote?: ProjectQuote | null; deferYears?: number } = {}): ReservePlan {
+export function reservePlan(cs: Component[], s: ReserveSettings, planYear: number, o: { years?: number; quote?: ProjectQuote | null; deferYears?: number; timing?: MonthTiming } = {}): ReservePlan {
   const years = o.years ?? 30;
   const floor = s.floor_cents;
   const quote = o.quote && o.quote.cents > 0 ? o.quote : null;
@@ -246,6 +247,9 @@ export function reservePlan(cs: Component[], s: ReserveSettings, planYear: numbe
   const units = s.member_units > 0 ? s.member_units : 0;
   const run = (p: ProjectionOptions) => projectReserves(cs, s, planYear, years, { quote, ...p });
   const perUnit = (c: number) => (units ? Math.ceil(c / units) : null);
+  // When the assessment is collected and when the first project is actually paid: the club's notes
+  // (cost source or notes, "March 2027") unless the caller passes its own timing.
+  const timing: MonthTiming = { ...o.timing, paymentMonths: o.timing?.paymentMonths ?? knownPaymentMonths(cs as any) };
 
   const baseRows = run({});
   const baseline = { rows: baseRows, check: checkRows(baseRows, floor), fiveYear: checkRows(baseRows.slice(0, 5), floor) };
@@ -273,7 +277,7 @@ export function reservePlan(cs: Component[], s: ReserveSettings, planYear: numbe
     // B. A one-time assessment alone, contribution unchanged.
     const aB = smallest((a) => checkRows(run({ oneTime: a }), floor).passes);
     if (aB != null) options.push(mk('assessment', 'One-time assessment only', { first: cur, later: cur, oneTime: aB },
-      `Collect ${usdText(aB)} once, before the first ${planYear} project is paid, and keep the contribution at ${usdText(cur)}.`));
+      assessmentOnlySummary(aB, cur, run({ oneTime: aB }), timing)));
 
     // C. Assessment for the first-year gap, then the smallest contribution that holds every later year.
     const combo = (deferrals?: Record<string, number>) => {
@@ -302,7 +306,7 @@ export function reservePlan(cs: Component[], s: ReserveSettings, planYear: numbe
   const asOf = s.as_of ? String(s.as_of).slice(0, 10) : null;
   const assumptions = [
     `Starting cash on January 1, ${planYear}: ${usdText(startCash)} (reserve cash ${usdText(s.reserve_cents)}${asOf ? ` as of ${asOf}` : ''} less ${usdText(s.committed_cents)} already committed). Assumes no other reserve spending or deposits before then.`,
-    `Contributions arrive during each year, the first in January ${planYear}. A one-time assessment is collected before the first ${planYear} project is paid.`,
+    `Contributions arrive during each year, the first in January ${planYear}. A one-time assessment is collected once in ${planYear}; the month-by-month view shows the month you choose and whether that is before the first project is paid.`,
     `Interest: ${s.interest_pct}% on the balance at the start of each year. Construction inflation: ${s.inflation_pct}% a year from each estimate's cost year. A quote is a fixed price and is not inflated.`,
     `Each year's closing balance is tested against the ${usdText(floor)} floor. That is a year-end test only: if a project is paid before that year's contributions arrive, cash dips lower during the year. The month-by-month view covers the next 24 months.`,
     `A one-time assessment is counted from January 1 of ${planYear}, so in this year-end table it earns a full year of interest. It only does that if it is actually collected in early January and stays in the account.`,
@@ -562,4 +566,52 @@ export function timingSummaryText(t: TimingSummary): string {
     ...t.unresolved,
   ];
   return lines.filter(Boolean).join('\n');
+}
+
+
+/* ---------- Assessment timing in words: the collection month against the first scheduled payment ---------- */
+
+export type FirstPayment = { name: string; year: number; month: number | null; label: string };
+
+/** The first project the plan actually pays, with its payment month if the quote or the club's notes give one. */
+export function firstScheduledPayment(rows: YearRow[], timing: MonthTiming = {}): FirstPayment | null {
+  const pm = timing.paymentMonths ?? {};
+  for (const r of rows) {
+    if (!r.spends.length) continue;
+    let best: FirstPayment | null = null;
+    for (const x of r.spends) {
+      const isQuote = x.basis.startsWith('Contractor quote');
+      const when = x.pay !== undefined ? x.pay : isQuote && 'quote' in pm ? pm.quote : x.componentId ? pm[x.componentId] : null;
+      const month = when && when.year === r.year ? when.month : null;
+      const cand: FirstPayment = { name: x.name, year: r.year, month, label: month ? `${MONTHS[month - 1]} ${r.year}` : String(r.year) };
+      // Earliest known month wins; an unknown month could be January, so it wins only if nothing is known.
+      if (!best || (month != null && (best.month == null || month < best.month))) best = cand;
+    }
+    return best;
+  }
+  return null;
+}
+
+export type AssessmentTiming = { collect: string; first: FirstPayment | null; beforeFirst: boolean | null; text: string };
+
+/**
+ * "Collect it in January 2027; the first scheduled payment is Court resurfacing in March 2028."
+ * Uses the collection month chosen on the page (January by default) and the first project the plan
+ * actually pays, never an assumed plan-year project.
+ */
+export function assessmentTiming(rows: YearRow[], timing: MonthTiming = {}): AssessmentTiming {
+  const planYear = rows[0]?.year ?? 0;
+  const aMonth = Math.min(12, Math.max(1, Math.round(timing.assessmentMonth ?? 1)));
+  const collect = `${MONTHS[aMonth - 1]} ${planYear}`;
+  const first = firstScheduledPayment(rows, timing);
+  if (!first) return { collect, first, beforeFirst: null, text: `in ${collect}. No project is scheduled in the projection` };
+  if (first.year > planYear) return { collect, first, beforeFirst: true, text: `in ${collect}, ahead of the first scheduled payment, ${first.name} in ${first.label}` };
+  if (first.month == null) return { collect, first, beforeFirst: aMonth === 1 ? true : null, text: `in ${collect}. The first scheduled payment, ${first.name}, is due in ${first.year} but its month is not known, so January is assumed${aMonth === 1 ? '' : ' and the assessment may arrive after it'}` };
+  if (aMonth <= first.month) return { collect, first, beforeFirst: true, text: `in ${collect}, ${aMonth === first.month ? 'in the same month as' : 'before'} the first scheduled payment, ${first.name} in ${first.label}` };
+  return { collect, first, beforeFirst: false, text: `in ${collect}, after the first scheduled payment, ${first.name} in ${first.label}, so that payment comes out of cash before the assessment arrives` };
+}
+
+/** Option B's summary, from its own rows and the chosen collection month. */
+export function assessmentOnlySummary(amount: number, contribution: number, rows: YearRow[], timing: MonthTiming = {}): string {
+  return `Collect ${usdText(amount)} once ${assessmentTiming(rows, timing).text}. Keep the contribution at ${usdText(contribution)}.`;
 }

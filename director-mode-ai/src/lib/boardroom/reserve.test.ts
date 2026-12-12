@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { checkRows, dueStatus, knownPaymentMonths, monthlyProjection, parseMonthYear, payMonthProblem, projectTiming, projectTimingText, fundingScenario, guessQuoteComponent, projectReserves, requiredContribution, reservePlan, timingSummary, timingSummaryText, type Component, type ReserveSettings } from './reserve';
+import { assessmentOnlySummary, assessmentTiming, checkRows, dueStatus, knownPaymentMonths, monthlyProjection, parseMonthYear, payMonthProblem, projectTiming, projectTimingText, fundingScenario, guessQuoteComponent, projectReserves, requiredContribution, reservePlan, timingSummary, timingSummaryText, type Component, type ReserveSettings } from './reserve';
 
 /** The demo club's reserve study (src/lib/boardroom/demo/seed.ts), in cents. */
 const $ = (d: number) => Math.round(d * 100);
@@ -278,5 +278,46 @@ describe('timing summary for Ask and readiness (the demo club as seeded)', () =>
     const later = projectTiming(cs, S, PLAN_YEAR, { name: 'Resurface Courts 1–8', cents: $(121200), componentId: id, pay: { year: 2028, month: 3 } }, known);
     expect(later.project!.scheduled!.label).toBe('March 2028');
     expect(later.payments.some((x) => x.label.endsWith('2027'))).toBe(false);
+  });
+});
+
+describe('assessment wording uses the real first payment and the chosen collection month', () => {
+  // Only the courts are due soon, and the $400,000 quote is paid March 2028: nothing is paid in 2027.
+  const cs: Component[] = [
+    { id: 'courts', name: 'Courts 1–8 acrylic resurfacing', category: 'tennis', install_year: 2018, useful_life: 9, remaining_life_override: null, cost_cents: $(121200), condition: 'fair', cost_year: 2026 },
+    { id: 'roof', name: 'Clubhouse roof', category: 'clubhouse', install_year: 2010, useful_life: 25, remaining_life_override: null, cost_cents: $(110000), condition: 'fair', cost_year: 2026 },
+  ];
+  const LOW: ReserveSettings = { ...S, annual_contribution_cents: $(50000) };
+  const plan = reservePlan(cs, LOW, PLAN_YEAR, { quote: { cents: $(400000), componentId: 'courts', pay: { year: 2028, month: 3 } } });
+  const b = plan.options.find((o) => o.id === 'assessment')!;
+
+  test('no 2027 project: the summary names the March 2028 payment, never "the first 2027 project"', () => {
+    expect(b.rows[0].spends).toHaveLength(0);
+    expect(b.summary).not.toMatch(/first 2027 project/);
+    expect(b.summary).toMatch(/once in January 2027, ahead of the first scheduled payment, Courts 1–8 acrylic resurfacing in March 2028\./);
+    expect(plan.assumptions.join(' ')).not.toMatch(/before the first 2027 project/);
+  });
+
+  test('the selected collection month is used', () => {
+    expect(assessmentOnlySummary(b.oneTime, b.firstYearContribution, b.rows, { assessmentMonth: 6 })).toMatch(/once in June 2027, ahead of the first scheduled payment/);
+    const t = assessmentTiming(b.rows, { assessmentMonth: 6 });
+    expect(t.first).toEqual({ name: 'Courts 1–8 acrylic resurfacing', year: 2028, month: 3, label: 'March 2028' });
+    expect(t.beforeFirst).toBe(true);
+  });
+
+  test('a collection month after a same-year payment is called out', () => {
+    const p = reservePlan(cs, LOW, PLAN_YEAR, { quote: { cents: $(400000), componentId: 'courts', pay: { year: 2027, month: 3 } } });
+    const o = p.options.find((x) => x.id === 'assessment')!;
+    expect(assessmentTiming(o.rows, { assessmentMonth: 1 }).text).toMatch(/in January 2027, before the first scheduled payment, Courts 1–8 acrylic resurfacing in March 2027/);
+    const late = assessmentTiming(o.rows, { assessmentMonth: 5 });
+    expect(late.beforeFirst).toBe(false);
+    expect(late.text).toMatch(/in May 2027, after the first scheduled payment.*before the assessment arrives/);
+  });
+
+  test('a payment month from the club’s notes is used when no quote date is given', () => {
+    const noted = cs.map((c) => (c.id === 'courts' ? { ...c, notes: 'Work scheduled for September 2027.' } : c)) as Component[];
+    const p = reservePlan(noted, LOW, PLAN_YEAR, { quote: { cents: $(400000), componentId: 'courts' } });
+    const o = p.options.find((x) => x.id === 'assessment')!;
+    expect(o.summary).toMatch(/in January 2027, before the first scheduled payment, Courts 1–8 acrylic resurfacing in September 2027/);
   });
 });

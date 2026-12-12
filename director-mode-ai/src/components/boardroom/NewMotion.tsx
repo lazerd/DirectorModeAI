@@ -5,7 +5,8 @@ import { useEffect, useState } from 'react';
 import { act, Button, Card, ErrorLine, Field, inputCls } from './ui';
 import { CATEGORIES, mustBeRestricted } from '@/lib/boardroom/preflight';
 import PreflightPanel from './PreflightPanel';
-import { wordingKey, type ElementAnswer } from '@/lib/boardroom/elements';
+import { motionSubject, wordingKey, type ElementAnswer } from '@/lib/boardroom/elements';
+import type { BorrowingFacts } from '@/lib/boardroom/borrowing';
 
 const METHODS = [
   ['roll_call', 'Vote at a meeting, by name (roll call)'],
@@ -25,12 +26,19 @@ export default function NewMotion({ meetings, canRestricted }: { meetings: { id:
   const hint = aiFresh?.why ?? null;
   // The proposer's answers to the material-element questions (who decides depends on them, not on wording).
   const [answers, setAnswers] = useState<Record<string, ElementAnswer>>({});
-  const onAnswer = (key: string, answer: 'yes' | 'no' | 'clear', evidence: string) => setAnswers((x) => {
+  // Each answer is tied to the wording it was given for (the phrases that suggested it, and the text), so an
+  // edit that removes that wording drops the answer instead of carrying it over to a different motion.
+  const onAnswer = (key: string, answer: 'yes' | 'no' | 'clear', evidence: string, reason?: string) => setAnswers((x) => {
     const n = { ...x };
-    if (answer === 'clear') delete n[key]; else n[key] = { answer, evidence: answer === 'no' ? evidence : null };
+    if (answer === 'clear') delete n[key];
+    else n[key] = { answer, evidence, basis: motionSubject(f.title, f.body), ...(answer === 'no' && reason ? { reason } : {}) };
     return n;
   });
-  const elementBody = { elements: answers, ai_elements: aiFresh?.elements ?? [], ai_for: aiFresh?.for ?? null };
+  // The borrowing questions (the bylaws' operating-line exception).
+  const [borrowing, setBorrowing] = useState<BorrowingFacts>({});
+  const elementBody = { elements: answers, ai_elements: aiFresh?.elements ?? [], ai_for: aiFresh?.for ?? null, borrowing };
+  // When Classify reads a different figure than one already entered, the entry is kept and the difference shown.
+  const [aiNote, setAiNote] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const set = (k: string, v: any) => setF((x) => ({ ...x, [k]: v }));
@@ -43,14 +51,20 @@ export default function NewMotion({ meetings, canRestricted }: { meetings: { id:
     const t = setTimeout(() => { act('motion_preflight', { ...f, ...elementBody }).then(setPf).catch(() => setPf(null)); }, 600);
     return () => clearTimeout(t);
     // The wording matters too (it suggests material elements), and so do the proposer's answers.
-  }, [open, f.category, f.amount, f.dues_pct, f.method, f.title, f.body, JSON.stringify(answers), aiFresh?.for, aiFresh?.elements.join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open, f.category, f.amount, f.dues_pct, f.method, f.title, f.body, JSON.stringify(answers), JSON.stringify(borrowing), aiFresh?.for, aiFresh?.elements.join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function suggest() {
     if (locked || f.restricted) return; // restricted material never goes to the AI
     setBusy('suggest'); setError(null);
     try {
       const r = await act('motion_suggest', { title: f.title, body: f.body });
-      setF((x) => { const category = CATEGORIES.some(([k]) => k === r.category) ? r.category : x.category; return { ...x, category, restricted: mustBeRestricted(category) ? true : x.restricted, amount: r.amount_dollars != null ? String(r.amount_dollars) : x.amount, dues_pct: r.dues_pct != null ? String(r.dues_pct) : x.dues_pct }; });
+      // Classify fills empty fields only. A figure the proposer entered is never overwritten: if the AI read a
+      // different one, both stay visible and the preflight shows any conflict with the wording.
+      const diffs: string[] = [];
+      if (r.amount_dollars != null && f.amount.trim() && Number(f.amount.replace(/[$,]/g, '')) !== Number(r.amount_dollars)) diffs.push(`an amount of $${Number(r.amount_dollars).toLocaleString('en-US')}`);
+      if (r.dues_pct != null && f.dues_pct.trim() && Number(f.dues_pct) !== Number(r.dues_pct)) diffs.push(`a ${r.dues_pct}% dues change`);
+      setAiNote(diffs.length ? `Classify read ${diffs.join(' and ')} in the wording. Your entry was kept; correct whichever is wrong.` : null);
+      setF((x) => { const category = CATEGORIES.some(([k]) => k === r.category) ? r.category : x.category; return { ...x, category, restricted: mustBeRestricted(category) ? true : x.restricted, amount: r.amount_dollars != null && !x.amount.trim() ? String(r.amount_dollars) : x.amount, dues_pct: r.dues_pct != null && !x.dues_pct.trim() ? String(r.dues_pct) : x.dues_pct }; });
       setAi({ for: r.for ?? wordingKey(f.title, f.body), elements: Array.isArray(r.elements) ? r.elements : [], why: r.why || null });
     } catch (e: any) { setError(e.message); } finally { setBusy(null); }
   }
@@ -75,6 +89,7 @@ export default function NewMotion({ meetings, canRestricted }: { meetings: { id:
             <Button kind="secondary" onClick={suggest} busy={busy === 'suggest'} disabled={(!f.title && !f.body) || locked || f.restricted}>Classify with AI</Button>
             {hint && <span className="text-xs text-[#5C5A55]">{hint}</span>}
           </div>
+          {aiNote && <p className="rounded-lg bg-[#FBF0D9] px-3 py-2 text-xs text-[#8A5A00]">{aiNote}</p>}
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="How the board votes"><select className={inputCls} value={f.method} onChange={(e) => set('method', e.target.value)}>{METHODS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>
             <Field label="Amount ($)"><input className={inputCls} value={f.amount} onChange={(e) => set('amount', e.target.value)} placeholder="121200" inputMode="decimal" /></Field>
@@ -88,7 +103,7 @@ export default function NewMotion({ meetings, canRestricted }: { meetings: { id:
         </div>
         <div className="lg:col-span-2">
           <p className="mb-2 text-xs font-semibold text-[#6B675F]">Who decides this</p>
-          {pf ? <PreflightPanel pf={pf} onAnswer={onAnswer} /> : <p className="text-sm text-[#7A766C]">Checking the bylaws…</p>}
+          {pf ? <PreflightPanel pf={pf} onAnswer={onAnswer} borrowing={borrowing} onBorrowing={setBorrowing} /> : <p className="text-sm text-[#7A766C]">Checking the bylaws…</p>}
         </div>
       </div>
     </Card>

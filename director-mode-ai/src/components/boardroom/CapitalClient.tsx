@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, type ReactNode } from 'react';
-import { MONTHS, monthlyProjection, type MonthlyCheck, type MonthTiming, type PlanOption, type ReservePlan, type YearRow } from '@/lib/boardroom/reserve';
+import { MONTHS, assessmentOnlySummary, assessmentTiming, monthlyProjection, type MonthlyCheck, type MonthTiming, type PlanOption, type ReservePlan, type YearRow } from '@/lib/boardroom/reserve';
 import { Button, ErrorLine, Field, inputCls, usd, useAct } from './ui';
 
 const d = (c: number | null | undefined) => (c == null ? '' : String(c / 100));
@@ -138,7 +138,7 @@ export function CapitalPlanner({ plan: base, components, defaultQuote, settings,
       </section>
 
       <FiveYear plan={plan} scenario={withQuote ? 'With this quote' : 'Saved plan'} />
-      <Options plan={plan} monthly={monthly} approval={approval} />
+      <Options plan={plan} monthly={monthly} timing={timing} approval={approval} />
       <Monthly m={m} plan={plan} scenario={withQuote ? 'With this quote' : 'Saved plan'} assessmentMonth={assessmentMonth} setAssessmentMonth={setAssessmentMonth} />
 
       <details className="rounded-xl border border-[#E4DDD0] bg-white p-5 text-sm text-[#5C5A55]">
@@ -291,7 +291,7 @@ function FiveYear({ plan, scenario }: { plan: ReservePlan; scenario: string }) {
   );
 }
 
-function Options({ plan, monthly, approval }: { plan: ReservePlan; monthly: (rows: YearRow[]) => MonthlyCheck; approval: Approval }) {
+function Options({ plan, monthly, timing, approval }: { plan: ReservePlan; monthly: (rows: YearRow[]) => MonthlyCheck; timing: MonthTiming; approval: Approval }) {
   const last = plan.planYear + plan.years - 1;
   return (
     <section className="rounded-xl border border-[#E4DDD0] bg-white">
@@ -309,7 +309,7 @@ function Options({ plan, monthly, approval }: { plan: ReservePlan; monthly: (row
             )}
             <p className="text-sm text-[#5C5A55]">Each option below was checked by running the same projection again with it in place, {plan.planYear} through {last}. Options for the board to weigh, not recommendations.</p>
             <p className="rounded-lg border-l-4 border-[#C9962E] bg-[#FFFBF2] px-4 py-2 text-sm"><b>These options guarantee year-end balances only.</b> The reserve policy says the floor applies at all times. Each option also shows its month-by-month low for the next 24 months.</p>
-            <div className="grid gap-4 lg:grid-cols-2">{plan.options.map((o) => <OptionCard key={o.id} o={o} plan={plan} m={monthly(o.rows)} approval={approval} />)}</div>
+            <div className="grid gap-4 lg:grid-cols-2">{plan.options.map((o) => <OptionCard key={o.id} o={o} plan={plan} m={monthly(o.rows)} timing={timing} approval={approval} />)}</div>
           </>
         )}
       </div>
@@ -317,20 +317,24 @@ function Options({ plan, monthly, approval }: { plan: ReservePlan; monthly: (row
   );
 }
 
-function OptionCard({ o, plan, m, approval }: { o: PlanOption; plan: ReservePlan; m: MonthlyCheck; approval: Approval }) {
+function OptionCard({ o, plan, m, timing, approval }: { o: PlanOption; plan: ReservePlan; m: MonthlyCheck; timing: MonthTiming; approval: Approval }) {
   const [open, setOpen] = useState(false);
   const last = plan.planYear + plan.years - 1;
+  // The collection month chosen in question 4 against the first project this option actually pays.
+  const when = o.oneTime > 0 ? assessmentTiming(o.rows, timing) : null;
+  const summary = o.id === 'assessment' ? assessmentOnlySummary(o.oneTime, o.firstYearContribution, o.rows, timing) : o.summary;
   return (
     <div className="rounded-lg border border-[#E4DDD0] p-4 text-sm">
       <p className="font-semibold text-[#0B1B2B]">{o.title}</p>
-      <p className="mt-1">{o.summary}</p>
+      <p className="mt-1">{summary}</p>
       <div className="mt-3 space-y-1">
         {o.oneTime > 0 && <Row k="One-time assessment" v={`${usd(o.oneTime)}${o.oneTimePerUnit != null ? ` (${usd(o.oneTimePerUnit)} per membership)` : ''}`} />}
         <Row k={`Contribution ${plan.planYear}`} v={usd(o.firstYearContribution)} />
         <Row k={`Contribution from ${plan.planYear + 1}`} v={`${usd(o.laterContribution)}${o.increasePerUnitPerYear != null ? ` (+${usd(o.increasePerUnitPerYear)} per membership a year)` : ''}`} />
         {o.deferred.map((x) => <Row key={x.name} k={`Deferred: ${x.name}`} v={`${x.from} → ${x.to}`} />)}
         <Row k="Starting cash" v={`${usd(plan.startCash)} on Jan 1, ${plan.planYear}`} />
-        <Row k="First deposit" v={`January ${plan.planYear}${o.oneTime > 0 ? '; assessment before the first project is paid' : ''}`} />
+        <Row k="First contribution" v={`January ${plan.planYear}`} />
+        {when && <Row k="Assessment collected" v={`${when.collect}${when.first ? `; first payment ${when.first.name}, ${when.first.label}${when.beforeFirst === false ? ' (before the assessment arrives)' : ''}` : ''}`} />}
       </div>
       {o.oneTime > 0 && <p className="mt-2 rounded-md bg-[#FFF8EC] px-3 py-2 text-xs text-[#8A5A00]">{approval.assessment ?? ASSESSMENT_FALLBACK}</p>}
       <p className={`mt-3 rounded-md px-3 py-2 text-xs font-semibold ${o.check.passes ? 'bg-[#EEF4EF] text-[#3E6B54]' : 'bg-[#FBF1EE] text-[#A24936]'}`}>
