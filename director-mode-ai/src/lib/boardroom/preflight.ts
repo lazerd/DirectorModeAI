@@ -1,8 +1,8 @@
 import type { MemberVote, Method, Quorum, Threshold, ThresholdExplain } from './rules';
 import { statutoryFlags, type StatuteFlag } from './statutes';
 import { activeElementKeys, categoryElement, detectElementsDetailed, disputedElements, disputeMessage, ELEMENTS, governedTopics, labelDenial, membershipCounts, pendingElements, pendingOverrides, resolveElements, resolveKind, type CategorySource, type ElementAnswer, type ElementState, type KindCheck } from './elements';
-import { commitment, duesAnalysis, duesTimeline, duesTotalText, figureProposals, fmtPct, fmtUsd, moneyInText, numberConflicts, unplacedFigures, type Commitment, type Discrepancy, type FigureConfirmation, type FigureProposal } from './numbers';
-import { applyContractValues, borrowingFacts, confirmLine, contractFacts, contractOpenSettled, disciplineFacts, duesFacts, electionFacts, interestFacts, leaseFacts, likelyLabel, votingUnitChange, AUTHORITY_CONFIRMED, NEEDS_REVIEW, type AuthorityState, type FactConfirmations, type FactGroup, type FactValues } from './facts';
+import { commitment, duesAnalysis, duesTimeline, duesTotalText, figureProposals, fmtPct, fmtUsd, moneyInText, numberConflicts, pctAtLeast, pctExceeds, unplacedFigures, type Commitment, type Discrepancy, type FigureConfirmation, type FigureProposal } from './numbers';
+import { applyContractValues, borrowingFacts, confirmLine, contractFacts, contractOpenSettled, contractValuesFor, disciplineFacts, duesFacts, electionFacts, interestFacts, leaseFacts, likelyLabel, votingUnitChange, AUTHORITY_CONFIRMED, NEEDS_REVIEW, type AuthorityState, type FactConfirmations, type FactGroup, type FactValues } from './facts';
 import { leaseTerms } from './elements';
 import { borrowingCheck, type AiBorrowingNumbers, type BorrowingCheck, type BorrowingFacts, type OperatingLineException } from './borrowing';
 import { explainBoardThreshold, explainMemberVote, memberThresholdLabel, memberVoteFromParams, quorumRequired, requiredYes, thresholdLabel, yesVotesText } from './rules';
@@ -368,7 +368,8 @@ export function runPreflight(input0: PreflightInput, rules: RuleRow[]): Prefligh
     if (d.phrase && confirmedCovers.has(d.phrase)) continue;
     // A part of the cost the wording leaves open, settled by a fact a person entered (the maximum for it, or
     // whether the club can cancel the renewal): no longer unplaced; the contract facts show it as entered.
-    if (d.key === 'open_commitment' && spendC0 && contractOpenSettled(spendC0, fv.contract)) continue;
+    // Round 9: only an entry that fills a gap counts; one that contradicts the wording ("no ceiling") settles nothing.
+    if (d.key === 'open_commitment' && spendC0 && contractOpenSettled(spendC0, contractValuesFor(text, spendC0, fv.contract).values)) continue;
     const p = d.phrase ? proposals.find((x) => !x.confirmed && x.covers.includes(d.phrase!)) : null;
     if (!p) { unplaced.push(d); continue; }
     if (!unplaced.some((x) => x.key === `proposal:${p.key}`)) unplaced.push({ key: `proposal:${p.key}`, kind: 'unplaced', phrase: p.phrase, proposal: p, message: `Needs review: ClubMode reads “${p.phrase}” as: ${p.message}` });
@@ -400,10 +401,12 @@ export function runPreflight(input0: PreflightInput, rules: RuleRow[]): Prefligh
         if (total) steps.push(total);
         if (cap == null) unresolved.push('No dues-increase limit on file.');
         else if (duesPct == null) unresolved.push(`Enter the annual dues increase in percent. Above ${cap}% needs a member vote.`);
-        else if (duesPct > cap || (duesAbove && duesPct >= cap)) {
+        // Round 9: compared exactly (5% + one cent is above a 5% cap), never as a rounded percent.
+        else if (pctExceeds(duesPct, cap) || (duesAbove && pctAtLeast(duesPct, cap))) {
           // "above 5%" is more than the figure itself.
-          const pct = duesPct > cap ? fmtPct(duesPct) : `more than ${fmtPct(duesPct)}`;
-          const a = duesPct > cap ? `A ${pct} increase` : `An increase of ${pct}`;
+          const over = pctExceeds(duesPct, cap);
+          const pct = over ? fmtPct(duesPct) : `more than ${fmtPct(duesPct)}`;
+          const a = over ? `A ${pct} increase` : `An increase of ${pct}`;
           memberNeeds.push({
             kind, rule: r!, what: `a dues increase above ${cap}%`, item: `the ${pct} increase`,
             reason: `${a} exceeds the ${cap}% the board may approve on its own`,
@@ -527,7 +530,7 @@ export function runPreflight(input0: PreflightInput, rules: RuleRow[]): Prefligh
         if (each) c = { ...c, unknownSplit: null, total: Math.max(c.total ?? 0, each.total_cents!), how: `${each.count} × ${fmtUsd(each.each_cents!)}` };
         // Round 8: the maximum UNAVOIDABLE obligation, with the facts a person entered where the wording is open.
         spendC = c; spendLimit = limit ?? null;
-        c = applyContractValues(c, fv.contract);
+        c = applyContractValues(c, contractValuesFor(text, c, fv.contract).values);
         const amt = input.amount_cents == null ? c.total : Math.max(input.amount_cents, c.total ?? 0);
         if (c.openEnded && c.openCap == null) {
           // Round 7: "$6,000 repair agreement plus reimbursement of materials" has no maximum. Never management.

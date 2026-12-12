@@ -7,6 +7,7 @@ import { CATEGORIES, mustBeRestricted } from '@/lib/boardroom/preflight';
 import PreflightPanel from './PreflightPanel';
 import { disciplineInText, motionSubject, wordingKey, type CategorySource, type ElementAnswer } from '@/lib/boardroom/elements';
 import type { BorrowingFacts } from '@/lib/boardroom/borrowing';
+import { factBasis } from '@/lib/boardroom/facts';
 
 const METHODS = [
   ['roll_call', 'Vote at a meeting, by name (roll call)'],
@@ -18,7 +19,8 @@ const METHODS = [
 export default function NewMotion({ meetings, canRestricted }: { meetings: { id: string; label: string }[]; canRestricted: boolean }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
-  const [f, setF] = useState({ title: '', body: '', category: 'general', amount: '', dues_pct: '', method: 'roll_call', meeting_id: meetings[0]?.id ?? '', rationale: '', restricted: false });
+  const blank = () => ({ title: '', body: '', category: 'general', amount: '', dues_pct: '', method: 'roll_call', meeting_id: meetings[0]?.id ?? '', rationale: '', restricted: false });
+  const [f, setF] = useState(blank);
   const [pf, setPf] = useState<any>(null);
   // The AI's classification belongs to the wording it read: it (and its explanation) is dropped as soon as the wording changes.
   const [ai, setAi] = useState<{ for: string; elements: string[]; why: string | null; numbers: Record<string, number> | null } | null>(null);
@@ -50,11 +52,24 @@ export default function NewMotion({ meetings, canRestricted }: { meetings: { id:
   });
   // Round 8: material facts entered where the wording is open, and the groups confirmed (each for the exact
   // facts shown: the server keeps a confirmation only if its recomputed signature matches).
-  const [factValues, setFactValues] = useState<Record<string, Record<string, any>>>({});
+  const [factValuesAll, setFactValues] = useState<Record<string, Record<string, any>>>({});
   const [factConf, setFactConf] = useState<Record<string, { sig: string }>>({});
+  // Round 9: each group of entered values is stamped with the wording it was entered for. Values for other wording
+  // are neither shown nor sent (the server drops them too), so nothing entered earlier is carried into new text.
+  const basis = factBasis(motionSubject(f.title, f.body));
+  const factValues = Object.fromEntries(Object.entries(factValuesAll).filter(([, v]) => v?.for === basis));
   const onFacts = (kind: string, ch: { confirm?: string | null; values?: Record<string, any> }) => {
-    if (ch.values !== undefined) setFactValues((x) => ({ ...x, [kind]: ch.values! }));
+    if (ch.values !== undefined) setFactValues((x) => { const n = { ...x }; const vals = { ...ch.values! }; delete vals.for; if (Object.keys(vals).length) n[kind] = { ...vals, for: basis }; else delete n[kind]; return n; });
     setFactConf((x) => { const n = { ...x }; if (ch.confirm) n[kind] = { sig: ch.confirm }; else delete n[kind]; return n; });
+  };
+  /**
+   * Round 9: nothing from one proposal carries into the next. Cancel (and opening the form again) clears every
+   * field and everything tied to it: the amount, the dues percent, the borrowing answers, the entered facts and
+   * their confirmations, the figure confirmations, the element answers, the AI's reading and the chosen kind.
+   */
+  const resetAll = () => {
+    setF(blank()); setPf(null); setAi(null); setAnswers({}); setBorrowing({}); setCatSource({ by: 'user', category: 'general' }); setKindNote(null);
+    setFigures({}); setFactValues({}); setFactConf({}); setError(null); setBusy(null);
   };
   const elementBody = { elements: answers, ai_elements: aiFresh?.elements ?? [], ai_for: aiFresh?.for ?? null, ai_numbers: aiFresh?.numbers ?? null, borrowing, category_source: catSource, figures, fact_values: factValues, facts: factConf };
   const [busy, setBusy] = useState<string | null>(null);
@@ -63,7 +78,13 @@ export default function NewMotion({ meetings, canRestricted }: { meetings: { id:
   // Discipline is restricted the moment it's chosen, before any narrative is typed: checked and locked.
   // Discipline by kind, or by wording ("Suspend member John Doe" under General business): restricted, no AI.
   const locked = mustBeRestricted(f.category) || disciplineInText(`${f.title}. ${f.body}`);
-  const setCategory = (c: string) => { setCatSource({ by: 'user', category: c }); setKindNote(null); setF((x) => ({ ...x, category: c, restricted: mustBeRestricted(c) ? true : x.restricted })); };
+  // Round 9: a new kind starts its checks over. Confirmations were for the old kind's facts; borrowing answers belong
+  // to borrowing; a dues percent belongs to a dues change (its field is hidden for other kinds, so it would be sent unseen).
+  const setCategory = (c: string) => {
+    setCatSource({ by: 'user', category: c }); setKindNote(null); setFactConf({});
+    if (c !== 'borrowing') setBorrowing({});
+    setF((x) => ({ ...x, category: c, restricted: mustBeRestricted(c) ? true : x.restricted, dues_pct: c === 'dues_change' ? x.dues_pct : '' }));
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -105,9 +126,9 @@ export default function NewMotion({ meetings, canRestricted }: { meetings: { id:
     } catch (e: any) { setError(e.message); setBusy(null); }
   }
 
-  if (!open) return <Button onClick={() => setOpen(true)}>+ Propose a motion</Button>;
+  if (!open) return <Button onClick={() => { resetAll(); setOpen(true); }}>+ Propose a motion</Button>;
   return (
-    <Card title="Propose a motion" action={<button onClick={() => setOpen(false)} className="inline-flex min-h-[44px] items-center px-2 text-sm font-semibold text-[#55534E] hover:text-[#0B1B2B]">Cancel</button>}>
+    <Card title="Propose a motion" action={<button onClick={() => { resetAll(); setOpen(false); }} className="inline-flex min-h-[44px] items-center px-2 text-sm font-semibold text-[#55534E] hover:text-[#0B1B2B]">Cancel</button>}>
       <div className="grid gap-6 lg:grid-cols-5">
         <div className="space-y-4 lg:col-span-3">
           <Field label="Kind of action" hint="Choose this first. Some kinds, like member discipline, are executive session from the start."><select className={inputCls} value={f.category} onChange={(e) => setCategory(e.target.value)}>{CATEGORIES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>

@@ -12,7 +12,7 @@ import { cleanAiNumbers, cleanFigureConfirmations, figureProposals } from '@/lib
 import { gateTransition } from '@/lib/boardroom/gate';
 import type { Preflight } from '@/lib/boardroom/preflight';
 import { cleanBorrowing } from '@/lib/boardroom/borrowing';
-import { cleanFactConfirmations, cleanFactValues, FACT_KINDS, FACT_TITLES, type FactConfirmations, type FactKind } from '@/lib/boardroom/facts';
+import { cleanFactConfirmations, cleanFactValues, stampFactValues, FACT_KINDS, FACT_TITLES, type FactConfirmations, type FactKind } from '@/lib/boardroom/facts';
 import { meetingStarted } from '@/lib/boardroom/voting';
 import { committeeRecommendation, draftMinutes, extractDecisions, extractRules, memberCommunication, onboardingBrief, suggestCategory } from '@/lib/boardroom/generate';
 import { parseSections } from '@/lib/boardroom/sections';
@@ -65,7 +65,9 @@ const figureParams = (s: Session, b: any) => {
  */
 type MotionDraft = { category: string; amount_cents: number | null; params: any; method: string; title?: string | null; body?: string | null };
 async function withFacts(s: Session, base: MotionDraft, b: any): Promise<{ params: any; pf: Preflight }> {
-  const values = cleanFactValues(b.fact_values);
+  // Round 9: only values entered for this exact wording (stamped by the form); anything else is dropped, never carried over.
+  const subject = motionSubject(base.title ?? null, base.body ?? null);
+  const values = stampFactValues(cleanFactValues(b.fact_values, subject), subject);
   const params0 = { ...(base.params ?? {}), ...(values ? { fact_values: values } : {}) };
   const pf0 = await preflightFor(s.org.id, { ...base, params: params0 });
   const asked = cleanFactConfirmations(b.facts) ?? {};
@@ -135,8 +137,10 @@ const OPS: Record<string, Handler> = {
     const kind = b.kind as FactKind;
     const params: any = { ...(m.params ?? {}) };
     if (b.values !== undefined) {
-      const all = { ...(cleanFactValues(m.params?.fact_values) ?? {}) };
-      const v = cleanFactValues({ [kind]: b.values })?.[kind];
+      // Round 9: stored values for earlier wording are dropped; what is entered now is stamped with the current wording.
+      const subject = motionSubject(m.title, m.body);
+      const all = { ...(cleanFactValues(m.params?.fact_values, subject) ?? {}) };
+      const v = stampFactValues(cleanFactValues({ [kind]: b.values }), subject)?.[kind];
       if (v) all[kind] = v; else delete all[kind];
       params.fact_values = all;
     }

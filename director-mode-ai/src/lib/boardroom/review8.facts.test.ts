@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest';
 import { authorityText, decisionOf, runPreflight, type Category, type Preflight } from './preflight';
 import { gateTransition, preflightInputFromMotion, type MotionContext } from './gate';
 import { DEMO_RULES } from './demo/oakValleyRules';
-import { authorityWarnings, confirmAllFacts, AUTHORITY_CONFIRMED, type FactConfirmations, type FactValues } from './facts';
+import { authorityWarnings, confirmAllFacts, factBasis, AUTHORITY_CONFIRMED, type FactConfirmations, type FactValues } from './facts';
 
 /**
  * Round 8, section 2 and 4: structured material facts. The parser and Classify PROPOSE the facts that decide
@@ -319,9 +319,11 @@ describe('the server-side gate requires "Authority confirmed"', () => {
   });
   test('values people entered are read from the motion (params.fact_values)', () => {
     const pool = (params: any) => runPreflight(preflightInputFromMotion({ ...m, title: 'Pool repair', body: POOL, amount_cents: 750000, params }, CTX), RULES);
-    const p = pool({ fact_values: { contract: { excluded_max_cents: 40000 } } });
+    // Round 9: stored values count only when stamped with the motion's current wording (facts.ts factBasis).
+    const fv = { contract: { excluded_max_cents: 40000, for: factBasis(subjectOf('Pool repair', POOL)) } };
+    const p = pool({ fact_values: fv });
     expect(decisionOf(p).decider).toBe('board');
-    expect(gateTransition('open', pool({ fact_values: { contract: { excluded_max_cents: 40000 } }, facts: confirmAllFacts(p) }), { status: 'draft' }).ok).toBe(true);
+    expect(gateTransition('open', pool({ fact_values: fv, facts: confirmAllFacts(p) }), { status: 'draft' }).ok).toBe(true);
   });
 });
 

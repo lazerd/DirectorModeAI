@@ -29,12 +29,28 @@ export type Discrepancy = {
 
 const sentences = splitSentences;
 
-export const fmtPct = (n: number) => `${Number.isInteger(n) ? n : Number(n.toFixed(Math.abs(n * 100 - Math.round(n * 100)) > 1e-6 ? 3 : 2))}%`;
+export const fmtPct = (n: number) => {
+  if (Number.isInteger(n)) return `${n}%`;
+  let d = Math.abs(n * 100 - Math.round(n * 100)) > 1e-6 ? 3 : 2;
+  // Round 9: never show a figure just past a limit as the limit itself (5.0004% is not "5%").
+  while (d < 6 && Number.isInteger(Number(n.toFixed(d))) && Math.abs(Number(n.toFixed(d)) - n) > 1e-9) d++;
+  return `${Number(n.toFixed(d))}%`;
+};
+/**
+ * Round 9: a percent against a limit is compared exactly, never as a rounded figure. $2,500 → $2,625.01 is
+ * 5.0004%, above a 5% cap; $2,500 → $2,625 is exactly 5%, within it. The tolerance only absorbs floating-point
+ * noise from compounding (1.04 × 1.02), far below one cent on any dues amount.
+ */
+export const pctExceeds = (pct: number, cap: number) => pct - cap > 1e-9;
+export const pctAtLeast = (pct: number, cap: number) => pct - cap > -1e-9;
+/** The change from one amount in cents to another, in percent: exact arithmetic first, rounding noise removed. */
+export const pctChange = (fromCents: number, toCents: number) => roundExact(((toCents - fromCents) * 100) / fromCents);
 export const fmtUsd = (cents: number) => '$' + (cents % 100 === 0 ? (cents / 100).toLocaleString('en-US') : (cents / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
 const joinOr = (xs: string[]) => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
 const round2 = (n: number) => Math.round(n * 100) / 100;
 /** Totals keep enough precision that 5.001% stays above a 5% cap. */
-const round4 = (n: number) => Math.round(n * 10000) / 10000;
+/** Round 9: totals keep every cent (a one-cent excess over 5% on any realistic dues amount); only float noise goes. */
+const roundExact = (n: number) => Math.round(n * 1e8) / 1e8;
 const samePct = (a: number, b: number) => Math.abs(round2(a) - round2(b)) < 0.006;
 
 /* ---------------- dues ---------------- */
@@ -105,11 +121,22 @@ function whenOf(x: string): string | null {
   return null;
 }
 
+/** "Regular and Associate", "Regular, Associate": one change for both classes (Regular included). */
+const CLASS_LIST = /\b(?:regular|equity|associate)\s*(?:,|and|&|or|\/)\s*(?:the\s+)?(?:regular|equity|associate)\b/i;
 function classOf(before: string, after: string, sentence: string): DuesClass {
   const a = /^[^%$]*?\bfor\s+(?:the\s+|all\s+)?(regular|associate|equity)\b/i.exec(after)?.[1];
   if (a) return /associate/i.test(a) ? 'associate' : 'regular';
+  // "4% (Regular)", "8% (Associate)": the class named right after the figure, in parentheses.
+  const paren = /^\s*\(\s*(?:for\s+)?(?:the\s+)?(regular|associate|equity)\b/i.exec(after)?.[1];
+  if (paren) return /associate/i.test(paren) ? 'associate' : 'regular';
   const reg = /\b(regular|equity)\b/i.test(before), asc = /\bassociate\b/i.test(before);
   if (asc && !reg) return 'associate';
+  // Round 9: both classes named before the figure. A list ("Regular and Associate dues by 4%") is one change for
+  // both; otherwise the class named nearest the figure is the one it changes ("Regular … 4% and Associate … 8%").
+  if (asc && reg && !CLASS_LIST.test(before)) {
+    const last = Array.from(before.matchAll(/\b(regular|equity|associate)\b/gi)).pop()?.[1] ?? '';
+    return /associate/i.test(last) ? 'associate' : 'regular';
+  }
   if (reg) return 'regular';
   const sReg = /\b(regular|equity)\b/i.test(sentence), sAsc = /\bassociate\b/i.test(sentence);
   if (sAsc && !sReg) return 'associate';
@@ -185,9 +212,12 @@ export function duesAnalysis(text: string, opts: { currentDuesCents?: number | n
     for (const p of pairs) {
       if (!isDuesNoun(nounBefore(s, Math.min(p.from.start, p.to.start)))) continue;
       used.add(key(p.from)); used.add(key(p.to));
-      const pct = ((p.to.value - p.from.value) / p.from.value) * 100;
+      const pct = pctChange(p.from.value, p.to.value);
       const start = Math.min(p.from.start, p.to.start), end = Math.max(p.from.end, p.to.end);
-      const before = s.slice(0, start);
+      // Round 9: the class is read from the wording since the previous figure, not the whole sentence
+      // ("Raise Regular dues from $2,500 to $2,600 and Associate dues from $1,000 to $1,080" is two classes).
+      const prevEnd = Math.max(0, ...figs.filter((g) => g.end <= start).map((g) => g.end));
+      const before = s.slice(prevEnd, start);
       const ys = yearsIn(s);
       const raw = `${fmtUsd(p.from.value)} to ${fmtUsd(p.to.value)}`;
       // A percentage in the same stretch with no "and/plus/further" between them states the same change.
@@ -196,7 +226,7 @@ export function duesAnalysis(text: string, opts: { currentDuesCents?: number | n
         if (!samePct(twin.pct, pct)) internal.push(`The motion gives two figures for the same dues change: ${twin.raw} and ${raw} (${fmtPct(round2(pct))}).`);
         continue;
       }
-      local.push({ pct: round2(pct), raw, cls: classOf(before, s.slice(end), s), fy: ys.length ? Math.max(...ys) : null, prior: false, periods: 1, above: false, sentence: s, start, end });
+      local.push({ pct, raw, cls: classOf(before, s.slice(end), s), fy: ys.length ? Math.max(...ys) : null, prior: false, periods: 1, above: false, sentence: s, start, end });
     }
     // Dollars with no base: "by $25 a month". A delta that matches a from → to pair is part of it.
     for (const m of moneys) {
@@ -209,7 +239,10 @@ export function duesAnalysis(text: string, opts: { currentDuesCents?: number | n
       if (local.some((c) => !CUMULATIVE.test(s.slice(Math.min(c.end, m.end), Math.max(c.start, m.start))))) continue;
       if (opts.currentDuesCents && opts.currentDuesCents > 0) {
         const ys = yearsIn(s);
-        local.push({ pct: round2((m.value / opts.currentDuesCents) * 100), raw: m.raw, cls: classOf(s.slice(0, m.start), s.slice(m.end), s), fy: ys.length ? Math.max(...ys) : null, prior: false, periods: 1, above: false, sentence: s, start: m.start, end: m.end });
+        local.push({ pct: roundExact((m.value * 100) / opts.currentDuesCents), raw: m.raw, cls: classOf(s.slice(0, m.start), s.slice(m.end), s), fy: ys.length ? Math.max(...ys) : null, prior: false, periods: 1, above: false, sentence: s, start: m.start, end: m.end });
+      } else if (classOf(s.slice(0, m.start), s.slice(m.end), s) === 'associate') {
+        // Round 9: an Associate level ("Associate dues were $1,000… set at $1,080") can't move the Regular cap: it is
+        // reported with the Associate class (duesTimeline otherClass), not held up as an unreadable Regular change.
       } else unconvertible.push(`${m.raw}${/^\s*(?:per|a|each)\s+(?:month|year)/i.test(s.slice(m.end)) ? ` ${/^\s*(?:per|a|each)\s+(month|year)/i.exec(s.slice(m.end))![0].trim()}` : ''}`);
     }
     // Two percentages for the same change: "by 5% (5.0% for Regular Memberships)".
@@ -220,6 +253,11 @@ export function duesAnalysis(text: string, opts: { currentDuesCents?: number | n
         if (!samePct(local[i - 1].pct, local[i].pct)) internal.push(`The motion gives two figures for the same dues change: ${local[i - 1].raw} and ${local[i].raw}.`);
         local.splice(i, 1); i--;
       }
+    }
+    // Round 9: "Raise Regular and Associate dues by 4% and 8% respectively": the classes, in order, one per figure.
+    if (/\brespectively\b/i.test(s) && local.length >= 2) {
+      const named = Array.from(s.slice(0, local[0].start).matchAll(/\b(regular|equity|associate)\b/gi)).map((m) => (/associate/i.test(m[1]) ? 'associate' : 'regular') as DuesClass);
+      if (named.length === local.length) local.forEach((c, i) => { c.cls = named[i]; });
     }
     // A change with no year of its own takes the sentence's (D17: "2.5% on January 1 and 2.5% on July 1, 2027").
     const sYears = yearsIn(s);
@@ -263,7 +301,7 @@ export function duesAnalysis(text: string, opts: { currentDuesCents?: number | n
     for (const t of dedupe(titleMentions, [])) {
       if (t.prior || bodyFigs.some((p) => samePct(p, t.pct))) continue;
       const own = bodyMentions.filter((m) => !m.prior && m.cls !== 'associate');
-      const total = own.length ? round4((own.reduce((acc, c) => acc * Math.pow(1 + c.pct / 100, c.periods), 1) - 1) * 100) : null;
+      const total = own.length ? roundExact((own.reduce((acc, c) => acc * Math.pow(1 + c.pct / 100, c.periods), 1) - 1) * 100) : null;
       if (total != null && samePct(total, t.pct)) continue;
       internal.push(`The title says ${t.raw}; the motion text says ${joinOr(Array.from(new Set(bodyFigs.map((p) => fmtPct(p)))))}.`);
     }
@@ -280,9 +318,9 @@ export function duesAnalysis(text: string, opts: { currentDuesCents?: number | n
   const fieldMatches: number[] = [];
   for (const c of changes) if (!c.prior) fieldMatches.push(c.pct);
   for (const [fy, parts] of Array.from(byFy.entries())) {
-    const total = round4((parts.reduce((acc, c) => acc * Math.pow(1 + c.pct / 100, c.periods), 1) - 1) * 100);
+    const total = roundExact((parts.reduce((acc, c) => acc * Math.pow(1 + c.pct / 100, c.periods), 1) - 1) * 100);
     const own = parts.filter((c) => !c.prior);
-    if (own.length) fieldMatches.push(round4((own.reduce((acc, c) => acc * Math.pow(1 + c.pct / 100, c.periods), 1) - 1) * 100));
+    if (own.length) fieldMatches.push(roundExact((own.reduce((acc, c) => acc * Math.pow(1 + c.pct / 100, c.periods), 1) - 1) * 100));
     fieldMatches.push(total);
     if (regularPct == null || total > regularPct) { regularPct = total; regularFy = { fy: fy === 'null' ? null : Number(fy), parts }; }
   }
@@ -1031,6 +1069,8 @@ export type DuesTimeline = {
   cls: DuesClass;
   phrase: string;
   covers: string[];
+  /** Round 9: levels stated for another membership class (Associate), kept out of the Regular timeline and reported separately. */
+  otherClass: string[];
 };
 /** A sentence that proposes a level: "Set them at $2,650 effective July 1", "Raise them to $3,240", "will be $2,650". */
 const PROPOSE_LEVEL = /^\s*(?:(?:that|resolved|the\s+board)\s+)?(?:set|raise|increase|change|adjust|make|establish|fix|move|bring)\b|\b(?:will|shall|would)\s+(?:be|become|rise\s+to|increase\s+to|go\s+(?:up\s+)?to)\b|\bto\s+be\s+(?:set|raised|increased)\b|\bpropos\w*\b/i;
@@ -1059,18 +1099,26 @@ export function duesTimeline(text: string): DuesTimeline | null {
   const steps: (DuesStep & { year: number | null })[] = [];
   let inDues = false;
   let cls: DuesClass = 'all';
+  const otherClass: string[] = [];
   for (const s of ss) {
     const dues = /\bdues\b/i.test(s);
     const carries = inDues && /\b(?:them|it|they|the\s+(?:rate|amount|level|dues))\b/i.test(s);
     if (!dues && !carries) { if (figures(s).some((f) => f.type === 'money')) inDues = false; continue; }
-    if (dues && /\bassociate\b/i.test(s) && !/\b(?:regular|equity)\b/i.test(s)) { inDues = false; continue; } // the cap applies to Regular dues
+    if (dues && /\bassociate\b/i.test(s) && !/\b(?:regular|equity)\b/i.test(s)) { // the cap applies to Regular dues
+      for (const f of figures(s)) if (f.type === 'money' && f.value > 0) otherClass.push(`${f.raw} (${stepLabel(s, f, START_MARK.test(`${s.slice(Math.max(0, f.start - 30), f.start)} ${s.slice(f.end, f.end + 30)}`))})`);
+      inDues = false; continue;
+    }
     if (dues) { inDues = true; if (/\b(?:regular|equity)\b/i.test(s)) cls = 'regular'; }
     const ms = figures(s).filter((f) => f.type === 'money');
     // A from → to pair or a percent already states the change: duesAnalysis reads it.
     if (figures(s).some((f) => f.type === 'pct') || /\bfrom\s+\$[\d,.]+\s+to\s+\$/i.test(s) || /\bup\s+from\s+\$/i.test(s)) return null;
     const proposeSentence = PROPOSE_LEVEL.test(s) && !(PAST_LEVEL.test(s) && !/^\s*(?:set|raise|increase|change|adjust|make|establish|fix)\b/i.test(s));
+    // Round 9: a sentence naming both classes ("Set Regular dues at $2,600 and Associate dues at $1,080"): each
+    // level belongs to the class named nearest before it, and only Regular levels join the Regular timeline.
+    const both = /\bassociate\b/i.test(s) && /\b(?:regular|equity)\b/i.test(s);
     ms.forEach((f, k) => {
       if (f.value <= 0) return;
+      if (both && /associate/i.test(Array.from(s.slice(0, f.start).matchAll(/\b(regular|equity|associate)\b/gi)).pop()?.[1] ?? '')) { otherClass.push(`${f.raw} (${stepLabel(s, f, false)})`); return; }
       const around = `${s.slice(Math.max(0, f.start - 30), f.start)} ${s.slice(f.end, f.end + 30)}`;
       const opening = steps.length === 0 && START_MARK.test(around);
       const local = s.slice(k > 0 ? ms[k - 1].end : 0, f.start);
@@ -1087,7 +1135,7 @@ export function duesTimeline(text: string): DuesTimeline | null {
   const anyProposal = PROPOSE_LEVEL.test(text);
   const final = marked ?? (!anyProposal && !PAST_LEVEL.test(text) ? steps[steps.length - 1] : null);
   if (final && !marked) final.proposed = true;
-  for (const x of steps) x.pctFromOpening = opening && x !== opening ? round4((x.cents / opening.cents - 1) * 100) : null;
+  for (const x of steps) x.pctFromOpening = opening && x !== opening ? pctChange(opening.cents, x.cents) : null;
   const years = Array.from(new Set(steps.map((x) => x.year).filter((y): y is number => y != null)));
   const fy = years.length ? Math.min(...years) : null;
   let missing: string | null = null;
@@ -1096,7 +1144,7 @@ export function duesTimeline(text: string): DuesTimeline | null {
   else if (years.length > 1) missing = 'one fiscal year for every level (the levels fall in different years)';
   const covers = steps.map((x) => x.raw);
   const phrase = steps.map((x) => `${x.raw} (${x.label})`).join(', ');
-  return { steps: steps.map(({ year, ...x }) => x), opening, final, complete: !missing, missing, fy, pct: !missing && opening && final ? round4((final.cents / opening.cents - 1) * 100) : null, cls, phrase, covers };
+  return { steps: steps.map(({ year, ...x }) => x), opening, final, complete: !missing, missing, fy, pct: !missing && opening && final ? pctChange(opening.cents, final.cents) : null, cls, phrase, covers, otherClass };
 }
 
 /** "Dues timeline for fiscal 2027: $2,500 at the start of fiscal 2027; $2,575 from January (3% above the opening); $2,650 from July 1, 2027, proposed (6% above the opening). Cumulative increase this fiscal year: 6%." */

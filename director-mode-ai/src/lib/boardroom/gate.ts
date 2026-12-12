@@ -70,7 +70,8 @@ export type StoredMotion = { category: string; amount_cents: number | null; para
 /**
  * The preflight input for a motion as stored. The AI's elements and figures count only if they were read
  * for this exact wording; a confirmed figure reading counts only for the wording it was confirmed on
- * (runPreflight checks the basis); answers are cleaned. Fields a client might add (a stored preflight, a
+ * (runPreflight checks the basis); answers are cleaned. Round 9: entered fact values count only if they are stamped
+ * with this exact wording (facts.ts factBasis): values from earlier wording or another proposal are dropped. Fields a client might add (a stored preflight, a
  * status, "authority confirmed") are never read.
  */
 export function preflightInputFromMotion(m: StoredMotion, ctx: MotionContext): PreflightInput {
@@ -82,7 +83,7 @@ export function preflightInputFromMotion(m: StoredMotion, ctx: MotionContext): P
     aiElements: fresh ? cleanAi(m.params.ai_elements) : null, directorNames: ctx.directorNames, borrowing: cleanBorrowing(m.params?.borrowing),
     categorySource: cleanCategorySource(m.params?.category_source), aiNumbers: fresh ? cleanAiNumbers(m.params?.ai_numbers) : null,
     figures: cleanFigureConfirmations(m.params?.figures),
-    factValues: cleanFactValues(m.params?.fact_values), factConfirmations: cleanFactConfirmations(m.params?.facts),
+    factValues: cleanFactValues(m.params?.fact_values, motionSubject(m.title, m.body)), factConfirmations: cleanFactConfirmations(m.params?.facts),
     legalReviewDone: legalReviewOnFile(m.params?.legal_review),
   };
 }
