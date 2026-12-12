@@ -336,13 +336,38 @@ const LEASE = /\b(?:leas(?:e|es|ed|ing)|sublease\w*|licen[cs](?:e|es|ed|ing)|ren
  */
 const CLASS_WORD = String.raw`(?:Regular|Associate|Equity|Junior|Social|Family|Weekday|Senior|Corporate|Honorary|Life|Club|All|Each|Every|Any|The|This|That|Our|Board|Pool|Tennis|Golf|Fitness)`;
 const MEMBER_ID = new RegExp([
-  String.raw`\b[Mm]ember(?:ship)?\s+(?:#\s*|[Nn]o\.?\s*)?\d+`,
-  String.raw`\b[Aa]ccount\s+(?:#\s*|[Nn]o\.?\s*)?\d+`,
+  String.raw`\b[Mm]ember(?:ship)?s?\s+(?:#\s*|[Nn]o\.?\s*|[Nn]os\.?\s*)?\d+`,
+  String.raw`\b[Aa]ccounts?\s+(?:#\s*|[Nn]o\.?\s*|[Nn]os\.?\s*)?\d+`,
   String.raw`\b[Mm]ember\s+(?!${CLASS_WORD}\b)[A-Z][\w.'’-]*(?:\s+[A-Z][\w.'’-]*){0,2}`,
-  String.raw`\b(?!${CLASS_WORD}\b)[A-Z][\w'’-]+\s+(?:household|family|account|membership)\b`,
+  String.raw`\b(?!${CLASS_WORD}\b)[A-Z][\w'’-]+\s+(?:households?|famil(?:y|ies)|accounts?|memberships?)\b`,
+  // Plural surnames: "bar the Smiths", "the Smith and Jones families" (above).
+  String.raw`\bthe\s+(?!${CLASS_WORD}\b)[A-Z][a-z]+(?:s|es)\b(?!\s+(?:Committee|Club|Rules?|Courts?|Pool|Bylaws|Board))`,
   String.raw`\b(?:Mr|Mrs|Ms|Dr)\.?\s+[A-Z][\w'’-]+`,
   String.raw`\b(?!${CLASS_WORD}\b)[A-Z][a-z]+\s+(?:[A-Z]\.\s+)?[A-Z][\w'-]+['’]s\b`,
 ].join('|'));
+/**
+ * Round 8: members identified by REFERENCE rather than by name or number: "the households identified in the
+ * attached incident report", "the members listed in Exhibit A", "those involved in the July 4 incident",
+ * "the individuals named in the GM's memo", "the family discussed in executive session", "the above-named
+ * members", "members who violated the guest policy". Specific people, picked out by a document, a list, an
+ * incident, a past act or a prior discussion. A rule for everyone ("members may not bring glass") names no one.
+ */
+const PERSON_NOUN = String.raw`(?:members?|memberships?|households?|famil(?:y|ies)|individuals?|persons?|people|players?|guests?|parties|party|juniors?|accounts?|residents?|participants?|respondents?|those|anyone|everyone|parents?|children)`;
+const REF_VERB = String.raw`(?:identified|listed|named|described|discussed|referenced|referred\s+to|mentioned|cited|specified|set\s+(?:forth|out)|noted|involved|implicated|reported|responsible|appearing|shown|included|captured|recorded|observed|seen|written\s+up)`;
+const REF_TARGET = new RegExp([
+  // "the households identified in the attached incident report", "those involved in the July 4 incident"
+  String.raw`\b${PERSON_NOUN}\s+(?:who\s+(?:were|was|are|is|have\s+been|has\s+been)\s+|that\s+(?:were|was|are)\s+)?${REF_VERB}\b`,
+  // "the above-named members", "the aforementioned household", "said member", "the following members"
+  String.raw`\b(?:above|below|aforementioned|aforesaid|said|foregoing|following|subject|referenced|identified|listed|named)(?:[- ](?:named|listed|identified|referenced|mentioned))?\s+${PERSON_NOUN}\b`,
+  // "the member in question", "the households at issue", "members on the attached list", "members in Exhibit A"
+  String.raw`\b${PERSON_NOUN}\s+(?:in\s+question|at\s+issue|concerned|(?:in|on|from)\s+(?:the\s+)?(?:attached|enclosed|accompanying|following|confidential)?\s*(?:Exhibit|Attachment|Appendix|Schedule|list|roster|report|memo|letter))\b`,
+  // A past act picks out the people who did it: "members who violated the guest policy in July".
+  String.raw`\b${PERSON_NOUN}\s+who\s+(?:violated|broke|fought|damaged|vandali[sz]ed|harass(?:ed)?|threatened|assaulted|caused|engaged\s+in|participated\s+in|took\s+part\s+in|were\s+(?:cited|warned|involved|responsible|found))\b`,
+].join('|'), 'i');
+/** Effects that bar people from something by name of the place: "bar … from the pool", "prohibit … from entering". */
+const BAR_EFFECT = /\b(?:[Bb]ar|[Bb]ars|[Bb]an|[Bb]ans|prohibit\w*|forbid\w*|exclud(?:e|es|ed|ing)|disallow\w*|trespass\w*)\b[^.;]{0,120}?\bfrom\b|\b(?:[Bb]ar|[Bb]an)\s+(?:the|those|these|all|any|said|each|both|him|her|them)\b|\b(?:not|no\s+longer)\s+(?:be\s+)?(?:permitted|allowed|welcome)\b|\b(?:may|can|will|shall|must)\s+(?:not|no\s+longer|never\s+again)\s+(?:use|enter|access|book|reserve|attend|play|visit|come\s+to|bring\s+guests)\b|\bpersona\s+non\s+grata\b/i;
+/** A sanction without a named restriction: a warning, reprimand, probation, censure, fine for conduct. */
+const SANCTION = /\b(?:reprimand\w*|censur\w*|probation\w*|disciplin\w*|sanction\w*|written\s+warnings?|formal\s+warnings?|final\s+warnings?|fin(?:e|ed|es)\b[^.;]{0,40}\b(?:conduct|violation|incident|behaviou?r))\b/i;
 /** Effects that take a membership away on their own: a hold, freeze, pause, deactivation, suspension, ban. */
 const HOLD_EFFECT = /\b(?:on\s+(?:an?\s+)?(?:\w+\s+)?hold|(?:administrative|disciplinary|account|membership|billing|temporary|indefinite)\s+hold|hold\s+on|freez\w*|froze\w*|paus\w*|deactivat\w*|suspen\w*|expel\w*|expulsion|bann?(?:ed|ing|s)?\b|barr(?:ed|ing)|bar\s+(?:him|her|them)|lock\w*\s+out)/i;
 /** Effects that restrict something named: disabling, blocking, revoking, restricting, removing, denying, cutting off. */
@@ -351,17 +376,28 @@ const ACCESS_OBJ = /\b(?:access|privileges?|booking\w*|book\s+courts?|reservatio
 const VOLUNTARY = /\b(?:at\s+(?:the\s+)?(?:(?:member|family|household)['’]s|their|his|her|its)\s+(?:own\s+)?request|request(?:ed|s)?\s+by\s+(?:the\s+)?(?:member|family|household)|(?:has|have|had)\s+requested|['’]s\s+(?:written\s+)?request|(?:member|family|household|he|she|they)\s+(?:asked|requested|applied)|voluntar\w*|leave\s+of\s+absence|medical\s+leave|military\s+leave|parental\s+leave)\b/i;
 const RESTORE = /\b(?:lift\w*|releas\w*|restor\w*|reinstat\w*|reactivat\w*|unfreez\w*|unblock\w*|re-?enabl\w*|end(?:s|ing)?\s+the\s+(?:\w+\s+)?(?:hold|suspension|freeze|pause))\b/i;
 const BANKISH = /\b(?:bank\w*|vendor|supplier|checking|savings|credit|loan|brokerage|merchant|utility|escrow|investment|operating|reserve|payroll|card\s+processor|Fargo|Chase|Schwab|Amex|PayPal|Stripe)\b/i;
+/**
+ * Who a sentence targets: a member named or numbered (MEMBER_ID), or people picked out by reference
+ * (REF_TARGET). With a restriction (a hold, a restriction of access, a bar from a place) or a sanction,
+ * that is discipline, whatever it is called. A guest barred for conduct is targeted too: not a member, so
+ * §7341 may not apply, but it is the same kind of decision about named people, and is reviewed as one.
+ */
+function targetIn(s: string): RegExpExecArray | null {
+  const id = MEMBER_ID.exec(s);
+  if (id && !(/\saccounts?$/i.test(id[0]) && BANKISH.test(s))) return id;
+  return REF_TARGET.exec(s);
+}
 function disciplineByEffect(ss: string[]): Hit[] {
   const out: Hit[] = [];
   ss.forEach((s, i) => {
-    const id = MEMBER_ID.exec(s);
+    let id = targetIn(s);
+    // "Regarding the members listed in Exhibit A. Suspend their pool privileges": the next sentence acts on them.
+    if (!id && i > 0 && /\b(?:their|them|they|its|his|her|these\s+(?:members|households|individuals|families))\b/i.test(s) && targetIn(ss[i - 1])) id = /\b(?:their|them|they|its|his|her|these\s+(?:members|households|individuals|families))\b/i.exec(s);
     if (!id) return;
     if (VOLUNTARY.test(s) || RESTORE.test(s)) return;
-    // "Cancel the Wells Fargo account": a bank or vendor account, not a member's.
-    if (/\saccount$/i.test(id[0]) && BANKISH.test(s)) return;
     const hold = HOLD_EFFECT.exec(s);
     const restrict = RESTRICT_EFFECT.exec(s);
-    const eff = hold ?? (restrict && ACCESS_OBJ.test(s) ? restrict : null);
+    const eff = hold ?? (restrict && ACCESS_OBJ.test(s) ? restrict : null) ?? BAR_EFFECT.exec(s) ?? SANCTION.exec(s);
     if (!eff) return;
     const a = Math.min(id.index, eff.index), b = Math.max(id.index + id[0].length, eff.index + eff[0].length);
     out.push({ i, start: a, end: b, strong: true });

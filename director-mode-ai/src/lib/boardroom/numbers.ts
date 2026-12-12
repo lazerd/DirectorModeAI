@@ -429,6 +429,11 @@ export type Commitment = {
   openEnded: string | null;
   /** The cap the wording puts on that open part ("materials not to exceed $2,000"), in cents. */
   openCap: number | null;
+  /**
+   * Round 8: why the total isn't capped, in plain words, when the open part is carved out of a cap
+   * ("The $7,500 cap excludes permit fees, so the total commitment isn’t capped. …"). Null otherwise.
+   */
+  openNote: string | null;
 };
 
 /** Wording that leaves part of a commitment uncapped. */
@@ -451,12 +456,166 @@ const ADDITIVE = new Set([0, 1, 5, 6]);
 /** Club spending, not a fee members pay ("$20 an hour for court lighting" sets a price; "hire an electrician at $95 an hour" commits). */
 const SPEND_CTX = /\b(?:contract\w*|agreement|hire|hiring|engag\w*|retain\w*|purchas\w*|repair\w*|vendor|contractor|consultant|proposal|quote|bid|award\w*|approve|authoriz\w*|replace\w*|install\w*|services?|work)\b/i;
 const MEMBER_PRICE = /\b(?:fees?|rates?|prices?|charges?)\b[^.;]{0,60}\b(?:members?|guests?|players?|households?)\b|\b(?:members?|guests?|players?)\b[^.;]{0,40}\b(?:pay|be\s+charged)\b/i;
-const CAP_BEFORE = /\b(?:not\s+to\s+exceed|NTE|capped\s+at|(?:a\s+|with\s+a\s+)?cap\s+of|up\s+to|(?:a\s+)?maximum\s+of|max(?:imum)?\.?|no\s+more\s+than|limited\s+to|(?:a\s+)?ceiling\s+of|at\s+most|not\s+more\s+than)\s*(?:a\s+total\s+of\s+|an\s+additional\s+|a\s+further\s+)?$/i;
+const CAP_BEFORE = /\b(?:not\s+to\s+exceed|(?:will|shall|would|must|does|do|may)\s+not\s+exceed|not\s+exceeding|NTE|capped\s+at|(?:a\s+|with\s+a\s+)?cap\s+of|up\s+to|(?:a\s+)?maximum\s+of|max(?:imum)?\.?|no\s+more\s+than|limited\s+to|(?:a\s+)?ceiling\s+of|at\s+most|not\s+more\s+than)\s*(?:a\s+total\s+of\s+|an\s+additional\s+|a\s+further\s+)?$/i;
 /** A cap named after its amount: "$6,000 total cap", "$9,000 not-to-exceed", "$6,000 maximum". */
 const CAP_AFTER = /^\s*(?:(?:total|overall|all[- ]in|inclusive|aggregate|combined|hard)\s+){0,2}(?:cap|ceiling|maximum|max|limit|not[- ]to[- ]exceed(?:\s+(?:amount|price|figure|total))?)\b/i;
 const CAP_TOTAL = /\b(?:total|in\s+all|all[- ]in|overall|altogether|in\s+aggregate|inclusive|combined|grand\s+total)\b/i;
 
-function openPart(ss: string[]): { phrase: string; i: number; at: number; additive: boolean } | null {
+/**
+ * A part of the cost outside the stated price. `carve`: carved out of the price or cap by its wording
+ * ("excluding permit fees", "plus applicable taxes", "disposal billed separately"), so no cap stated
+ * before it covers it. `figure`: its own amount, written in the clause ("plus $500 for permits",
+ * "excluding permit fees of up to $400"). `rate`: a percentage of the price ("plus 8.25% sales tax").
+ */
+type OpenPart = { phrase: string; noun: string; i: number; at: number; end: number; additive: boolean; carve: boolean; figure: Money | null; rate: number | null };
+
+/* ---- Round 8: carve-outs, structurally. Not one more phrase: any exclusion word, any noun after it. ---- */
+/** Words that carve something out of a price or cap, whatever follows ("excluding permit fees", "except disposal"). */
+const CARVE_STRONG = /\b(?:excluding|excludes|excluded|exclusive\s+of|excl\.|not\s+including|(?:which\s+|that\s+)?(?:does|do|will|would|shall)\s+not\s+(?:include|cover)|(?:doesn['’]t|don['’]t|won['’]t)\s+(?:include|cover)|except(?:ing)?(?:\s+for)?|other\s+than|apart\s+from|aside\s+from|over\s+and\s+above|on\s+top\s+of|outside\s+of)\s+/gi;
+/** Words that add something to a price, counted only before a cost ("plus applicable permits", "plus $500 for permits"). */
+const CARVE_WEAK = /(?:\bplus|\+|\bin\s+addition\s+to|\btogether\s+with|\bwith\s+the\s+club\s+(?:paying|covering|responsible\s+for)|\b(?:the\s+)?club\s+(?:to\s+)?(?:pays?|paying|covers?|will\s+(?:pay|cover)|is\s+responsible\s+for)|\bbefore|\bpre-)\s*/gi;
+/** Said after the thing: "disposal billed separately", "permits are extra", "taxes not included". */
+const CARVE_AFTER = /\s+(?:(?:are|is|will\s+be|would\s+be|shall\s+be|to\s+be|being|get|gets)\s+)?(?:(?:billed|invoiced|charged|paid|payable|quoted|priced|reimbursed|handled|covered)\s+separately|extra|(?:an?\s+)?additional(?:\s+(?:cost|charge|fee))?(?=\s*(?:[,.;:)]|$))|excluded|not\s+included|not\s+covered|outside\s+(?:the|this|of\s+the)\s+(?:cap|limit|contract|price|total|amount|quote|bid)|(?:at|for)\s+(?:an?\s+)?(?:additional|extra)\s+(?:cost|charge|fee)s?)\b/gi;
+/** What an extra costs: a fee, a tax, a permit, disposal… (a bare "plus line painting" is scope, not a cost). */
+const COST_WORD = /^(?:fees?|costs?|charges?|tax(?:es)?|permits?|permitting|expenses?|disposal|dumping|haul\w*|freight|shipping|delivery|installation|install|labou?r|materials?|equipment|rentals?|surcharges?|insurance|bonds?|bonding|contingenc(?:y|ies)|overhead|mark-?ups?|mobilization|demobilization|inspections?|engineering|design|testing|utilit(?:y|ies)|tips?|gratuit(?:y|ies)|allowances?|extras?|incidentals?|reimbursables?|overages?|overruns?|travel|mileage|parts|supplies|disbursements?|royalt(?:y|ies)|licen[cs]es?|licensing|hookups?|connection|removal|cleanup|clean-up|restoration|repairs?|change|orders?|work|hours?|services?|consumables|chemicals|premiums?|commissions?)$/i;
+/** Modifiers that make the following noun a charge ("plus applicable ...", "plus any related ..."). */
+const COST_MOD = /^(?:applicable|any|all|related|associated|required|additional|necessary|actual|other|ancillary|third-party|third|incidental|government(?:al)?|city|county|state|local|sales|use)$/i;
+/** Things a scope can leave out that the club doesn't pay for: days, people, places. */
+const NOT_PAYABLE = /^(?:weekends?|weekdays?|holidays?|days?|dates?|nights?|mornings?|evenings?|afternoons?|months?|weeks?|years?|seasons?|mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?|members?|juniors?|guests?|children|kids|staff|employees?|directors?|courts?|rooms?|areas?|lockers?|pool|clubhouse|building|lot|field|gym|those|them|it|this|that)$/i;
+const NP_STOP = /^(?:up|not|no|of|to|for|from|with|which|that|who|will|would|shall|should|must|may|are|is|was|were|be|been|by|at|on|in|into|under|over|per|as|if|unless|until|when|estimated|approximately|about|capped|limited|billed|invoiced|charged|paid|payable|quoted|priced|handled|covered|separately|extra|excluded|included|the|a|an|but|so|than|then|its|their|this)$/i;
+const NP_LEAD = /^(?:the|a|an|any|all|its|their|our|such|said)$/i;
+
+/** The noun phrase starting at `rest`: "permit fees", "applicable taxes and permits". */
+function nounAfter(rest: string): { np: string; len: number } | null {
+  const tok = /\s*([A-Za-z][\w'’-]*|&)/y;
+  const words: string[] = [];
+  let len = 0, pos = 0;
+  for (let k = 0; k < 8; k++) {
+    tok.lastIndex = pos;
+    const m = tok.exec(rest);
+    if (!m) break;
+    const w = m[1];
+    const isJoin = /^(?:and|or|&)$/i.test(w);
+    if (isJoin) {
+      const peek = tok.exec(rest);
+      if (!words.length || !peek || NP_STOP.test(peek[1]) || /^(?:and|or|&)$/i.test(peek[1])) break;
+      words.push(w, peek[1]); pos = tok.lastIndex; len = pos;
+      continue;
+    }
+    if (NP_STOP.test(w) && !(NP_LEAD.test(w) && !words.length)) break;
+    words.push(w); pos = tok.lastIndex; len = pos;
+  }
+  const np = words.join(' ').replace(/^(?:(?:the|a|an|its|their|our|such|said)\s+)+/i, '').trim();
+  return np ? { np, len } : null;
+}
+/** The noun phrase ending at `pos`: "… $7,500; permit fees| billed separately" → "permit fees". */
+function nounEndingAt(s: string, pos: number): string | null {
+  let head = s.slice(0, pos);
+  const cut = Math.max(head.lastIndexOf(','), head.lastIndexOf(';'), head.lastIndexOf(':'), head.lastIndexOf('('), head.lastIndexOf('.'));
+  if (cut >= 0) head = head.slice(cut + 1);
+  const ws = head.trim().split(/\s+/).filter(Boolean);
+  const out: string[] = [];
+  for (let k = ws.length - 1; k >= 0 && out.length < 4; k--) {
+    const w = ws[k].replace(/[^\w'’&-]/g, '');
+    if (!w || /^\$|\d/.test(ws[k]) || (NP_STOP.test(w) && !/^(?:and|or|&)$/i.test(w)) || /^(?:with|plus)$/i.test(w)) break;
+    out.unshift(w);
+  }
+  while (out.length && /^(?:and|or|&)$/i.test(out[0])) out.shift();
+  return out.length ? out.join(' ') : null;
+}
+const costly = (np: string) => np.split(/\s+/).some((w) => COST_WORD.test(w) || COST_MOD.test(w));
+/** Spending context strict enough for the generic detector: a contract, a hire, a purchase, or a figure. */
+const SPEND_STRICT = /\b(?:contract\w*|agreement|hire|hiring|engag\w*|retain\w*|purchas\w*|vendor|contractor|consultant|proposal|quote|bid|award\w*|not\s+to\s+exceed|NTE|cap(?:ped)?|price|invoice)\b/i;
+/** Its own amount, right after the thing carved out: "permit fees of $400", "permits, not to exceed $500". Estimates are not a maximum. */
+const OWN_FIGURE = /^\s*(?:,\s*)?(?:(?:of|totall?ing|at|in\s+the\s+amount\s+of|not\s+to\s+exceed|capped\s+at|up\s+to|no\s+more\s+than|limited\s+to|(?:with\s+a\s+)?(?:cap|maximum|ceiling)\s+of|max(?:imum)?\.?)\s+){1,2}(?:up\s+to\s+)?$/i;
+
+/** "…, which require board approval": the part comes back to the board, so it isn't committed here. */
+const WHICH_CLOSED = /^\s*,?\s*(?:which|that|and\s+(?:any|all|these|those))\s+(?:will\s+|shall\s+|must\s+|would\s+|each\s+)?(?:require|need|go\s+to|come\s+back\s+to|be\s+(?:brought|submitted)\s+to)\b/i;
+/** Skip a figure written before the noun: "excluding $400 in permit fees", "plus 8.25% sales tax". */
+function skipLead(s: string, after: number, all: Money[]): { pos: number; fig: Money | null } {
+  const lead = /^(?:an?\s+)?(?:additional\s+|further\s+)?(?:up\s+to\s+|not\s+to\s+exceed\s+)?/i.exec(s.slice(after))![0];
+  const fig = all.find((x) => x.sentence === s && x.start === after + lead.length) ?? null;
+  if (fig) {
+    const tail = /^\s*(?:for|in|of|to\s+cover)\s+/i.exec(s.slice(fig.end!));
+    return { pos: tail ? fig.end! + tail[0].length : fig.end!, fig };
+  }
+  const pct = /^(\d+(?:\.\d+)?)\s*(?:%|percent)\s+/i.exec(s.slice(after));
+  return { pos: after + (pct?.[0].length ?? 0), fig: null };
+}
+const headOf = (np: string) => np.split(/\s+/).filter((w) => !/^(?:and|or|&)$/i.test(w)).pop() ?? '';
+/** Something the club would pay for: a cost word anywhere, or (after a pure exclusion word) any head that isn't a day, a person or a place. */
+const payableNp = (np: string, anyNoun: boolean) => costly(np) || (anyNoun && !NOT_PAYABLE.test(headOf(np)));
+/** Exclusion words: whatever is excluded from a price is outside it. */
+const EXCL_WORD = /^(?:excluding|excludes|excluded|exclusive|excl|not|which|that|does|do|will|would|shall|doesn|don|won)/i;
+
+function carveParts(ss: string[], all: Money[]): OpenPart[] {
+  const out: OpenPart[] = [];
+  const spendy = (s: string) => !MEMBER_PRICE.test(s) && !/\bbudget\b/i.test(s) && (SPEND_STRICT.test(s) || (all.some((m) => m.sentence === s) && SPEND_CTX.test(s)));
+  ss.forEach((s, i) => {
+    if (MEMBER_PRICE.test(s) || /\bbudget\b/i.test(s)) return;
+    // A sentence of its own after the contract ("Disposal is extra.") counts when what it carves out is a cost.
+    const own = spendy(s);
+    if (!own && !ss.slice(0, i).some(spendy)) return;
+    const push = (at: number, end: number, noun: string, figIn: Money | null) => {
+      if (!own && !costly(noun)) return;
+      if (out.some((p) => p.i === i && at < p.end && end > p.at)) return;
+      const rest = s.slice(end);
+      // "excluding change orders, which require board approval": that part isn't the GM's to commit.
+      if (CLOSED_AFTER.test(rest) || WHICH_CLOSED.test(rest)) return;
+      // Its own figure, in the clause or right after it ("permit fees of up to $400"). An estimate is not a maximum.
+      let figure = figIn && !/\b(?:estimated|approximately|about|roughly|around)\s*(?:at\s+)?$/i.test(s.slice(Math.max(0, figIn.start! - 25), figIn.start!)) ? figIn : null;
+      if (!figure) {
+        const near = all.find((m) => m.sentence === s && m.start != null && m.start >= end && m.start <= end + 40 && OWN_FIGURE.test(s.slice(end, m.start)));
+        if (near) { figure = near; end = near.end ?? end; }
+      }
+      const pct = figure ? null : figures(s.slice(at, end)).find((f) => f.type === 'pct');
+      out.push({ phrase: s.slice(at, end).trim().replace(/[,;:]$/, ''), noun, i, at, end, additive: true, carve: true, figure, rate: pct ? pct.value : null });
+    };
+    for (const m of Array.from(s.matchAll(CARVE_STRONG))) {
+      const at = m.index ?? 0;
+      if (CLOSED_BEFORE.test(s.slice(Math.max(0, at - 30), at))) continue;
+      const { pos, fig } = skipLead(s, at + m[0].length, all);
+      const np = nounAfter(s.slice(pos));
+      if (!np || !payableNp(np.np, EXCL_WORD.test(m[0].trim()))) continue;
+      push(at, pos + np.len, np.np, fig);
+    }
+    for (const m of Array.from(s.matchAll(CARVE_WEAK))) {
+      const at = m.index ?? 0;
+      const word = m[0].trim().toLowerCase();
+      if (CLOSED_BEFORE.test(s.slice(Math.max(0, at - 30), at))) continue;
+      const { pos, fig } = skipLead(s, at + m[0].length, all);
+      const np = nounAfter(s.slice(pos));
+      if (fig) {
+        // "plus $500 for permits": added to the price, with its own figure.
+        if (word === 'before' || word === 'pre-') continue;
+        push(at, np && pos > fig.end! ? pos + np.len : fig.end!, np && pos > fig.end! ? np.np : 'an additional amount', fig);
+        continue;
+      }
+      if (!np) continue;
+      if ((word === 'before' || word === 'pre-') && !/\btax/i.test(np.np)) continue;
+      if (!costly(np.np)) continue;
+      push(at, pos + np.len, np.np, null);
+    }
+    for (const m of Array.from(s.matchAll(CARVE_AFTER))) {
+      const at = m.index ?? 0;
+      // "permits of $500 billed separately", "permits (estimated at $500) billed separately": the figure sits between.
+      const fig = [...all].reverse().find((x) => x.sentence === s && x.end != null && x.end <= at && /^[\s),]*$/.test(s.slice(x.end, at))) ?? null;
+      let nounEnd = at;
+      if (fig) {
+        const lead = /(?:[,(]\s*)?(?:(?:estimated|quoted|expected|projected|budgeted)\s+)?(?:(?:at|of|about|approximately|around|roughly|up\s+to|not\s+to\s+exceed)\s+)*$/i.exec(s.slice(0, fig.start!))!;
+        nounEnd = fig.start! - lead[0].length;
+      }
+      const np = nounEndingAt(s, nounEnd);
+      if (!np || !payableNp(np, true)) continue;
+      const start = s.lastIndexOf(np.split(' ')[0], nounEnd);
+      push(start >= 0 ? start : at, at + m[0].length, np, fig && nounEnd < fig.start! ? fig : null);
+    }
+  });
+  return out.sort((a, b) => a.i - b.i || a.at - b.at);
+}
+
+function openParts(ss: string[], all: Money[]): OpenPart[] {
+  const out: OpenPart[] = [];
   for (let i = 0; i < ss.length; i++) {
     const s = ss[i];
     if (!SPEND_CTX.test(s) || MEMBER_PRICE.test(s)) continue;
@@ -464,11 +623,18 @@ function openPart(ss: string[]): { phrase: string; i: number; at: number; additi
       const m = re.exec(s);
       if (!m) continue;
       const at = m.index;
-      if (CLOSED_BEFORE.test(s.slice(Math.max(0, at - 30), at)) || CLOSED_AFTER.test(s.slice(at + m[0].length))) continue;
-      return { phrase: m[0].trim(), i, at, additive: ADDITIVE.has(k) };
+      if (CLOSED_BEFORE.test(s.slice(Math.max(0, at - 30), at)) || CLOSED_AFTER.test(s.slice(at + m[0].length)) || WHICH_CLOSED.test(s.slice(at + m[0].length))) continue;
+      // Carve-out words ("excluding change orders") carve the part out of any cap stated before it.
+      const carve = /^(?:excluding|exclusive|not\s+including|plus|in\s+addition|together)/i.test(m[0].trim());
+      out.push({ phrase: m[0].trim(), noun: m[0].trim().replace(/^(?:plus|together\s+with|in\s+addition\s+to|excluding|exclusive\s+of|not\s+including)\s+/i, ''), i, at, end: at + m[0].length, additive: ADDITIVE.has(k), carve, figure: null, rate: null });
+      break;
     }
   }
-  return null;
+  for (const c of carveParts(ss, all)) {
+    if (out.some((p) => p.i === c.i && c.at < p.end && c.end > p.at)) continue;
+    out.push(c);
+  }
+  return out.sort((a, b) => a.i - b.i || a.at - b.at);
 }
 
 const SPLIT_REST = /\b(?:phases?\s+(?:2|two|ii)\b[^.;]*|remaining\s+phases?|later\s+phases?|further\s+phases?|subsequent\s+(?:phases?|contracts?)|(?:the\s+)?rest\s+(?:of\s+the\s+(?:work|project))?\s+will\s+follow|will\s+follow\s+(?:next|later|in)\b|second\s+phase)/i;
@@ -478,30 +644,61 @@ const toN = (x: string) => WORDNUM[x.toLowerCase()] ?? Number(x);
 
 export function commitment(text: string): Commitment {
   const all = moneyInText(text).filter((m) => !m.role && !m.memberUnit);
-  const out: Commitment = { total: null, how: null, components: [], split: null, unknownSplit: null, recurring: null, openEnded: null, openCap: null };
+  const out: Commitment = { total: null, how: null, components: [], split: null, unknownSplit: null, recurring: null, openEnded: null, openCap: null, openNote: null };
   const totals: { cents: number; how: string | null }[] = [];
   const ss = sentences(text);
-  // An uncapped part, and the cap on it if the wording gives one: in the same sentence or a later one.
-  const open = openPart(ss);
-  let cap: Money | null = null;
-  let capIsTotal = false;
-  if (open) {
-    for (const m of all) {
-      const i = ss.indexOf(m.sentence);
-      if (i < open.i || m.start == null) continue;
-      const capAfter = CAP_AFTER.test(m.sentence.slice(m.end ?? m.start, (m.end ?? m.start) + 30));
-      if (!CAP_BEFORE.test(m.sentence.slice(Math.max(0, m.start - 40), m.start)) && !capAfter) continue;
-      cap = m;
-      // A cap before the open part ("up to $6,000 for repairs as needed"), a cap called a total, or a cap on
-      // an hourly / time-and-materials engagement caps everything; a cap on an add-on is added to the price.
-      capIsTotal = !open.additive || (i === open.i && m.start < open.at) || CAP_TOTAL.test(m.sentence.slice(Math.max(0, m.start - 40), (m.end ?? m.start) + 25));
-      break;
+  // Each uncapped part, and the cap on it if the wording gives one: its own figure, or a cap after it (same
+  // sentence or later). A cap stated BEFORE a carve-out ("not to exceed $7,500, excluding permit fees")
+  // doesn't cover it: what is carved out of a cap is outside it (round 8).
+  const parts = openParts(ss, all);
+  const used = new Set<Money>();
+  type Resolved = { part: OpenPart; cap: Money | null; capIsTotal: boolean; capBefore: Money | null };
+  const resolved: Resolved[] = [];
+  parts.forEach((part, k) => {
+    const next = parts[k + 1];
+    let cap: Money | null = part.figure;
+    let capIsTotal = false;
+    let capBefore: Money | null = null;
+    if (!cap && part.rate == null) {
+      for (const m of all) {
+        if (used.has(m) || m.start == null) continue;
+        const i = ss.indexOf(m.sentence);
+        if (i < part.i) continue;
+        if (next && (i > next.i || (i === next.i && m.start >= next.at))) continue;
+        const sameBefore = i === part.i && m.start < part.at;
+        const capAfter = CAP_AFTER.test(m.sentence.slice(m.end ?? m.start, (m.end ?? m.start) + 30));
+        if (!CAP_BEFORE.test(m.sentence.slice(Math.max(0, m.start - 40), m.start)) && !capAfter) continue;
+        if (part.carve && sameBefore) { capBefore ??= m; continue; }
+        cap = m;
+        // A cap before the open part ("up to $6,000 for repairs as needed"), a cap called a total, or a cap on
+        // an hourly / time-and-materials engagement caps everything; a cap on an add-on is added to the price.
+        // A carve-out is covered only by a total stated in a later sentence ("the all-in total won't exceed $8,000").
+        const totalWords = CAP_TOTAL.test(m.sentence.slice(Math.max(0, m.start - 40), (m.end ?? m.start) + 25));
+        capIsTotal = part.carve ? i > part.i && totalWords : !part.additive || sameBefore || totalWords;
+        break;
+      }
     }
-    out.openEnded = open.phrase;
-    out.openCap = cap?.cents ?? null;
+    if (!capBefore && part.carve) {
+      // The cap the carve-out sits on, for the message ("The $7,500 cap excludes permit fees").
+      capBefore = all.find((m) => m.sentence === ss[part.i] && m.start != null && m.start < part.at && (CAP_BEFORE.test(m.sentence.slice(Math.max(0, m.start - 40), m.start)) || CAP_AFTER.test(m.sentence.slice(m.end ?? m.start, (m.end ?? m.start) + 30)))) ?? null;
+    }
+    if (cap) used.add(cap);
+    resolved.push({ part, cap, capIsTotal, capBefore });
+  });
+  const open = resolved.find((r) => !r.cap && r.part.rate == null) ?? null;
+  if (resolved.length) {
+    const first = open ?? resolved[0];
+    out.openEnded = first.part.phrase;
+    out.openCap = open ? null : resolved.reduce((a, r) => a + (r.cap?.cents ?? 0), 0);
+    if (open?.part.carve) {
+      const what = open.part.noun;
+      out.openNote = open.capBefore
+        ? `The ${fmtUsd(open.capBefore.cents)} cap excludes ${what}, so the total commitment isn’t capped. Add the excluded amount or a total not-to-exceed.`
+        : `The motion leaves ${what} outside the stated price with no figure, so the total commitment isn’t capped. Add the excluded amount or a total not-to-exceed.`;
+    }
   }
   for (const s of ss) {
-    const ms = all.filter((m) => m.sentence === s && m !== cap);
+    const ms = all.filter((m) => m.sentence === s && !used.has(m));
     if (!ms.length) { if (SPLIT_REST.test(s) && all.some((m) => m.component === 'phase')) out.unknownSplit ??= s.replace(/[.!?;]+$/, ''); continue; }
     const figs = figures(s);
     const term = figs.find((f) => f.type === 'duration' && /\b(?:for|over|during|across|term\s+of)\s+(?:a\s+)?(?:the\s+next\s+)?$/i.test(s.slice(Math.max(0, f.start - 20), f.start)));
@@ -545,11 +742,21 @@ export function commitment(text: string): Commitment {
     const best = totals.reduce((a, b) => (b.cents > a.cents ? b : a));
     out.total = best.cents; out.how = best.how;
   }
-  if (cap) {
-    const stated = out.total ?? 0;
-    if (capIsTotal) { if (cap.cents >= stated) { out.total = cap.cents; out.how = `capped at ${cap.raw}`; } }
-    else { out.total = stated + cap.cents; out.how = `${fmtUsd(stated)} plus ${open!.phrase} capped at ${cap.raw}`; }
+  // The price, then each capped part: a total cap replaces it, an add-on's cap or figure is added, a rate is applied.
+  const stated = out.total ?? 0;
+  let total = out.total;
+  const how: string[] = [];
+  for (const r of resolved) {
+    if (!r.cap) continue;
+    if (r.capIsTotal) { if (r.cap.cents >= (total ?? 0)) { total = r.cap.cents; how.splice(0, how.length, `capped at ${r.cap.raw}`); } }
+    else { total = (total ?? 0) + r.cap.cents; how.push(`${r.part.phrase}${r.part.figure ? '' : ` capped at ${r.cap.raw}`}`); }
   }
+  for (const r of resolved) {
+    if (r.cap || r.part.rate == null || total == null) continue;
+    total = Math.round(total * (1 + r.part.rate / 100));
+    how.push(r.part.phrase);
+  }
+  if (how.length) { out.total = total; out.how = how[0].startsWith('capped at') && how.length === 1 ? how[0] : `${fmtUsd(stated)} ${how.map((h) => (h.startsWith('capped at') ? h : `plus ${h.replace(/^plus\s+/i, '')}`)).join(', ')}`; }
   return out;
 }
 
@@ -648,7 +855,10 @@ export function unplacedFigures(text: string): Discrepancy[] {
   for (const u of dues.unconvertible) add('unplaced_dues', u, 'ClubMode can’t turn a dues change in dollars into a percent without the current dues, so it can’t test the limit on dues increases. Give the change in percent, or from and to amounts.');
   const c = commitment(text);
   if (c.unknownSplit) add('unplaced_split', c.unknownSplit, 'this splits one project into parts whose total the motion doesn’t give, so the spending limits can’t be tested on the whole.');
-  if (c.openEnded && c.openCap == null) add('open_commitment', c.openEnded, 'part of the cost has no cap, so the most the club could owe is unknown and no spending limit can be tested on it. Add a “not to exceed” figure for it.');
+  if (c.openEnded && c.openCap == null) {
+    if (c.openNote && !seen.has(c.openEnded)) { seen.add(c.openEnded); out.push({ key: 'open_commitment', kind: 'unplaced', phrase: c.openEnded, message: `Needs review: ${c.openNote}` }); }
+    else add('open_commitment', c.openEnded, 'part of the cost has no cap, so the most the club could owe is unknown and no spending limit can be tested on it. Add a “not to exceed” figure for it.');
+  }
   return out;
 }
 

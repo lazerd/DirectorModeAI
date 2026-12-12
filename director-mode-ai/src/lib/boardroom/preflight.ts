@@ -498,7 +498,7 @@ export function runPreflight(input0: PreflightInput, rules: RuleRow[]): Prefligh
         const amt = input.amount_cents == null ? c.total : Math.max(input.amount_cents, c.total ?? 0);
         if (c.openEnded && c.openCap == null) {
           // Round 7: "$6,000 repair agreement plus reimbursement of materials" has no maximum. Never management.
-          if (limit != null) steps.push(`Part of the cost (“${c.openEnded}”) has no cap, so the most the club could owe is unknown. The ${fmtUsd(limit)} delegated limit can’t be tested until the motion gives a “not to exceed” figure.`);
+          if (limit != null) steps.push(c.openNote ? `${c.openNote} The ${fmtUsd(limit)} delegated limit can’t be tested until then.` : `Part of the cost (“${c.openEnded}”) has no cap, so the most the club could owe is unknown. The ${fmtUsd(limit)} delegated limit can’t be tested until the motion gives a “not to exceed” figure.`);
         } else if (amt == null) unresolved.push('Enter the amount.');
         else if (c.split || c.recurring || c.unknownSplit) {
           if (limit != null) steps.push(`The motion ${c.split ? `splits one project (“${c.split}”)` : c.recurring ? `commits to a recurring payment (“${c.recurring}”)` : 'splits one project'}${c.total != null && c.how ? `: ${c.how} = ${fmtUsd(c.total)}` : ''}. The ${fmtUsd(limit)} delegated limit applies to the whole, so the board decides.`);
