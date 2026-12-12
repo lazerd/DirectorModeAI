@@ -2,8 +2,9 @@ import type { MemberVote, Method, Quorum, Threshold, ThresholdExplain } from './
 import { statutoryFlags, type StatuteFlag } from './statutes';
 import { activeElementKeys, categoryElement, detectElementsDetailed, disputedElements, disputeMessage, ELEMENTS, governedTopics, labelDenial, membershipCounts, pendingElements, pendingOverrides, resolveElements, resolveKind, type CategorySource, type ElementAnswer, type ElementState, type KindCheck } from './elements';
 import { commitment, duesAnalysis, duesTimeline, duesTotalText, figureProposals, fmtPct, fmtUsd, moneyInText, numberConflicts, pctAtLeast, pctExceeds, unplacedFigures, type Commitment, type Discrepancy, type FigureConfirmation, type FigureProposal } from './numbers';
-import { applyContractValues, borrowingFacts, confirmLine, contractFacts, contractOpenSettled, contractValuesFor, disciplineFacts, duesFacts, electionFacts, interestFacts, leaseFacts, likelyLabel, votingUnitChange, AUTHORITY_CONFIRMED, NEEDS_REVIEW, type AuthorityState, type FactConfirmations, type FactGroup, type FactValues } from './facts';
-import { leaseTerms } from './elements';
+import { applyContractValues, borrowingFacts, confirmLine, contractFacts, contractOpenSettled, contractValuesFor, disciplineFacts, duesFacts, electionFacts, interestFacts, leaseFacts, likelyLabel, resignGroup, votingUnitChange, AUTHORITY_CONFIRMED, NEEDS_REVIEW, type AuthorityState, type EachReading, type FactConfirmations, type FactGroup, type FactValues } from './facts';
+import { ELECTION_WORDS, leaseTerms } from './elements';
+import { screenAnswer, screenElementAnswers, screenFacts, screenProtected, screenSuggestions, type ScreenKey, type ScreenSuggestion } from './screen';
 import { borrowingCheck, type AiBorrowingNumbers, type BorrowingCheck, type BorrowingFacts, type OperatingLineException } from './borrowing';
 import { explainBoardThreshold, explainMemberVote, memberThresholdLabel, memberVoteFromParams, quorumRequired, requiredYes, thresholdLabel, yesVotesText } from './rules';
 
@@ -124,7 +125,11 @@ export type PreflightInput = {
   factConfirmations?: FactConfirmations | null;
   /** The recorded legal review this motion needs is on file and complete (voting.ts legalReviewMissing). */
   legalReviewDone?: boolean;
+  /** Round 10: who holds each office (treasurer, president…), so "the club treasurer" resolves to a person. */
+  officers?: Record<string, string> | null;
 };
+/** Round 10: what a person confirmed, in one line: "Facts confirmed by Pat Rivera on Dec 12, 2026 · Approval required from the board · 5 affirmative votes required from eligible directors". */
+export type AuthorityConfirmation = { by: string | null; at: string | null; body: string; votes: number | null; text: string };
 
 /** A proposed reading of figures, with whether a person confirmed it for this wording, and who and when. */
 export type ProposalState = FigureProposal & { confirmed: boolean; by: string | null; at: string | null };
@@ -207,6 +212,10 @@ export type Preflight = {
    * missing or needs a recorded review) or "Authority confirmed". The gate requires "Authority confirmed".
    */
   authority?: AuthorityState;
+  /** Round 10: what ClubMode proposes for each initial-screen question (the person's answers are in facts, kind 'screen'). */
+  screen?: Record<ScreenKey, ScreenSuggestion>;
+  /** Round 10: set only when authority is confirmed: who confirmed the facts, when, which body approves and the votes it needs. */
+  confirmation?: AuthorityConfirmation | null;
 };
 
 const fmt$ = (c: number) => '$' + Math.round(c / 100).toLocaleString('en-US');
@@ -316,13 +325,23 @@ export function runPreflight(input0: PreflightInput, rules: RuleRow[]): Prefligh
   // restrictive, and the answer is the same before and after "Classify with AI".
   const text = input.subject ?? '';
   const caps = by.get('membership_caps')?.params.caps ?? null;
-  const elements = resolveElements({ category: input.category, text, answers: input.elements ?? null, ai: input.aiElements ?? null, directorNames: input.directorNames, caps });
+  // Round 10: the initial screen's answers (stamped with this wording by the caller) answer the elements they stand for.
+  const fv: FactValues = input.factValues ?? {};
+  const screenVals = fv.screen ?? null;
+  const sa = (k: ScreenKey) => screenAnswer(screenVals, k);
+  const elements0 = resolveElements({ category: input.category, text, answers: input.elements ?? null, ai: input.aiElements ?? null, directorNames: input.directorNames, caps });
+  const derived = screenElementAnswers(screenVals, elements0, text, input.elements ?? null);
+  const elements = Object.keys(derived).length ? resolveElements({ category: input.category, text, answers: { ...derived, ...(input.elements ?? {}) }, ai: input.aiElements ?? null, directorNames: input.directorNames, caps }) : elements0;
   const active = activeElementKeys(elements);
   const pending = pendingElements(elements);
   const kinds: string[] = [input.category];
   for (const e of ELEMENTS) if (active.has(e.key) && e.implies && !kinds.includes(e.implies)) kinds.push(e.implies);
   // Creating a committee is its own action with its own vote (e.g. a majority of the directors in office), whatever kind was picked.
   if (COMMITTEE_CREATE.test(text) && !kinds.includes('committee')) kinds.push('committee');
+  // Round 10: a Yes on the initial screen expands the matching checklist and makes it required, whatever the kind.
+  if (sa('interest') === 'yes' && !kinds.includes('self_dealing')) kinds.push('self_dealing');
+  if (sa('restrict') === 'yes' && !kinds.includes('discipline')) kinds.push('discipline');
+  if (sa('dues') === 'yes' && !kinds.includes('dues_change') && !kinds.includes('assessment')) kinds.push('dues_change');
   // An element only the AI suggested, for wording that states another element outright and has nothing the
   // suggestion could rest on (no money for a charge): asked, but it can't by itself put the decision with the members.
   const chosenEl = categoryElement(input.category);
@@ -345,15 +364,34 @@ export function runPreflight(input0: PreflightInput, rules: RuleRow[]): Prefligh
   // wording, recorded with who and when) resolves the figures it covers and feeds the tests below; an
   // unconfirmed one keeps them unresolved, shown with the proposal so one click can settle it.
   // Round 8: the dues facts (the full dated timeline) confirmed as a group confirm the timeline's reading too.
-  const fv: FactValues = input.factValues ?? {};
   const fconf = input.factConfirmations ?? null;
   const timeline = duesTimeline(text);
-  const duesEarly = kinds.includes('dues_change') ? duesFacts({ text, dues, timeline, field_pct: input.dues_pct ?? null, pct: null, conf: fconf }) : null;
+  // Round 10: every confirmation is signed over the wording AND the fields (amount, dues percent): change either and
+  // the visible confirmation lapses at once, on every panel.
+  const sigBasis = `${text}\u0003amount=${input.amount_cents ?? ''}\u0003dues=${input.dues_pct ?? ''}`;
+  const duesEarly0 = kinds.includes('dues_change') ? duesFacts({ text, dues, timeline, field_pct: input.dues_pct ?? null, pct: null, conf: fconf }) : null;
+  const duesEarly = duesEarly0 ? resignGroup(duesEarly0, sigBasis, fconf) : null;
+  // Round 10: one calculation and one confirmation. ClubMode's reading of "four reels at $2,000 each" is shown inside
+  // the contract facts with the total it gives, and confirming those facts confirms the reading (no second checklist
+  // that could be confirmed at $2,000 while the panel above says $8,000).
+  const c00 = commitment(text);
+  const eachP0 = c00.unknownSplit ? figureProposals(text).find((p) => p.kind === 'each_total' && p.covers.includes(c00.unknownSplit!)) ?? null : null;
+  const reading: EachReading | null = eachP0 ? { phrase: eachP0.phrase, count: eachP0.count!, each_cents: eachP0.each_cents!, total_cents: eachP0.total_cents! } : null;
+  const withReading = (c: Commitment): Commitment => (reading && c.unknownSplit ? { ...c, unknownSplit: null, total: Math.max(c.total ?? 0, reading.total_cents), how: `${reading.count} × ${fmtUsd(reading.each_cents)}` } : c);
+  // A club spending commitment filed under another kind (e.g. General board business) still needs its contract facts:
+  // the kind chosen never lets money skip the checklist (round 8 follow-up), and a Yes on the screen requires them (round 10).
+  const otherKindSpend = !kinds.includes('spend') && !kinds.some((k) => k === 'dues_change' || k === 'borrowing' || k === 'assessment' || k === 'real_property')
+    && /\b(contracts?|agreements?|purchase|buy|pay|retain|hire|sign|spend|engage|award|order)\b/i.test(text) ? c00 : null;
+  const otherSpendFound = !!otherKindSpend && (otherKindSpend.total != null || !!otherKindSpend.openEnded);
+  const contractGroup = kinds.includes('spend') || otherSpendFound || sa('spend') === 'yes'
+    ? resignGroup(contractFacts({ text, c: withReading(c00), amount_cents: input.amount_cents ?? null, limit_cents: by.get('delegated_spend')?.params.limit_cents ?? null, values: fv.contract, conf: fconf, ai_amount_cents: input.aiNumbers?.amount_cents ?? null, interest: { answer: sa('interest') }, reading }), sigBasis, fconf)
+    : null;
   const proposals: ProposalState[] = figureProposals(text).map((p) => {
     const c = input.figures?.[p.key];
-    const viaFacts = p.kind === 'dues_series' && !!duesEarly && !!fconf?.dues && fconf.dues.sig === duesEarly.sig;
+    const viaFacts = (p.kind === 'dues_series' && !!duesEarly && !!fconf?.dues && fconf.dues.sig === duesEarly.sig)
+      || (p.kind === 'each_total' && !!contractGroup && !!fconf?.contract && fconf.contract.sig === contractGroup.sig);
     const ok = (!!c && c.basis === text) || viaFacts;
-    const src = c && c.basis === text ? c : viaFacts ? fconf!.dues! : null;
+    const src = c && c.basis === text ? c : viaFacts ? (p.kind === 'dues_series' ? fconf!.dues! : fconf!.contract!) : null;
     return { ...p, confirmed: ok, by: ok ? src?.by ?? null : null, at: ok ? src?.at ?? null : null };
   });
   const duesSeries = dues.regularPct == null ? proposals.find((p) => p.confirmed && p.kind === 'dues_series' && p.dues_pct != null) ?? null : null;
@@ -595,6 +633,20 @@ export function runPreflight(input0: PreflightInput, rules: RuleRow[]): Prefligh
       if (maybeMembers) counsel.push(maybeMembers.message);
       maybeMembers = { key: 'voting_unit', citation: sec, severity: 'review', message: reason, decider: 'members_maybe', headline: 'Needs review: does each ballot count independently?', reason };
     }
+  } else {
+    // Round 10: every election-related motion (or a Yes to "changing voting or membership rights" with nothing
+    // else that explains it) establishes how many independently counted votes each membership gets.
+    const el = ELECTION_WORDS.exec(text);
+    const otherVoting = elements.some((e) => (e.key === 'member_voting_rights' || e.key === 'new_membership_class' || e.key === 'membership_count') && e.state !== 'rejected') || memberTopics.length > 0;
+    if (el || (sa('voting') === 'yes' && !otherVoting)) {
+      if (unitRule) use(unitRule.key);
+      const sent = el ? (text.split(/(?<=[.!?])\s+/).find((x) => ELECTION_WORDS.test(x)) ?? el[0]) : text;
+      voteFacts = electionFacts({ text, change: { phrase: sent.replace(/[.!?;]+$/, '').trim(), independent: null }, unitText, ref: unitRef, values: fv.election, conf: fconf, general: true });
+      if (fv.election?.independent === 'yes' && unitRule) {
+        const sec = unitRef ? /Section\s+[\dIVXLC]+(?:\.\d+)*/i.exec(unitRef)?.[0] ?? unitRef : 'the bylaws';
+        memberNeeds.push({ kind: 'voting_unit', rule: unitRule, what: 'changes to the voting unit', item: 'the change to the voting unit', reason: `${sec} gives ${unitText.charAt(0).toLowerCase()}${unitText.slice(1)}. Counting more than one vote for a membership changes the voting unit, a change to members’ voting rights only the ${memberWho(unitRule)} can approve` });
+      }
+    }
   }
   // What the subject test found changes the decider, not just the notes.
   for (const f of [...statutory].reverse()) counsel.unshift(f.message);
@@ -649,17 +701,22 @@ export function runPreflight(input0: PreflightInput, rules: RuleRow[]): Prefligh
   // Round 8: the material facts per kind, each proposed from the wording, the fields and Classify, editable
   // where the wording is open, and confirmed by a person for exactly what is shown.
   const facts: FactGroup[] = [];
-  // A club spending commitment filed under another kind (e.g. General board business) still needs its contract facts:
-  // the kind chosen never lets money skip the checklist (round 8 follow-up).
-  const otherKindSpend = !spendC && !kinds.includes('spend') && !kinds.some((k) => k === 'dues_change' || k === 'borrowing' || k === 'assessment' || k === 'real_property')
-    && /\b(contracts?|agreements?|purchase|buy|pay|retain|hire|sign|spend|engage|award|order)\b/i.test(text) ? commitment(text) : null;
-  if (spendC || kinds.includes('spend') || (otherKindSpend && (otherKindSpend.total != null || otherKindSpend.openEnded))) facts.push(contractFacts({ text, c: spendC ?? otherKindSpend ?? commitment(text), amount_cents: input.amount_cents ?? null, limit_cents: spendLimit ?? by.get('delegated_spend')?.params.limit_cents ?? null, values: fv.contract, conf: fconf, ai_amount_cents: input.aiNumbers?.amount_cents ?? null }));
+  if (contractGroup) facts.push(contractGroup);
   if (kinds.includes('dues_change')) facts.push(duesFacts({ text, dues, timeline, field_pct: input.dues_pct ?? null, pct: duesPct, conf: fconf, ai_pct: input.aiNumbers?.dues_pct ?? null }));
   if (borrow) facts.push(borrowingFacts({ text, b: borrow, conf: fconf }));
   if (kinds.includes('real_property') || active.has('real_property')) { const lf = leaseFacts({ text, terms: leaseTerms(text), maxMonths: 60, values: fv.lease, conf: fconf }); if (lf) facts.push(lf); }
   if (kinds.includes('discipline')) facts.push(disciplineFacts({ text, values: fv.discipline, conf: fconf }));
   if (voteFacts) facts.push(voteFacts);
-  if (kinds.includes('self_dealing')) facts.push(interestFacts({ text, directorNames: input.directorNames ?? [], interested: input.interested ?? 0, inOffice: input.inOffice, amount_cents: spendC?.total ?? input.amount_cents ?? null, values: fv.interest, conf: fconf }));
+  if (kinds.includes('self_dealing')) facts.push(interestFacts({ text, directorNames: input.directorNames ?? [], interested: input.interested ?? 0, inOffice: input.inOffice, amount_cents: spendC?.total ?? input.amount_cents ?? null, values: fv.interest, conf: fconf, officers: input.officers ?? null }));
+  // Round 10: the initial screen, first, on every motion. What ClubMode proposes is shown beside each question; a
+  // person resolves all six.
+  const spendTotal = contractGroup ? (c00.total ?? reading?.total_cents ?? null) : null;
+  const screen = screenSuggestions({ category: input.category, categoryLabel: (CATEGORIES as readonly (readonly [string, string])[]).find((c) => c[0] === input.category)?.[1], text, elements, spend: spendTotal != null ? fmtUsd(spendTotal) : contractGroup && c00.openEnded ? 'club money with no stated maximum' : null });
+  const propertyUnplaced = sa('property') === 'yes' && !borrow && !kinds.includes('borrowing') && !kinds.includes('real_property') && !active.has('real_property') && !active.has('borrowing') && leaseTerms(text).length === 0;
+  facts.unshift(screenFacts({ text, suggestions: screen, values: screenVals, conf: fconf, propertyUnplaced }));
+  if (screenProtected(screenVals)) restricted = true;
+  // Every confirmation is signed over the wording and the fields together (round 10).
+  for (let i = 0; i < facts.length; i++) facts[i] = resignGroup(facts[i], sigBasis, fconf);
   // Classify read a figure the calculation doesn't give: a disagreement, everywhere, until corrected (round 8:
   // never "correct whichever is wrong" on one part of the screen while another says authority is settled).
   for (const g of facts) if (g.kind === 'contract' || g.kind === 'dues') for (const m of g.disputes) if (!discrepancies.some((d) => d.message === m)) discrepancies.push({ key: `ai_${g.kind}`, kind: 'numbers', message: m });
@@ -783,26 +840,46 @@ export function runPreflight(input0: PreflightInput, rules: RuleRow[]): Prefligh
   for (const g of facts) for (const m of [...g.disputes, ...g.unknown]) addN(m);
   if (decision.decider === 'review' || decision.decider === 'members_maybe') addN(decision.reason ?? decision.headline);
   addN(reviewOutstanding);
+  // Round 10: the lease result never says "within the 5 years the board may approve" while the members decide.
+  for (const g of facts) if (g.kind === 'lease' && g.result && /within the .* the board may approve alone/.test(g.result) && (decision.decider === 'members' || decision.decider === 'members_maybe')) {
+    g.result = g.result.replace(/, within the .* the board may approve alone\.$/, `. The term alone is within what the board may approve, but ${decision.decider === 'members' ? 'member approval is required' : 'member approval may be required'} for another reason: ${(decision.reason ?? decision.headline).replace(/\.$/, '')}.`);
+  }
   const likely: string[] = [];
   if (pending.length) likely.push(`${CONFIRM_ELEMENTS}: ${pending.map((e) => e.label).join('; ')}.`);
-  for (const g of facts) if (!g.confirmed) likely.push(confirmLine(g));
+  for (const g of facts) {
+    if (g.pending.length) likely.push(...g.pending.map((m) => `Answer: ${m}.`.replace(/\.\.$/, '.')));
+    else if (!g.confirmed) likely.push(confirmLine(g));
+  }
   const authority: AuthorityState = needs.length ? { state: 'needs_review', label: NEEDS_REVIEW, tone: 'red', reasons: needs }
     : likely.length ? { state: 'likely', label: likelyLabel(decision.decider), tone: 'amber', reasons: likely }
     : { state: 'confirmed', label: AUTHORITY_CONFIRMED, tone: 'green', reasons: [] };
+  // Round 10: the final presentation, only once authority is confirmed.
+  let confirmation: AuthorityConfirmation | null = null;
+  if (authority.state === 'confirmed') {
+    const last = facts.filter((g) => g.at).sort((a, b) => String(b.at).localeCompare(String(a.at)))[0] ?? null;
+    const names = Array.from(new Set(facts.map((g) => g.by).filter((x): x is string => !!x)));
+    const body = route === 'delegated' ? 'management (within the delegated limit)' : decision.decider === 'members' ? 'the members (the board votes only to recommend it)' : input.method === 'written_consent' ? 'the board, by unanimous written consent' : 'the board';
+    const eligible = Math.max(0, input.inOffice - (input.interested ?? 0));
+    const votesNeeded = route === 'delegated' || !threshold ? null : requiredYes(threshold, input.inOffice, eligible, NONE_T);
+    const at = last?.at ? new Date(last.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }) : null;
+    const text0 = [`Facts confirmed by ${names.length ? joinAnd(names) : 'a director'}${at ? ` on ${at}` : ''}`, `Approval required from ${body}`];
+    if (votesNeeded != null) text0.push(`${votesNeeded} affirmative vote${votesNeeded === 1 ? '' : 's'} required from ${decision.decider === 'members' ? 'the board to recommend it' : `eligible directors${input.interested ? ` (${input.interested} recused)` : ''}`}`);
+    confirmation = { by: names.length ? joinAnd(names) : null, at: last?.at ?? null, body, votes: votesNeeded, text: text0.join(' · ') };
+  }
 
   // Wording and fields disagree, a figure couldn't be placed, or the statute forbids the delegation: who decides
   // can't be determined, so no vote is stated as if it were settled.
   if (numberConflict || decision.decider === 'review') {
     return {
       route: 'needs_review', steps: [], quorum: null, votes: [], threshold: null, thresholdRule: null, quorumRule: null,
-      methodOk, unresolved, authorities: auth, status, counsel, competing, legalReview, restricted, statutory, decision, elements, discrepancies, borrowing: b, kind: kindCheck, proposals, facts, authority,
+      methodOk, unresolved, authorities: auth, status, counsel, competing, legalReview, restricted, statutory, decision, elements, discrepancies, borrowing: b, kind: kindCheck, proposals, facts, authority, screen, confirmation,
     };
   }
   return {
     route, steps, quorum: qText, votes,
     threshold: threshold ? thresholdLabel(threshold) : competing ? 'Not settled: two provisions disagree (both shown below)' : null,
     thresholdRule: threshold, quorumRule: q, methodOk, unresolved, authorities: auth, status,
-    counsel, competing, legalReview, restricted, statutory, decision, elements, discrepancies, borrowing: b, kind: kindCheck, proposals, facts, authority,
+    counsel, competing, legalReview, restricted, statutory, decision, elements, discrepancies, borrowing: b, kind: kindCheck, proposals, facts, authority, screen, confirmation,
   };
 }
 

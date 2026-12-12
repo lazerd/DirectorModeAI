@@ -8,6 +8,7 @@ import { briefForExport, decisionsForExport, MONEY_NOTE, withDollars, EXPORT_SCH
 import { decisionProvenance, HISTORICAL_LABEL } from './provenance';
 import { DEMO_RULES } from './demo/oakValleyRules';
 import { confirmAllFacts } from './facts';
+import { screenFactValues } from './screen';
 
 /**
  * Round 7, section 4 and 6: the remaining trust items.
@@ -75,7 +76,9 @@ describe('1. the same resolved interpretation at every transition', () => {
     const m = UNRESOLVED['an unaccepted proposer override'];
     const accepted0: Stored = { ...m, params: { ...m.params, elements: { assessment: { ...m.params.elements.assessment, accepted_by: 'Casey Brooks' } } } };
     // Round 8: and a person confirmed the material facts as shown (the gate requires "Authority confirmed").
-    const accepted: Stored = { ...accepted0, params: { ...accepted0.params, facts: confirmAllFacts(serverPf(accepted0)) } };
+    // Round 10: and answered the initial screen.
+    const screened: Stored = { ...accepted0, params: { ...accepted0.params, fact_values: screenFactValues(serverPf(accepted0), motionSubject(accepted0.title, accepted0.body)) } };
+    const accepted: Stored = { ...screened, params: { ...screened.params, facts: confirmAllFacts(serverPf(screened)) } };
     const pf = serverPf(accepted);
     expect(pf.authority?.state).toBe('confirmed');
     for (const t of [...REFUSED, 'save', 'amend', 'connector'] as Transition[]) expect(gateTransition(t, pf, { status: 'open', restricted: false }), t).toMatchObject({ ok: true, outcome: 'proceed' });
@@ -103,7 +106,8 @@ describe('1. the same resolved interpretation at every transition', () => {
     // A made-up key for a reading the wording doesn't support is dropped.
     const madeUp = serverPf({ ...m, params: { figures: { 'each_total:anything': { basis: subject } } } });
     expect(gateTransition('open', madeUp, { status: 'draft' }).ok).toBe(false);
-    const figs = { figures: { [p.key]: { basis: subject, by: 'Riley Chen', at: '2026-12-12T17:00:00Z' } } };
+    const figs0 = { figures: { [p.key]: { basis: subject, by: 'Riley Chen', at: '2026-12-12T17:00:00Z' } } };
+    const figs = { ...figs0, fact_values: screenFactValues(serverPf({ ...m, params: figs0 }), subject) };
     const ok = serverPf({ ...m, params: { ...figs, facts: confirmAllFacts(serverPf({ ...m, params: figs })) } });
     expect(gateTransition('open', ok, { status: 'draft' }).ok).toBe(true);
   });

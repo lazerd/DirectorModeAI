@@ -14,13 +14,15 @@ import { AttachPaper, PrintButton, RemovePaper } from '@/components/boardroom/Pa
 import { ReadinessPanel } from '@/components/boardroom/PreflightPanel';
 import { visibleToVisitor } from '@/lib/boardroom/demo/visible';
 import { historicalNote } from '@/lib/boardroom/provenance';
+import { motionStateText } from '@/lib/boardroom/voting';
 
 export const dynamic = 'force-dynamic';
 
 /**
  * The board packet: everything a director needs to prepare for one meeting, assembled from what's
- * already in Boardroom. Executive-session items show only as a title placeholder, and only to people
- * allowed to see executive session; their papers, motions and decisions never appear here.
+ * already in Boardroom. Executive-session items show only as the neutral heading "Executive session item"
+ * (never their own title, in the agenda or the contents list), and only to people allowed to see executive
+ * session; their papers, motions and decisions never appear here.
  * "Print / Save PDF" prints this page with the print stylesheet below: running header (club, meeting date),
  * page numbers and a confidentiality footer in the page margins, each decision on a fresh page.
  */
@@ -218,8 +220,9 @@ export default async function Packet({ params }: { params: { id: string } }) {
                 <div className="min-w-0 flex-1">
                   {a.restricted ? (
                     <>
-                      <p className="text-base font-semibold">Executive session: {a.title}</p>
-                      <p className="text-sm text-[#6B675F]">Taken up in executive session. Nothing about it is in this packet.</p>
+                      {/* Review 9: a neutral heading, never the item's own title. There is no approved-public-title field yet; add one before showing any title here. */}
+                      <p className="text-base font-semibold">Executive session item</p>
+                      <p className="text-sm text-[#6B675F]">Taken up in executive session. Its title and papers aren’t in this packet; directors entitled to see it can open it under Meetings.</p>
                     </>
                   ) : (
                     <>
@@ -286,6 +289,8 @@ export default async function Packet({ params }: { params: { id: string } }) {
               <>
                 <div className="pk-keep">
                   <div className="flex flex-wrap items-center gap-2"><H3>The proposed motion</H3>{m.status === 'draft' && <Pill tone="amber">Draft</Pill>}{m.version > 1 && <Pill>Version {m.version}</Pill>}</div>
+                  {/* Where it stands, in the same words as Ask and the motion page (voting.ts motionStateText). */}
+                  <p className="mt-1 text-sm font-semibold text-[#0B1B2B]">{motionStateText(m, m.meeting_id === mt.id ? mt : null)}</p>
                   <blockquote className="mt-2 border-l-4 border-[#B08D57] bg-[#FBF9F5] px-4 py-3 font-br-serif text-lg leading-relaxed">{m.body}</blockquote>
                   <p className="mt-2 text-sm text-[#6B675F]">{m.amount_cents != null ? <span className="font-semibold tabular-nums text-[#0B1B2B]">{usd(m.amount_cents)}. </span> : ''}<Link href={`/boardroom/app/motions/${m.id}`} className={`print:hidden ${linkCls}`}>Open the motion</Link></p>
                 </div>

@@ -6,8 +6,15 @@ import { useState, type ReactNode } from 'react';
 export * from './kit';
 import { btnCls, type ButtonKind } from './kit';
 
+/**
+ * Round 10: on a demo board, the persona this page was rendered for ("Act as"). Every action sends it, and the
+ * server refuses one whose session persona differs (another tab switched persona), so the page never shows Pat
+ * selected while the server records Morgan. Who confirms is always the server session, never this value.
+ */
+let actingAsShown: string | undefined;
+export function setActingAsShown(id: string | null | undefined) { actingAsShown = id ?? ''; }
 export async function act<T = any>(op: string, body: Record<string, unknown> = {}): Promise<T> {
-  const r = await fetch('/api/boardroom/act', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ op, ...body }) });
+  const r = await fetch('/api/boardroom/act', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ op, ...body, ...(actingAsShown !== undefined && op !== 'act_as' ? { _as: actingAsShown } : {}) }) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || 'Something went wrong.');
   return j as T;

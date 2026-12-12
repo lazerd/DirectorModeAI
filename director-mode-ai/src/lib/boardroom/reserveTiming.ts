@@ -16,11 +16,12 @@ import { fundingComparison } from './reserveView';
 
 /**
  * Each funding option's result in full sentences, keyed by option id: the same comparison the Capital &
- * Reserves page builds (fundingComparison, with the club's known payment months and a January assessment,
- * the page's defaults), so Ask and the connector describe an option exactly as the page does.
+ * Reserves page builds (fundingComparison), on the timing the plan itself was projected with (plan.timing:
+ * the club's known payment months and the collection month, January by default), so the monthly check uses
+ * the same dated cash flows as the year-end rows and Ask describes an option exactly as the page does.
  */
 export function optionVerdicts(plan: ReservePlan, settings: ReserveSettings, components: CapForTiming['components']): Record<string, string> {
-  const timing = { assessmentMonth: 1, paymentMonths: knownPaymentMonths(components) };
+  const timing = plan.timing ?? { assessmentMonth: 1, paymentMonths: knownPaymentMonths(components) };
   const rows = fundingComparison(plan, (r: YearRow[]) => monthlyProjection(r, settings, plan.startCash, timing), { assessment: null, borrowing: null });
   return Object.fromEntries(rows.map((r) => [r.id, r.verdict]));
 }
@@ -46,7 +47,7 @@ export function motionTiming(cap: CapForTiming, m: SpendMotion): TimingSummary |
 /** Where the payment month came from, in words. */
 function paySource(cap: CapForTiming, m: SpendMotion, t: TimingSummary): string {
   if (!t.project?.scheduled) return '';
-  if (!t.project.scheduled.known) return ' No payment month is written down, so January is assumed.';
+  if (!t.project.scheduled.known) return ' No payment month is written down, so July is assumed.';
   return parseMonthYear(m.body) ? ' The payment month is from the motion’s text.' : ' The payment month is from the component’s cost note.';
 }
 

@@ -4,7 +4,7 @@ import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { SAMPLE_LABEL } from '@/lib/boardroom/demo/sample';
 import { overlayAssignments, visibleToVisitor } from '@/lib/boardroom/demo/visible';
 import { groupInForce, replacedChain, type Dec } from '@/lib/boardroom/inForce';
-import { annotatePeople, briefForExport, buildManifest, classifyVotes, decisionsForExport, EXPORT_SCHEMA_VERSION, MONEY_NOTE, motionRecords, redactSampleAudit, rosterHistory, samplePeopleToKeep, withDollars } from '@/lib/boardroom/exportRecord';
+import { annotatePeople, authorityRecords, briefForExport, buildManifest, classifyVotes, decisionsForExport, EXPORT_SCHEMA_VERSION, MONEY_NOTE, motionRecords, redactSampleAudit, rosterHistory, samplePeopleToKeep, withDollars } from '@/lib/boardroom/exportRecord';
 
 /**
  * "Your board's records are yours. Export anytime." Everything the club has put into Boardroom, as one
@@ -41,6 +41,7 @@ const GUIDE: Record<string, string> = {
   minutes: 'Minutes, draft and approved, with version numbers.', motions: 'Motions, including the final result and vote counts (result).',
   motion_versions: 'Every version of each motion’s text.',
   votes: 'One row per director per motion version. record_kind says what it is: binding_vote (confirmed at the meeting), written_consent (signed; signed_text is the exact text consented to), or advance_indication (a non-binding preference before the meeting, never counted). binding_vote holds the vote that counts; advance_indication holds the preference; choice is filled only for binding votes and consents.',
+  authority_records: 'Derived: every versioned authority record, in order, per motion. Each is an immutable receipt made when the motion’s authority became “Authority confirmed”: the initial-screen answers, every checklist value exactly as confirmed (with who confirmed it and when, and its signature), the rules applied, the calculated result (who approves, the threshold, the votes) and the one-line summary. superseded is true once a later record replaced it or the motion or its facts changed (superseded_at, superseded_reason); current marks the one in force.',
   motion_records: 'Derived, for successors: each decided motion with the final text it was decided on, the result, and every confirmed vote or signed consent (with the exact text signed). Advance indications are never in the tally; two counts describe them on the final version: outstanding_unconfirmed_indications (a preference given before the meeting by a director who never cast a confirmed vote) and historical_indications_superseded_by_confirmed_votes (a preference given before the meeting by a director who then cast a confirmed vote, which replaced it). Indications on earlier versions are in votes only.',
   ballots: 'Secret-ballot choices, deliberately not linked to voters.', ballot_turnout: 'Who returned a secret ballot (not how they voted).',
   recusals: 'Directors who stepped aside from a vote.', decisions: 'The decision log. superseded_by points to the decision that replaced it. provenance says where each entry comes from: motion (decided on a motion recorded in Boardroom), minutes (recorded in approved minutes; minutes_id), source_excerpt (a quoted source), or historical_unattached ("Historical entry — original record not attached": entered without its motion, minutes or a source excerpt; missing paperwork does not by itself make a decision invalid). original_record_attached is false for those.',
@@ -122,6 +123,7 @@ export async function GET(req: Request) {
   }
   // Votes: explicit labels, so an advance indication can never be read as a vote.
   out.votes = classifyVotes(((out.votes as any[]) ?? []), ((out.motions as any[]) ?? []));
+  out.authority_records = authorityRecords(((out.motions as any[]) ?? []));
   out.motion_records = motionRecords({ motions: (out.motions as any[]) ?? [], motion_versions: (out.motion_versions as any[]) ?? [], votes: out.votes as any[], people: (out.people as any[]) ?? [] });
   const decs = ((out.decisions as any[]) ?? []) as Dec[];
   out.decisions_in_force = groupInForce(decs).map((g) => ({

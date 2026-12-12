@@ -2,9 +2,10 @@ import { describe, expect, test } from 'vitest';
 import { decisionOf, runPreflight, OPEN_COMMITMENT_HEADLINE, type Category, type Preflight } from './preflight';
 import { gateTransition, preflightInputFromMotion, type MotionContext, type Transition } from './gate';
 import { commitment, unplacedFigures } from './numbers';
-import { disciplineInText } from './elements';
+import { disciplineInText, motionSubject } from './elements';
 import { DEMO_RULES } from './demo/oakValleyRules';
 import { confirmAllFacts } from './facts';
+import { screenFactValues } from './screen';
 
 /**
  * Round 8 review. Two cases still got a green "Authority clear":
@@ -24,7 +25,7 @@ const pf = (category: Category, title: string, body: string, extra: Record<strin
   runPreflight({ category, method: 'roll_call', inOffice: 9, ...CA, subject: [title, body].filter(Boolean).join('. '), title, ...extra } as any, RULES);
 const who = (p: ReturnType<typeof pf>) => decisionOf(p).decider;
 const CTX: MotionContext = { inOffice: 9, interested: 0, state: 'CA', entity_form: 'ca_mutual_benefit', directorNames: ['Pat Rivera', 'Riley Chen'] };
-const serverPf = (m: { category: Category; title: string; body: string; amount_cents?: number | null }): Preflight =>
+const serverPf = (m: { category: Category; title: string; body: string; amount_cents?: number | null; params?: Record<string, unknown> }): Preflight =>
   runPreflight(preflightInputFromMotion({ method: 'roll_call', amount_cents: null, params: {}, ...m }, CTX), RULES as any);
 const unplacedMessages = (t: string) => unplacedFigures(t).map((d) => d.message);
 const REFUSED: Transition[] = ['open', 'consent', 'ballot', 'record_room', 'record_floor', 'close'];
@@ -96,7 +97,9 @@ describe('Issue 1: a cap with a carve-out is not a maximum', () => {
     expect(gateTransition('connector', p, null).outcome).toBe('report');
     const okM = { category: 'spend' as Category, title: 'Contract', body: `${CAP}, including permit fees.`, amount_cents: 750000 };
     // Round 8: the gate also requires the contract facts confirmed ("Authority confirmed").
-    const ok = runPreflight(preflightInputFromMotion({ method: 'roll_call', ...okM, params: { facts: confirmAllFacts(serverPf(okM)) } }, CTX), RULES as any);
+    // Round 10: and the initial screen answered first.
+    const okS = { ...okM, params: { fact_values: screenFactValues(serverPf(okM), motionSubject(okM.title, okM.body)) } };
+    const ok = runPreflight(preflightInputFromMotion({ method: 'roll_call', ...okS, params: { ...okS.params, facts: confirmAllFacts(serverPf(okS)) } }, CTX), RULES as any);
     expect(gateTransition('open', ok, { status: 'draft', restricted: false }).ok).toBe(true);
   });
 });

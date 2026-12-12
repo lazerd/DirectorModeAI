@@ -16,7 +16,17 @@ import { splitSentences } from './text';
 
 export type YesNo = 'yes' | 'no';
 /** The proposer's answers to the borrowing questions (stored on the motion as params.borrowing). */
-export type BorrowingFacts = { existing_line?: YesNo | null; ordinary?: YesNo | null; outstanding_cents?: number | null; after_cents?: number | null };
+export type BorrowingFacts = { existing_line?: YesNo | null; ordinary?: YesNo | null; outstanding_cents?: number | null; after_cents?: number | null;
+  /**
+   * Round 10: the lender's fees, an explicit selection (never inferred from silence): none, paid separately, added to
+   * the principal (fees_cents), or not known yet. "None stated" is never zero; an unknown amount is Needs review.
+   */
+  fees?: FeeChoice | null; fees_cents?: number | null };
+export type FeeChoice = 'none' | 'separate' | 'financed' | 'unknown';
+export const FEE_CHOICES: { value: FeeChoice; label: string }[] = [
+  { value: 'none', label: 'No fees' }, { value: 'separate', label: 'Fees paid separately (not borrowed)' },
+  { value: 'financed', label: 'Fees added to the principal' }, { value: 'unknown', label: 'Not known yet' },
+];
 export type OperatingLineException = { kind: 'operating_line'; cap_cents: number; purpose: string };
 
 export const BORROWING_QUESTIONS = {
@@ -24,6 +34,7 @@ export const BORROWING_QUESTIONS = {
   ordinary: 'Is the money for ordinary operating expenses (payroll, utilities, routine bills)?',
   outstanding_cents: 'How much is already outstanding on the line?',
   after_cents: 'What will the outstanding balance be after this draw?',
+  fees: 'Does the lender charge fees, and are they added to the principal?',
 } as const;
 export type BorrowingQuestion = keyof typeof BORROWING_QUESTIONS;
 
@@ -48,6 +59,8 @@ export type BorrowingCheck = {
   /** Round 8: the draw itself and the fees added to the principal; amount_cents (peak new principal) is their sum. */
   draw_cents?: number | null;
   financed_fees_cents?: number;
+  /** Round 10: the fee selection, what the wording says about fees, and whether their amount is still unknown. */
+  fees?: { choice: FeeChoice | null; word: 'financed' | 'financed_unknown' | 'separate' | null; said: string | null; unknown: boolean; cents: number };
 };
 
 /** The exception a borrowing rule carries: explicit params, or read from the verified quote ("except under an operating line of credit … ($100,000) outstanding"). */
@@ -126,6 +139,12 @@ export type TextBorrowing = {
    * are borrowed too, so they count toward what is outstanding. A fee paid separately is not.
    */
   financed: { cents: number; said: string }[];
+  /** Round 10: a fee the lender adds to the principal as a percent of the draw ("a 1% financed charge"). */
+  financedPct: { pct: number; said: string }[];
+  /** Round 10: the wording says fees are added to the principal but gives no amount ("customary closing costs… not yet known"). */
+  financedUnknown: string | null;
+  /** Round 10: the wording says the lender's fees are paid separately. */
+  separate: string | null;
 };
 /** A lender's fee, charge or cost. */
 const FEE_WORD = /\b(?:fees?|charges?|costs?|points?|premiums?|commissions?)\b/i;
@@ -146,6 +165,9 @@ export function borrowingFactsFromText(text: string): TextBorrowing {
   const draws: { cents: number; s: string }[] = [];
   const unplaced: string[] = [];
   const financed: { cents: number; said: string }[] = [];
+  const financedPct: { pct: number; said: string }[] = [];
+  let financedUnknown: string | null = null;
+  let separate: string | null = null;
   const strip = (x: string) => x.replace(/[.!?;]+$/, '');
   const add = (k: 'outstanding_cents' | 'after_cents', v: number, s: string) => {
     if (!all[k].includes(v)) all[k].push(v);
@@ -163,6 +185,16 @@ export function borrowingFactsFromText(text: string): TextBorrowing {
       else if (c && !o) { facts.ordinary = 'no'; said.ordinary = strip(s); }
     }
     if (ZERO_BALANCE.test(s) && (LINE.test(s) || BORROW_WORDS.test(s) || !OTHER_BALANCE.test(s))) add('outstanding_cents', 0, s);
+    // Round 10: what the wording says about the lender's fees, figure or not.
+    if (FEE_WORD.test(s)) {
+      const feeMoney = moneyInText(s).some((m) => !m.role && FEE_WORD.test(s.slice(m.end ?? 0, (m.end ?? 0) + 40)));
+      const pct = /(\d+(?:\.\d+)?)\s*(?:%|percent\b|per\s+cent\b)\s*(?:\w+\s+){0,3}?(?:fees?|charges?|costs?|points?|premiums?|commissions?)\b|\b(?:fees?|charges?|costs?|points?)\s+of\s+(\d+(?:\.\d+)?)\s*(?:%|percent\b)/i.exec(s);
+      if (PAID_SEPARATELY.test(s)) separate ??= strip(s);
+      else if (FINANCED.test(s) || /\bfinanced\s+(?:fees?|charges?|costs?)\b/i.test(s)) {
+        if (pct && !feeMoney) financedPct.push({ pct: Number(pct[1] ?? pct[2]), said: strip(s) });
+        else if (!feeMoney) financedUnknown ??= strip(s);
+      }
+    }
     for (const m of moneyInText(s)) {
       // A fee the lender adds to the principal is borrowed with the draw; one paid separately is neither.
       if (FEE_WORD.test(s.slice(m.end ?? 0, (m.end ?? 0) + 40)) && !m.role) {
@@ -178,7 +210,12 @@ export function borrowingFactsFromText(text: string): TextBorrowing {
   // Several draws named ("now and another … in March", "a second draw of"): all of them count toward what is outstanding at any time.
   const several = draws.length > 1 && draws.some((d) => DRAW_VERB.test(d.s) && MORE_DRAWS.test(d.s));
   amount = draws.length ? (several ? draws.reduce((a, d) => a + d.cents, 0) : draws[0].cents) : null;
-  return { facts, said, amount_cents: amount, draws: several ? draws.map((d) => d.cents) : [], all, unplaced, financed };
+  // "The lender adds its closing costs to the balance. The amount is not yet known." is unknown even if a later sentence restates it.
+  if (financedUnknown == null && financed.length === 0 && financedPct.length === 0) {
+    const t = sentences(text).find((x) => FEE_WORD.test(x) && (FINANCED.test(x) || /\bfinanced\s+(?:fees?|charges?|costs?)\b/i.test(x)) && !PAID_SEPARATELY.test(x));
+    if (t) financedUnknown = strip(t);
+  }
+  return { facts, said, amount_cents: amount, draws: several ? draws.map((d) => d.cents) : [], all, unplaced, financed, financedPct, financedUnknown, separate };
 }
 
 /** Normalize the borrowing answers sent from a form or stored on a motion. */
@@ -192,6 +229,8 @@ export function cleanBorrowing(raw: unknown): BorrowingFacts {
   if (yn(r.ordinary)) out.ordinary = yn(r.ordinary);
   if (money(r.outstanding_cents) != null) out.outstanding_cents = money(r.outstanding_cents);
   if (money(r.after_cents) != null) out.after_cents = money(r.after_cents);
+  if (['none', 'separate', 'financed', 'unknown'].includes(r.fees)) out.fees = r.fees;
+  if (out.fees === 'financed' && money(r.fees_cents) != null) out.fees_cents = money(r.fees_cents);
   return out;
 }
 
@@ -209,6 +248,7 @@ const FACT_WORDS: Record<BorrowingQuestion, string> = {
   ordinary: 'whether it pays for ordinary operating expenses',
   outstanding_cents: 'how much is already outstanding',
   after_cents: 'the balance after the draw',
+  fees: 'whether the lender’s fees are added to the principal, and how much',
 };
 const yesNoText: Record<'existing_line' | 'ordinary', Record<YesNo, string>> = {
   existing_line: { yes: 'a draw on an existing operating line of credit', no: 'not a draw on an existing operating line of credit' },
@@ -229,11 +269,29 @@ export function borrowingCheck(input: { text: string; amount_cents?: number | nu
   const drawn = input.amount_cents != null && fromText.draws.length > 1 && fromText.draws.includes(input.amount_cents) ? Math.max(input.amount_cents, fromText.amount_cents ?? 0)
     : input.amount_cents ?? fromText.amount_cents ?? null;
   // Fees added to the principal are borrowed too: the principal the draw puts outstanding is draw + financed fees
-  // (unless the amount field already includes them).
-  const fees = fromText.financed.reduce((a, f) => a + f.cents, 0);
-  const amount = drawn == null ? (fees || null) : fees && fromText.amount_cents != null && drawn === fromText.amount_cents + fees ? drawn : drawn + fees;
+  // (unless the amount field already includes them). Round 10: a percent fee is figured on the draw.
+  const pctFees = drawn != null ? fromText.financedPct.reduce((a, f) => a + Math.round((drawn * f.pct) / 100), 0) : 0;
+  const wordFees = fromText.financed.reduce((a, f) => a + f.cents, 0) + pctFees;
   const conflicts: string[] = [];
   const notes: string[] = [];
+  // Round 10: the fees are an explicit selection. The wording proposes; the answer must agree with it; silence is not zero.
+  const wordFeeKind: 'financed' | 'financed_unknown' | 'separate' | null = wordFees || fromText.financedPct.length ? 'financed' : fromText.financedUnknown ? 'financed_unknown' : fromText.separate ? 'separate' : null;
+  const wordFeeSaid = fromText.financed[0]?.said ?? fromText.financedPct[0]?.said ?? fromText.financedUnknown ?? fromText.separate ?? null;
+  const fc = ans.fees ?? null;
+  let fees = wordFees;
+  let feesUnknown = wordFeeKind === 'financed_unknown' || (wordFeeKind === 'financed' && drawn == null && fromText.financedPct.length > 0);
+  if (fc === 'none' || fc === 'separate') {
+    if (wordFeeKind === 'financed' || wordFeeKind === 'financed_unknown') conflicts.push(`The motion says “${wordFeeSaid}.” The fee answer says ${fc === 'none' ? 'there are no fees' : 'the fees are paid separately'}. Correct one before proceeding.`);
+    else if (fc === 'none' && wordFeeKind === 'separate') conflicts.push(`The motion says “${wordFeeSaid}.” The fee answer says there are no fees. Correct one before proceeding.`);
+  } else if (fc === 'financed') {
+    const entered = ans.fees_cents ?? null;
+    if (wordFeeKind === 'separate') conflicts.push(`The motion says “${wordFeeSaid}.” The fee answer says the fees are added to the principal. Correct one before proceeding.`);
+    else if (wordFeeKind === 'financed_unknown' && entered != null) conflicts.push(`The motion says the fees are added to the principal but their amount isn’t known (“${wordFeeSaid}”). The fee answer says ${fmtUsd(entered)}. Put the amount in the wording, or answer “Not known yet”.`);
+    else if (wordFeeKind === 'financed' && entered != null && entered !== wordFees && !feesUnknown) conflicts.push(`The motion’s financed fees come to ${fmtUsd(wordFees)}. The fee answer says ${fmtUsd(entered)}. Correct one before proceeding.`);
+    else if (wordFeeKind == null && entered != null) fees = entered;
+    if (entered == null && wordFeeKind !== 'financed') feesUnknown = true;
+  } else if (fc === 'unknown') feesUnknown = true;
+  const amount = drawn == null ? (fees || null) : fees && fromText.amount_cents != null && drawn === fromText.amount_cents + fees ? drawn : drawn + fees;
   if (fees && drawn != null) notes.push(`The lender adds ${joinAnd(fromText.financed.map((f) => fmtUsd(f.cents)))} in fees to the principal, so the draw puts ${fmtUsd(amount!)} of principal outstanding (${fmtUsd(amount! - fees)} drawn + ${fmtUsd(fees)} financed fees).`);
   if (fromText.draws.length > 1) notes.push(`The motion names ${fromText.draws.length} draws (${joinAnd(fromText.draws.map(fmtUsd))}); together they are ${fmtUsd(fromText.draws.reduce((a, b) => a + b, 0))} outstanding at once.`);
   const merge = <T extends YesNo>(k: 'existing_line' | 'ordinary', show: (v: T) => string): Fact<T> => {
@@ -299,7 +357,8 @@ export function borrowingCheck(input: { text: string; amount_cents?: number | nu
     outstanding = { value: null, from: null };
   }
   let after = mergeNum('after_cents');
-  if (after.value == null && after.from == null && outstanding.value != null && amount != null) after = { value: outstanding.value + amount, from: 'computed' };
+  // Fees not known yet: the balance after the draw isn't either (round 10: never computed as if they were zero).
+  if (after.value == null && after.from == null && outstanding.value != null && amount != null && !feesUnknown) after = { value: outstanding.value + amount, from: 'computed' };
   else if (after.value != null && outstanding.value != null && amount != null && after.value !== outstanding.value + amount) {
     conflicts.push(end(`${fmtUsd(outstanding.value)} already outstanding plus this ${fmtUsd(amount)} draw is ${fmtUsd(outstanding.value + amount)}, but the balance after the draw is given as ${fmtUsd(after.value)}. ${over(outstanding.value + amount) !== over(after.value) ? 'This changes who can approve the draw. ' : ''}Correct one before proceeding.`));
   }
@@ -317,10 +376,14 @@ export function borrowingCheck(input: { text: string; amount_cents?: number | nu
   if (existing.value == null) missing.push('existing_line');
   if (ordinary.value == null) missing.push('ordinary');
   if (after.value == null && !isOver) { if (outstanding.value == null) missing.push('outstanding_cents'); missing.push('after_cents'); }
+  // Round 10: fees whose amount isn't known keep the draw unsettled. (The selection itself is always asked: the
+  // borrowing facts can't be confirmed until someone picks one; see facts.ts borrowingFacts.)
+  if (feesUnknown && !isOver && !missing.includes('fees')) missing.push('fees');
 
   const rule6 = `${cite ? `${cite} ` : 'The bylaws '}let${cite ? 's' : ''} the board borrow without the members only under an operating line of credit for ${ex.purpose}, up to ${cap} outstanding at any time.`;
   const facts = { existing_line: existing, ordinary, outstanding_cents: outstanding, after_cents: after };
-  const base = { cap_cents: ex.cap_cents, ref, amount_cents: amount, facts, missing, reasons, conflicts, draw_cents: drawn, financed_fees_cents: fees };
+  const base = { cap_cents: ex.cap_cents, ref, amount_cents: amount, facts, missing, reasons, conflicts, draw_cents: drawn, financed_fees_cents: fees,
+    fees: { choice: fc, word: wordFeeKind, said: wordFeeSaid, unknown: feesUnknown, cents: fees } };
   if (conflicts.length) return { ...base, result: 'conflict', headline: 'Not settled: the motion and the borrowing answers disagree', message: `${conflicts.join(' ')} ${rule6}` };
   if (reasons.length) {
     return { ...base, result: 'outside', headline: 'Outside the operating-line exception',

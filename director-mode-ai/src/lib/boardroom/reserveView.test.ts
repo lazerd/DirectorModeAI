@@ -71,6 +71,10 @@ test('the demo plan needs no options: one row, within the floor', () => {
   const r = fundingComparison(demoPlan, monthly, { assessment: null, borrowing: null });
   expect(r).toHaveLength(1);
   expect(r[0].status).toBe('within');
+  // Round 9: interest accrues monthly on the dated cash flows (work with no payment month dated July), so the
+  // lowest annual close is $161,977.35 in 2034 (was $162,375 with year-start interest). Still no options.
+  expect(r[0].annualLow).toBe($(161977.35));
+  expect(r[0].annualLowYear).toBe(2034);
   // Round 7: never an unqualified "Within floor"; the green result names what was checked and over what span.
   expect(r[0].statusLabel).toBe('Passes modeled checks');
   expect(r[0].statusText).toBe(`Every year end ${r[0].annualHorizon} and every month ${r[0].monthHorizon} at or above the floor`);
@@ -144,16 +148,24 @@ describe('round 6: the $400,000 quote, paid March 2027 or March 2028', () => {
 
   test('the combined member cost has no doubled sign', () => {
     const row = mar27.rows.find((r) => r.id === 'assessment_and_contribution')!;
-    expect(row.memberCost).toBe('$283 once per membership, then $75 more a year per membership');
+    // Round 9: re-sized on monthly interest over dated cash flows ($283 and $75 under the old year-start interest).
+    expect(row.memberCost).toBe('$294 once per membership, then $75 more a year per membership');
     for (const r of [...mar28.rows, ...mar27.rows]) expect(r.memberCost).not.toMatch(/\+\s*\+|\+ \$/);
   });
 
   test('first modeled payment (assumed month) is kept apart from the first confirmed payment month', () => {
+    // Round 9: work with no payment month is dated July, so with the courts paid March 2028 they come first
+    // (one name). Paid September 2028, the 2028 parking reseal (July, assumed) is modeled ahead of them.
     const b = mar28.p.options.find((o) => o.id === 'assessment')!;
-    const t = assessmentTiming(b.rows, timing);
-    expect(t.modeled).toMatchObject({ name: 'Parking lot reseal & stripe', label: 'January 2028', assumed: true });
-    expect(t.first).toMatchObject({ name: 'Courts 1–8 acrylic resurfacing', label: 'March 2028' });
-    expect(t.text).toBe('in January 2027, ahead of the first modeled payment, Parking lot reseal & stripe in January 2028 (month assumed). First confirmed payment month: March 2028, Courts 1–8 acrylic resurfacing');
+    const t28 = assessmentTiming(b.rows, timing);
+    expect(t28.modeled).toBeUndefined();
+    expect(t28.text).toBe('in January 2027, ahead of the first scheduled payment, Courts 1–8 acrylic resurfacing in March 2028');
+    const sep28 = run({ year: 2028, month: 9 });
+    const bs = sep28.p.options.find((o) => o.id === 'assessment')!;
+    const t = assessmentTiming(bs.rows, timing);
+    expect(t.modeled).toMatchObject({ name: 'Parking lot reseal & stripe', label: 'July 2028', assumed: true });
+    expect(t.first).toMatchObject({ name: 'Courts 1–8 acrylic resurfacing', label: 'September 2028' });
+    expect(t.text).toBe('in January 2027, ahead of the first modeled payment, Parking lot reseal & stripe in July 2028 (month assumed). First confirmed payment month: September 2028, Courts 1–8 acrylic resurfacing');
     // March 2027: the courts are the first payment in every sense, so there is one name.
     const b27 = mar27.p.options.find((o) => o.id === 'assessment')!;
     expect(assessmentTiming(b27.rows, timing).modeled).toBeUndefined();

@@ -23,16 +23,24 @@ import type { BorrowingCheck } from './borrowing';
 import { disciplineParties, leaseTerms, VOTING_UNIT, type LeaseTerm } from './elements';
 import { fmtMonths, figures, splitSentences } from './text';
 
-export type FactKind = 'contract' | 'dues' | 'borrowing' | 'lease' | 'discipline' | 'election' | 'interest';
-export const FACT_KINDS: FactKind[] = ['contract', 'dues', 'borrowing', 'lease', 'discipline', 'election', 'interest'];
+export type FactKind = 'screen' | 'contract' | 'dues' | 'borrowing' | 'lease' | 'discipline' | 'election' | 'interest';
+/** Round 10: 'screen' is the mandatory initial screen (screen.ts): six questions every motion answers first. */
+export const FACT_KINDS: FactKind[] = ['screen', 'contract', 'dues', 'borrowing', 'lease', 'discipline', 'election', 'interest'];
 export const FACT_TITLES: Record<FactKind, string> = {
-  contract: 'Contract or spending', dues: 'Dues', borrowing: 'Borrowing', lease: 'Lease or real property',
+  screen: 'What this proposal involves', contract: 'Contract or spending', dues: 'Dues', borrowing: 'Borrowing', lease: 'Lease or real property',
   discipline: 'Discipline', election: 'Election and voting', interest: 'Interested director',
 };
 
 export type FactValue = string | number | null;
 /** A fact a person can enter where the wording doesn't say: money (cents), yes/no, or text. */
-export type FactInput = { kind: 'money' | 'yesno' | 'text'; question: string };
+export type FactInput = { kind: 'money' | 'yesno' | 'text' | 'choice'; question: string;
+  /** For 'choice': the options, value and label ("yes"/"Yes", "unsure"/"Unsure"). */
+  options?: { value: string; label: string }[];
+  /** The value a parser or Classify suggests (shown as a suggestion, never applied by itself). */
+  suggested?: string | null;
+  /** For 'choice': the key the answer is stored under, when it isn't the item's own key. */
+  store?: string;
+};
 export type FactItem = {
   key: string;
   label: string;
@@ -41,6 +49,8 @@ export type FactItem = {
   from: 'wording' | 'field' | 'ai' | 'answer' | 'person' | 'rule' | 'computed' | null;
   /** Nothing settles it yet: blocks confirmation. */
   unknown?: boolean;
+  /** Round 10: waiting for a person's answer (not unknown, just not answered yet): blocks confirmation, "Likely decision maker". */
+  pending?: boolean;
   /** The calculated result the authority test uses. */
   result?: boolean;
   /** A person may fill this in (only while the wording leaves it open). */
@@ -56,6 +66,8 @@ export type FactGroup = {
   unknown: string[];
   /** Sources that disagree about these facts (Classify vs the calculation). Any one means Needs review. */
   disputes: string[];
+  /** Round 10: answers a person still has to give. Any one keeps the group from being confirmed (not Needs review). */
+  pending: string[];
   /** Over the wording and every value shown: a confirmation counts only for exactly these facts. */
   sig: string;
   confirmed: boolean;
@@ -131,13 +143,40 @@ export function factSignature(kind: FactKind, basis: string, items: FactItem[]):
   return `f${h.toString(16)}${src.length.toString(16)}`;
 }
 
-function finish(kind: FactKind, basis: string, items: FactItem[], result: string | null, conf: FactConfirmations | null | undefined, disputes: string[] = [], extra: Partial<FactGroup> = {}): FactGroup {
+export function finish(kind: FactKind, basis: string, items: FactItem[], result: string | null, conf: FactConfirmations | null | undefined, disputes: string[] = [], extra: Partial<FactGroup> = {}): FactGroup {
   const sig = factSignature(kind, basis, items);
   const c = conf?.[kind];
   const unknown = items.filter((i) => i.unknown).map((i) => `${FACT_TITLES[kind]}: ${i.label} — ${i.text}`);
-  const confirmed = !!c && c.sig === sig && !unknown.length && !disputes.length;
-  return { kind, title: FACT_TITLES[kind], items, result, unknown, disputes, sig, confirmed, by: confirmed ? c!.by ?? null : null, at: confirmed ? c!.at ?? null : null, ...extra };
+  const pending = items.filter((i) => i.pending && !i.unknown).map((i) => `${FACT_TITLES[kind]}: ${i.label} — ${i.text}`);
+  const confirmed = !!c && c.sig === sig && !unknown.length && !disputes.length && !pending.length;
+  return { kind, title: FACT_TITLES[kind], items, result, unknown, disputes, pending, sig, confirmed, by: confirmed ? c!.by ?? null : null, at: confirmed ? c!.at ?? null : null, ...extra };
 }
+/**
+ * Round 10: sign a group over the whole material record, not just the wording: the amount and dues fields
+ * too, so changing a confirmed amount to a wrong one lapses the visible confirmation at once (the nested panel
+ * never keeps showing an earlier signature beside "Needs review").
+ */
+export function resignGroup(g: FactGroup, basis: string, conf: FactConfirmations | null | undefined): FactGroup {
+  const sig = factSignature(g.kind, basis, g.items);
+  const c = conf?.[g.kind];
+  const confirmed = !!c && c.sig === sig && !g.unknown.length && !g.disputes.length && !g.pending.length;
+  return { ...g, sig, confirmed, by: confirmed ? c!.by ?? null : null, at: confirmed ? c!.at ?? null : null };
+}
+/** Months as a term: "6 years", "5 years and 1 day", "4 years and 3 months". */
+export function fmtTerm(m: number): string {
+  const whole = Math.floor(m + 1e-9);
+  const days = Math.round((m - whole) * 30.4375);
+  if (!days) return fmtMonths(whole);
+  return `${whole ? `${fmtMonths(whole)} and ` : ''}${days} day${days === 1 ? '' : 's'}`;
+}
+const fmtDate = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+const addTerm = (iso: string, months: number) => {
+  const d = new Date(`${iso}T00:00:00Z`);
+  const whole = Math.floor(months + 1e-9);
+  const days = Math.round((months - whole) * 30.4375);
+  const e = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + whole, d.getUTCDate() + days));
+  return e.toISOString().slice(0, 10);
+};
 const yes = (v: FactValue | undefined) => v === 'yes' ? true : v === 'no' ? false : null;
 const cap1 = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
@@ -148,7 +187,7 @@ const cap1 = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
  * authority is "Needs review" until the wording is changed or the entry removed.
  */
 /** The wording says a cost has no maximum: "no ceiling", "without any cap", "uncapped", "unlimited", "not capped". */
-export const NO_CEILING = /\b(?:no|without\s+(?:a|any)?|with\s+no)\s*(?:(?:upper|dollar|spending|overall)\s+)?(?:cap|ceiling|limit|maximum|max)\b(?!\s+(?:of|at)\s+\$)|\b(?:uncapped|unlimited|unlimitedly|open[- ]ended|whatever\s+(?:it|they)\s+costs?)\b|\bnot\s+(?:be\s+)?(?:capped|limited)\b|\bhowever\s+much\b/i;
+export const NO_CEILING = /\b(?:no|without\s+(?:a|any)?|with\s+no)\s*(?:(?:upper|dollar|spending|overall)\s+)?(?:cap|ceiling|limit|maximum|max)\b(?!\s+(?:of|at)\s+\$)|\b(?:uncapped|unlimited|unlimitedly|open[- ]ended|whatever\s+(?:it|they)\s+costs?)\b|\bnot\s+(?:be\s+)?(?:capped|limited)\b|\bhowever\s+much\b|\b(?:reimburs\w*|paid|covered|refunded)\s+in\s+full\b|\bfull\s+reimbursement\b/i;
 /** The sentence holding `phrase` and the one after it (where "They will be reimbursed with no ceiling" usually sits). */
 function aroundPhrase(text: string, phrase: string): string {
   const ss = splitSentences(text);
@@ -229,7 +268,11 @@ export function contractOpenSettled(c: Commitment, v: Record<string, FactValue> 
   return !(a.openEnded && a.openCap == null);
 }
 
-export function contractFacts(x: { text: string; c: Commitment; amount_cents: number | null; limit_cents: number | null; values?: Record<string, FactValue>; conf?: FactConfirmations | null; ai_amount_cents?: number | null; totalOverride?: { cents: number; how: string } | null }): FactGroup {
+/** Round 10: the screen's answer to "a director, officer, or their family or business receiving a financial benefit?", shown in every vendor commitment's checklist. */
+export type InterestAnswer = { answer: 'yes' | 'no' | 'unsure' | null; who?: string | null };
+/** Round 10: ClubMode's reading of "N things at $X each", shown (and confirmed) inside the contract facts: one calculation, one confirmation. */
+export type EachReading = { phrase: string; count: number; each_cents: number; total_cents: number };
+export function contractFacts(x: { text: string; c: Commitment; amount_cents: number | null; limit_cents: number | null; values?: Record<string, FactValue>; conf?: FactConfirmations | null; ai_amount_cents?: number | null; totalOverride?: { cents: number; how: string } | null; interest?: InterestAnswer | null; reading?: EachReading | null }): FactGroup {
   const c0 = x.c;
   // Round 9: an entry that contradicts the wording is not applied; it is a dispute.
   const checked = contractValuesFor(x.text, c0, x.values);
@@ -239,6 +282,14 @@ export function contractFacts(x: { text: string; c: Commitment; amount_cents: nu
   const initial = c.initial ?? (c.renewals?.length ? null : c0.total) ?? null;
   const initialCents = initial ?? x.amount_cents;
   items.push({ key: 'initial', label: 'Initial price', text: initialCents != null ? fmtUsd(initialCents) : 'Not stated', from: initial != null ? 'wording' : x.amount_cents != null ? 'field' : null, unknown: initialCents == null });
+  if (x.reading) items.push({ key: 'reading', label: `ClubMode’s reading of “${x.reading.phrase}”`, text: `${x.reading.count} × ${fmtUsd(x.reading.each_cents)} = ${fmtUsd(x.reading.total_cents)} (confirming these facts confirms this reading)`, from: 'computed' });
+  // Round 10: every vendor commitment asks about a director's or officer's financial interest, whatever the parser found.
+  if (x.interest !== undefined) {
+    const a = x.interest?.answer ?? null;
+    items.push({ key: 'interest', label: 'A director or officer (or their family or business) benefits financially', from: a ? 'person' : null,
+      text: a === 'yes' ? `Yes${x.interest?.who ? `: ${x.interest.who}` : ''}. Each interested director is identified and recused (Interested director facts)` : a === 'no' ? 'No (answered on the initial screen)' : a === 'unsure' ? 'Unsure: needs review before anyone relies on who decides' : 'Not answered: answer the initial screen question about a director’s or officer’s financial benefit',
+      unknown: a === 'unsure', pending: a == null });
+  }
   // Renewals and extensions.
   const rs = c.renewals ?? [];
   if (!rs.length) items.push({ key: 'renewals', label: 'Renewals the club can’t cancel', text: 'None stated', from: 'wording' });
@@ -264,7 +315,7 @@ export function contractFacts(x: { text: string; c: Commitment; amount_cents: nu
       ...(!capped && (!uncapped || raw != null) ? { input: { kind: 'money' as const, question: 'Most the club could pay for the costs outside the price ($)' } } : {}) });
   }
   // The maximum unavoidable obligation.
-  const open = (c.openEnded && c.openCap == null) || items.some((i) => i.unknown && i.key !== 'max');
+  const open = (c.openEnded && c.openCap == null) || items.some((i) => i.unknown && i.key !== 'max' && i.key !== 'interest');
   const max = open ? null : x.totalOverride ? x.totalOverride.cents : Math.max(c.total ?? 0, x.amount_cents ?? 0) || null;
   items.push({ key: 'max', label: 'Maximum total obligation', text: max != null ? `${fmtUsd(max)}${x.totalOverride ? ` (${x.totalOverride.how})` : c.how ? ` (${c.how})` : ''}` : 'Unknown until the facts above are settled', from: 'computed', unknown: max == null, result: true });
   const disputes: string[] = [...checked.disputes];
@@ -299,10 +350,18 @@ export function duesFacts(x: { text: string; dues: DuesAnalysis; timeline: DuesT
   } else if (x.field_pct != null) {
     items.push({ key: 'changes', label: 'Change this fiscal year', text: `${fmtPct(x.field_pct)} (the dues field; the wording states no figure)`, from: 'field' });
   }
-  items.push({ key: 'pct', label: 'Cumulative increase from the fiscal-year opening', text: pct != null ? fmtPct(pct) : 'Unknown', from: 'computed', unknown: pct == null, result: true });
+  // Round 10: the calculation base, whenever one class changes more than once in the year.
+  const pctParts = (x.dues.regularFy?.parts ?? []).filter((c) => !t);
+  if (pctParts.length > 1) {
+    const sum = pctParts.map((c) => c.raw).join(' + ');
+    items.push({ key: 'base', label: 'How the changes combine (calculation base)', from: x.dues.base ? 'wording' : 'rule',
+      text: x.dues.base === 'opening' ? `Each change is a percent of the fiscal-year opening dues, so they add (${sum})` : x.dues.base === 'compounded' ? 'Each change applies to the dues in effect before it (compounded), as the motion says' : 'Compounded: each change applies to the dues in effect before it (the motion doesn’t say; if each is a percent of the opening dues, say so in the wording)' });
+  }
+  items.push({ key: 'pct', label: cls === 'associate' ? 'Associate Memberships: cumulative change from the fiscal-year opening' : 'Regular Memberships: cumulative increase from the fiscal-year opening', text: pct != null ? fmtPct(pct) : 'Unknown', from: 'computed', unknown: pct == null, result: true });
   // Round 9: each membership class is reported on its own, never compounded with another class's change.
-  const other = t ? (t.otherClass ?? []) : x.dues.changes.some((c) => c.cls !== 'associate') ? x.dues.changes.filter((c) => c.cls === 'associate').map((c) => `${c.raw}${c.fy ? ` (fiscal ${c.fy})` : ''}`) : [];
-  if (other.length) items.push({ key: 'other_class', label: 'Associate Memberships (reported separately, not added to the Regular total)', text: other.join('; '), from: 'wording' });
+  // Round 10: on its own timeline, with its own calculated change.
+  const other = t ? (t.otherClass ?? []) : x.dues.changes.some((c) => c.cls !== 'associate') ? x.dues.changes.filter((c) => c.cls === 'associate').map((c) => `${c.raw}${/^\$/.test(c.raw) ? ` (${fmtPct(c.pct)})` : ''}${c.fy ? ` (fiscal ${c.fy})` : ''}`) : [];
+  if (other.length) items.push({ key: 'other_class', label: 'Associate Memberships: their own timeline (not added to the Regular total; the §3.3 limit names Regular Memberships)', text: `${other.join('; ')}${x.dues.associatePct != null && other.length > 1 ? `: ${fmtPct(x.dues.associatePct)} in the year` : ''}`, from: 'wording' });
   const disputes: string[] = [];
   if (x.ai_pct != null && pct != null && Math.abs(x.ai_pct - pct) > 0.006 && !x.dues.fieldMatches.some((m) => Math.abs(m - x.ai_pct!) < 0.006)) {
     disputes.push(`Classify with AI read a ${fmtPct(x.ai_pct)} dues change. ClubMode calculates ${fmtPct(pct)} from the fiscal-year opening. Correct the wording or the field so they agree before relying on who decides.`);
@@ -312,6 +371,24 @@ export function duesFacts(x: { text: string; dues: DuesAnalysis; timeline: DuesT
 
 /* ---------------- borrowing ---------------- */
 
+/**
+ * Round 10: the lender's fees are an explicit selection (no fees / paid separately / added to the principal, how
+ * much / not known yet). "None stated" is never zero: until someone selects, the borrowing facts can't be
+ * confirmed; an amount nobody knows is Needs review.
+ */
+function feeItem(b: BorrowingCheck): FactItem {
+  const f = b.fees;
+  const said = f?.said ? ` (the motion says: “${f.said}”)` : '';
+  const base = { key: 'fees', label: 'Lender’s fees (added to the principal?)' };
+  if (!f || f.choice == null) {
+    const hint = f?.word === 'financed' ? `the motion adds ${fmtUsd(f.cents)} to the principal` : f?.word === 'financed_unknown' ? 'the motion adds fees of an unknown amount to the principal' : f?.word === 'separate' ? 'the motion says they are paid separately' : 'the motion doesn’t say';
+    return { ...base, text: `Not selected yet: ${hint}${said}. Choose no fees, paid separately, added to the principal (how much) or not known yet`, from: null, pending: !f?.unknown, unknown: !!f?.unknown };
+  }
+  if (f.unknown) return { ...base, text: `Added to the principal, amount not known yet${said}: the peak principal can’t be tested`, from: f.choice ? 'person' : 'wording', unknown: true };
+  if (f.choice === 'none') return { ...base, text: 'No fees (selected)', from: 'person' };
+  if (f.choice === 'separate') return { ...base, text: 'Paid separately, not borrowed (selected)', from: 'person' };
+  return { ...base, text: `${fmtUsd(f.cents)} added to the principal${f.word ? said : ' (entered)'}`, from: f.word ? 'wording' : 'person' };
+}
 export function borrowingFacts(x: { text: string; b: BorrowingCheck; conf?: FactConfirmations | null }): FactGroup {
   const b = x.b;
   const f = b.facts;
@@ -322,7 +399,7 @@ export function borrowingFacts(x: { text: string; b: BorrowingCheck; conf?: Fact
     { key: 'ordinary', label: 'For ordinary operating expenses', text: yn(f.ordinary.value), from: f.ordinary.from === 'answer' ? 'answer' : 'wording', unknown: f.ordinary.value == null },
     { key: 'outstanding', label: 'Outstanding balance now', text: money(f.outstanding_cents.value), from: f.outstanding_cents.from === 'answer' ? 'answer' : f.outstanding_cents.from === 'ai' ? 'ai' : 'wording', unknown: f.outstanding_cents.value == null && b.result !== 'outside' },
     { key: 'draw', label: 'Draw', text: b.draw_cents != null ? fmtUsd(b.draw_cents) : b.amount_cents != null ? fmtUsd(b.amount_cents) : 'Unknown', from: 'wording', unknown: b.amount_cents == null },
-    { key: 'fees', label: 'Fees added to the principal', text: b.financed_fees_cents ? fmtUsd(b.financed_fees_cents) : 'None stated', from: 'wording' },
+    feeItem(b),
     { key: 'peak', label: 'Peak principal outstanding', text: f.after_cents.value != null ? fmtUsd(f.after_cents.value) : 'Unknown', from: 'computed', unknown: f.after_cents.value == null && b.result !== 'outside', result: true },
   ];
   const cap = fmtUsd(b.cap_cents);
@@ -344,17 +421,22 @@ export function leaseFacts(x: { text: string; terms: LeaseTerm[]; maxMonths: num
   const mandatory = t.mandatoryMonths + (t.unknownMonths && answer === false ? t.unknownMonths : 0);
   const optional = t.optionalMonths + (t.unknownMonths && answer === true ? t.unknownMonths : 0);
   const unavoidable = t.initialMonths + mandatory;
-  const m = (n: number) => (n ? fmtMonths(n) : 'None stated');
+  const m = (n: number) => (n ? fmtTerm(n) : 'None stated');
+  const tenant = t.tenantMonths ?? 0;
+  const dates = t.startISO && t.endISO ? ` (${fmtDate(t.startISO)} through ${fmtDate(t.endISO)})` : '';
   const items: FactItem[] = [
-    { key: 'initial', label: 'Initial term', text: t.initialMonths ? fmtMonths(t.initialMonths) : 'Not stated', from: 'wording', unknown: !t.initialMonths },
-    { key: 'mandatory', label: 'Extensions the club can’t end', text: m(mandatory), from: answer === false && t.unknownMonths ? 'person' : 'wording' },
+    { key: 'initial', label: 'Initial term', text: t.initialMonths ? `${fmtTerm(t.initialMonths)}${dates}` : 'Not stated', from: 'wording', unknown: !t.initialMonths },
+    { key: 'mandatory', label: 'Extensions the club can’t end', text: `${m(mandatory)}${tenant ? ` (including ${fmtTerm(tenant)} the tenant controls: the club can’t refuse them)` : ''}`, from: answer === false && t.unknownMonths ? 'person' : 'wording' },
     { key: 'optional', label: 'Renewal options and extensions the club may end', text: m(optional), from: answer === true && t.unknownMonths ? 'person' : 'wording' },
     { key: 'termination', label: 'Club’s right to terminate early', text: t.clubCanTerminate === false ? 'None' : t.clubCanTerminate === true ? 'Yes' : t.unknownMonths ? (answer == null ? `Unknown: ${fmtMonths(t.unknownMonths)} continue automatically and the motion doesn’t say whether the club can end them` : answer ? 'Yes (entered)' : 'None (entered)') : 'Not stated', from: answer != null ? 'person' : 'wording', unknown: unknownLeft,
       ...(t.unknownMonths || entered != null ? { input: { kind: 'yesno' as const, question: 'Can the club end the automatic extension without paying for it?' } } : {}) },
-    { key: 'unavoidable', label: 'Unavoidable term', text: unknownLeft ? 'Unknown until the termination right is settled' : fmtMonths(unavoidable), from: 'computed', unknown: unknownLeft, result: true },
+    { key: 'unavoidable', label: 'Unavoidable term', text: unknownLeft ? 'Unknown until the termination right is settled' : fmtTerm(unavoidable), from: 'computed', unknown: unknownLeft, result: true },
+    // Round 10: when the club gets the property back at the earliest, from the dates where the wording gives them.
+    { key: 'recover', label: 'Earliest the club can recover possession', text: unknownLeft ? 'Unknown until the termination right is settled' : t.startISO ? `${fmtDate(addTerm(t.startISO, unavoidable))} (${fmtTerm(unavoidable)} after ${fmtDate(t.startISO)})` : `${fmtTerm(unavoidable)} after the lease starts`, from: 'computed' },
   ];
   const lim = fmtMonths(x.maxMonths);
-  const result = unknownLeft ? `The unavoidable term is at least ${fmtMonths(unavoidable)}; the automatic extension decides whether it is longer than ${lim}.` : `Unavoidable term ${fmtMonths(unavoidable)}${optional ? ` (up to ${fmtMonths(unavoidable + optional)} with options)` : ''}, ${unavoidable > x.maxMonths ? 'longer than' : 'within'} the ${lim} the board may approve alone.`;
+  const longer = unavoidable - x.maxMonths > 1e-9;
+  const result = unknownLeft ? `The unavoidable term is at least ${fmtTerm(unavoidable)}; the automatic extension decides whether it is longer than ${lim}.` : `Unavoidable term ${fmtTerm(unavoidable)}${optional ? ` (up to ${fmtTerm(unavoidable + optional)} with options)` : ''}, ${longer ? `longer than the ${lim} the board may approve alone: member approval required` : `within the ${lim} the board may approve alone`}.`;
   return finish('lease', x.text, items, result, x.conf, leaseDispute ? [leaseDispute] : []);
 }
 
@@ -391,7 +473,7 @@ export function disciplineFacts(x: { text: string; values?: Record<string, FactV
 
 /* ---------------- election and voting ---------------- */
 
-const INDEPENDENT_YES = /\b(?:each|every)\s+ballot\s+(?:counts?|is\s+counted|will\s+count|will\s+be\s+counted)\s+(?:separately|independently|individually|as\s+(?:a\s+)?(?:full|separate|whole)\s+vote)|\bcounted\s+(?:separately|independently|individually)\b|\b(?:one|a\s+full)\s+vote\s+(?:per|for\s+each|each)\s+(?:adult|person|individual)\b/i;
+const INDEPENDENT_YES = /\b(?:each|every)\s+ballot\s+(?:counts?|is\s+counted|will\s+count|will\s+be\s+counted)\s+(?:separately|independently|individually|as\s+(?:a\s+)?(?:full|separate|whole)\s+vote)|\bcounted\s+(?:separately|independently|individually)\b|\b(?:one|a\s+full)\s+vote\s+(?:per|for\s+each|each)\s+(?:adult|person|individual)\b|\b(?:every|each|all)\s+(?:returned\s+)?ballots?\s+(?:shall|will|is\s+to|are\s+to|must)\s+be\s+(?:added|counted|included|tallied)\b|\bincluding\s+multiple\s+(?:returns|ballots)\b|\bmultiple\s+(?:returns|ballots)\s+(?:under|from)\s+(?:one|a\s+single|the\s+same)\s+membership\s+(?:are|will\s+be|shall\s+be)\s+(?:counted|added|included)/i;
 const INDEPENDENT_NO = /\b(?:together|combined|jointly|split|share|shared|fraction\w*|divid\w*|half)\b[^.;]{0,50}\b(?:one|the\s+membership['’]s|a\s+single|its)\s+vote\b|\b(?:one|a\s+single)\s+(?:combined\s+)?vote\s+per\s+membership\s+(?:still|continues|remains)\b|\bstill\s+(?:count|counts)\s+as\s+(?:one|a\s+single)\s+vote\b/i;
 /** Does the wording change the voting unit (a counted ballot per adult instead of per membership)? */
 export function votingUnitChange(text: string): { phrase: string; independent: boolean | null } | null {
@@ -400,8 +482,20 @@ export function votingUnitChange(text: string): { phrase: string; independent: b
   return { phrase: m[0].trim(), independent: INDEPENDENT_NO.test(text) ? false : INDEPENDENT_YES.test(text) ? true : null };
 }
 
-export function electionFacts(x: { text: string; change: { phrase: string; independent: boolean | null }; unitText: string; ref: string | null; values?: Record<string, FactValue>; conf?: FactConfirmations | null }): FactGroup {
+export function electionFacts(x: { text: string; change: { phrase: string; independent: boolean | null }; unitText: string; ref: string | null; values?: Record<string, FactValue>; conf?: FactConfirmations | null; general?: boolean }): FactGroup {
   const answer = yes(x.values?.independent);
+  if (x.general) {
+    // Round 10: an election-related motion that doesn't state a new voting unit still establishes how many
+    // independently counted votes each membership gets, before anyone relies on "ballot administration".
+    const items: FactItem[] = [
+      { key: 'unit', label: 'Voting unit in the bylaws', text: `${x.unitText}${x.ref ? ` (${x.ref})` : ''}`, from: 'rule' },
+      { key: 'proposed', label: 'What the motion does', text: `“${x.change.phrase}”`, from: 'wording' },
+      { key: 'independent', label: 'Independently counted votes per membership', text: answer === true ? 'More than one: some memberships could have several votes counted' : answer === false ? 'One per membership, as the bylaws give' : 'Not answered: how many votes can each membership have counted?', from: answer != null ? 'person' : null, pending: answer == null,
+        input: { kind: 'yesno' as const, question: 'Could any membership have more than one vote counted (a ballot per adult, several returns under one membership)?' } },
+    ];
+    const result = answer === true ? 'Changes the voting unit: a voting-rights change only the members can approve.' : answer === false ? 'The voting unit is unchanged: one vote per membership.' : 'Say how many votes each membership can have counted before relying on who decides.';
+    return finish('election', x.text, items, result, x.conf);
+  }
   const ind = x.change.independent ?? answer;
   const electionDispute = x.change.independent != null && answer != null && answer !== x.change.independent
     ? (x.change.independent ? `The motion says each ballot counts as its own vote; the checklist says the ballots together count as the membership’s one vote. ${DISPUTE_TAIL}` : `The motion says the ballots together still count as the membership’s one vote; the checklist says each ballot counts on its own. ${DISPUTE_TAIL}`) : null;
@@ -418,15 +512,27 @@ export function electionFacts(x: { text: string; change: { phrase: string; indep
 /* ---------------- interested director ---------------- */
 
 const RELATION = /\b(?:company|firm|business|employer|agency|practice|partnership|llc|spouse|husband|wife|partner|brother|sister|son|daughter|relative|family|in-law|father|mother|nephew|niece|cousin|child|household|owns?|owned|interest|stake)\b/i;
-export function interestFacts(x: { text: string; directorNames: string[]; interested: number; inOffice: number; amount_cents: number | null; values?: Record<string, FactValue>; conf?: FactConfirmations | null }): FactGroup {
-  const named = x.directorNames.filter((n) => n && new RegExp(`\\b${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(x.text));
+/** Round 10: an officer named by title in the wording ("the club treasurer"), resolved to the person who holds the office. */
+export function officersNamed(text: string, officers: Record<string, string> | null | undefined): string[] {
+  const out: string[] = [];
+  for (const [title, name] of Object.entries(officers ?? {})) {
+    const t = title.replace(/_/g, '[\\s-]');
+    if (name && new RegExp(`\\b(?:the\\s+|our\\s+)?(?:club['’]s\\s+|club\\s+)?${t}\\b`, 'i').test(text)) out.push(`${name} (the ${title.replace(/_/g, ' ')})`);
+  }
+  return out;
+}
+export function interestFacts(x: { text: string; directorNames: string[]; interested: number; inOffice: number; amount_cents: number | null; values?: Record<string, FactValue>; conf?: FactConfirmations | null; officers?: Record<string, string> | null }): FactGroup {
+  const byName = x.directorNames.filter((n) => n && new RegExp(`\\b${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(x.text));
+  // Round 10: "a company whose sole shareholder is the club treasurer": the treasurer, by name, from the roles on file.
+  const byTitle = officersNamed(x.text, x.officers).filter((o) => !byName.some((n) => o.startsWith(n)));
+  const named = [...byName, ...byTitle];
   const v = x.values ?? {};
   const who = named.length ? named.join(', ') : typeof v.director === 'string' ? `${v.director} (entered)` : null;
-  const relSentence = splitSentences(x.text).find((s) => RELATION.test(s) && (!named.length || named.some((n) => s.includes(n))));
+  const relSentence = splitSentences(x.text).find((s) => RELATION.test(s) && (!byName.length || byName.some((n) => s.includes(n)))) ?? splitSentences(x.text).find((s) => RELATION.test(s));
   const rel = relSentence ? relSentence.replace(/[.!?;]+$/, '') : typeof v.relationship === 'string' ? `${v.relationship} (entered)` : null;
   // Round 9: an entry that names someone (or something) other than the wording does is a dispute.
   const disputes: string[] = [];
-  const dirAgainst = named.length > 0 && typeof v.director === 'string' && !named.some((n) => agrees(n, v.director as string));
+  const dirAgainst = named.length > 0 && typeof v.director === 'string' && !named.some((n) => agrees(n.replace(/\s*\(.*\)$/, ''), v.director as string));
   if (dirAgainst) disputes.push(`The motion names ${named.join(', ')} as the interested director; the checklist says “${v.director}”. ${DISPUTE_TAIL}`);
   const relAgainst = !!relSentence && typeof v.relationship === 'string' && !agrees(relSentence, v.relationship);
   if (relAgainst) disputes.push(`The motion states the relationship: “${relSentence!.replace(/[.!?;]+$/, '')}”; the checklist says “${v.relationship}”. ${DISPUTE_TAIL}`);
@@ -434,9 +540,10 @@ export function interestFacts(x: { text: string; directorNames: string[]; intere
     { key: 'director', label: 'Interested director', text: who ?? 'Not stated', from: named.length ? 'wording' : who ? 'person' : null, unknown: !who, ...(!named.length || dirAgainst ? { input: { kind: 'text' as const, question: 'Which director has the interest' } } : {}) },
     { key: 'relationship', label: 'Relationship', text: rel ?? 'Not stated', from: relSentence ? 'wording' : rel ? 'person' : null, unknown: !rel, ...(!relSentence || relAgainst ? { input: { kind: 'text' as const, question: 'How the director is connected (owner, relative, employer…)' } } : {}) },
     { key: 'interest', label: 'Financial interest', text: x.amount_cents != null ? fmtUsd(x.amount_cents) : 'Not stated', from: x.amount_cents != null ? 'wording' : null },
-    { key: 'voters', label: 'Directors eligible to vote', text: x.interested ? `${x.inOffice - x.interested} of ${x.inOffice} (${x.interested} recused)` : 'Unknown: record the interested director’s recusal', from: x.interested ? 'answer' : null, unknown: !x.interested, result: true },
+    // Round 10: every interested director identified in the wording is recused, not just one.
+    { key: 'voters', label: 'Directors eligible to vote', text: x.interested >= Math.max(1, byName.length) ? `${x.inOffice - x.interested} of ${x.inOffice} (${x.interested} recused)` : x.interested ? `Unknown: ${byName.length} directors are named as interested and ${x.interested} recusal${x.interested === 1 ? ' is' : 's are'} recorded. Record each one’s recusal` : `Unknown: record ${byName.length > 1 ? 'each interested director’s' : 'the interested director’s'} recusal`, from: x.interested ? 'answer' : null, unknown: x.interested < Math.max(1, byName.length), result: true },
   ];
-  return finish('interest', x.text, items, x.interested ? `${x.inOffice - x.interested} disinterested directors vote; the interested director discloses and doesn’t vote.` : 'Record which director has the interest (a recusal) before voting.', x.conf, disputes);
+  return finish('interest', x.text, items, x.interested >= Math.max(1, byName.length) ? `${x.inOffice - x.interested} disinterested directors vote; ${x.interested > 1 ? 'the interested directors disclose and don’t vote' : 'the interested director discloses and doesn’t vote'}.` : 'Record which directors have the interest (each one’s recusal) before voting.', x.conf, disputes);
 }
 
 /* ---------------- the three states ---------------- */

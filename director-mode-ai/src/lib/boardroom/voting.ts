@@ -42,12 +42,34 @@ export function voteStage(m: { status: string; method: string; meeting_id?: stri
 export const showsResult = (stage: VoteStage) => stage === 'in_meeting' || stage === 'consent_open' || stage === 'decided';
 
 /** The plain line shown instead of a result before voting begins. */
-export function stageNotice(stage: VoteStage, meetingWhen?: string | null): { title: string; body: string } | null {
+export function stageNotice(stage: VoteStage, meetingWhen?: string | null, method?: string | null): { title: string; body: string } | null {
   switch (stage) {
     case 'draft': return { title: 'Draft · No vote taken', body: 'This motion hasn’t been put to a vote. There is no attendance, tally or result until it is.' };
-    case 'awaiting_meeting': return { title: 'Not decided · No vote taken', body: `The board votes at the meeting${meetingWhen ? `, ${meetingWhen}` : ''}. Attendance is taken once it starts; quorum and the result are worked out from the directors actually present.` };
+    case 'awaiting_meeting': return { title: 'Not decided · No vote taken', body: `${method === 'secret_ballot' ? '' : 'Directors can indicate their preferences now; those advance indications aren’t votes. '}The board will vote at the meeting${meetingWhen ? `, ${meetingWhen}` : ''}. Attendance is taken once it starts; quorum and the result are worked out from the directors actually present.` };
     case 'unscheduled': return { title: 'No vote taken', body: 'This motion isn’t linked to a meeting. Link it to the meeting where the board will vote, or use written consent.' };
     default: return null;
+  }
+}
+
+/**
+ * Where a motion stands, in the same plain words everywhere (review 9): Ask's sources, the board packet and the
+ * motion page. Never "open for voting" for a meeting motion before its meeting: only advance indications are open
+ * then, and they aren't votes (secret ballots take none). Nothing undecided is described as approved.
+ *   "Not decided. Directors can indicate their preferences now (advance indications, not votes). The board will vote on December 15."
+ */
+export function motionStateText(m: { status: string; method: string; meeting_id?: string | null }, meeting: MeetingLike | null | undefined, now = Date.now()): string {
+  const day = meeting ? new Date(meeting.starts_at).toLocaleDateString('en-US', { month: 'long', day: 'numeric', timeZone: 'America/Los_Angeles' }) : null;
+  switch (voteStage(m, meeting, now)) {
+    case 'withdrawn': return 'Withdrawn. Nothing was decided.';
+    case 'decided': return `Decided (${m.status.replace(/_/g, ' ')}).`;
+    case 'draft': return 'Not decided. This is a draft and hasn’t been put to a vote.';
+    case 'consent_open': return 'Not decided. Directors are being asked for written consent now; it passes only if every director in office consents.';
+    case 'in_meeting': return `Not decided yet. The board is taking the vote at its meeting${day ? ` on ${day}` : ''}.`;
+    case 'unscheduled': return 'Not decided. It isn’t linked to the meeting where the board will vote yet, so no vote can be taken.';
+    case 'awaiting_meeting':
+      return m.method === 'secret_ballot'
+        ? `Not decided. The board will vote by secret ballot${day ? ` on ${day}` : ' at its meeting'}.`
+        : `Not decided. Directors can indicate their preferences now (advance indications, not votes). The board will vote${day ? ` on ${day}` : ' at its meeting'}.`;
   }
 }
 

@@ -82,7 +82,13 @@ const NEGATED_ASSESSMENT = /\b(no|without(\s+an?)?|not\s+(?:require|need|levy|im
 const PUT_TO_MEMBERS = /\b(put|submit\w*|send\w*|refer\w*|recommend\w*|ballot|members[’']? vote on)\b/i;
 
 /** Wording that changes the voting unit: a ballot or vote per adult, per person or per member instead of per membership. */
-export const VOTING_UNIT = /\b(?:separate|individual|own|additional|second|extra)\s+ballots?\b[^.;]{0,80}\b(?:per|each|every|instead|rather)\b|\b(?:each|every|all)\s+(?:adults?|persons?|individuals?|spouses?|household\s+members?|(?:adult\s+)?family\s+members?)\b[^.;]{0,80}\b(?:ballots?|votes?|vote)\b|\b(?:ballots?|votes?)\s+per\s+(?:adult|person|individual|spouse)\b|\b(?:instead\s+of|rather\s+than|not)\s+(?:the\s+current\s+)?(?:one|a\s+single)\s+(?:ballot|vote)\s+per\s+(?:membership|household)\b/i;
+export const VOTING_UNIT = /\b(?:separate|individual|own|additional|second|extra)\s+ballots?\b[^.;]{0,80}\b(?:per|each|every|instead|rather)\b|\b(?:each|every|all)\s+(?:adults?|persons?|individuals?|spouses?|household\s+members?|(?:adult\s+)?family\s+members?)\b[^.;]{0,80}\b(?:ballots?|votes?|vote)\b|\b(?:ballots?|votes?)\s+per\s+(?:adult|person|individual|spouse)\b|\b(?:instead\s+of|rather\s+than|not)\s+(?:the\s+current\s+)?(?:one|a\s+single)\s+(?:ballot|vote)\s+per\s+(?:membership|household)\b|\bballots?\b[^.;]{0,40}\b(?:to|for)\s+(?:each|every|all)\s+(?:adults?|persons?|individuals?|spouses?|household\s+members?|(?:adult\s+)?family\s+members?|(?:people|names?|members?)\s+(?:listed|on))\b|\bmultiple\s+(?:returns|ballots|votes)\s+(?:under|from|per|for)\s+(?:one|a\s+single|the\s+same|each)\s+membership\b|\bmore\s+than\s+one\s+(?:ballot|vote)\s+(?:per|under|from|for)\s+(?:a\s+|one\s+|each\s+)?membership\b/i;
+/**
+ * Round 10: wording about an election or a members' vote (ballots, the tally, proxies, nominations). Every such
+ * motion establishes how many independently counted votes each membership gets, even when it calls itself
+ * ballot administration.
+ */
+export const ELECTION_WORDS = /\b(?:ballots?|tall(?:y|ies)|prox(?:y|ies)|director\s+elections?|elections?\s+(?:of|for)\s+(?:the\s+)?directors|(?:annual|next|board)\s+elections?|members['’]?\s+(?:vote|votes|voting|meeting|election)|vote\s+of\s+the\s+members|voting\s+(?:rights?|unit|power)|nominat\w*\s+by\s+petition)\b/i;
 
 const PATTERNS: Record<ElementKey, P[]> = {
   new_membership_class: [
@@ -167,7 +173,10 @@ const PATTERNS: Record<ElementKey, P[]> = {
     { re: /\b(?:conflicts?\s+of\s+interest|interested\s+directors?|self[- ]dealing|related[- ]party)\b/i },
     { re: /\b(?:director|board member|trustee|president|vice president|treasurer|secretary)(?:['’]s)?\s+(?:own\w*\s+)?(?:company|firm|business|employer|agency|practice|spouse|husband|wife|partner|brother|sister|son|daughter|relative|family|in-law|brother-in-law|sister-in-law|son-in-law|daughter-in-law|father|mother|nephew|niece|cousin|stepson|stepdaughter|grandson|granddaughter|child|children|household)\b/i },
     { re: /\b(?:owned|run|operated|managed|controlled)\s+by\s+(?:a\s+|the\s+|our\s+|one of our\s+)?(?:directors?|board members?|trustees?|president|vice president|treasurer|secretary)\b/i },
-    { re: /\b(?:director|board member)s?\b[^.]{0,60}\b(?:has|have|holds|owns)\s+(?:an?\s+)?(?:financial\s+|ownership\s+|material\s+)?(?:interest|stake|share)\b/i },
+    { re: /\b(?:director|board member|officer)s?\b[^.]{0,60}\b(?:has|have|holds|hold|owns|own)\s+(?:an?\s+)?(?:(?:financial|ownership|material|direct|indirect|personal|significant|substantial|equity|controlling)\s+){0,3}(?:interest|stake|share)s?\b/i, strong: true },
+    // Round 10: an officer named by title: "a company whose sole shareholder is the club treasurer", "the president owns the firm".
+    { re: /\b(?:shareholders?|stockholders?|owners?|co-?owners?|principals?|partners?|proprietors?|members?\s+of\s+the\s+llc)\b[^.;]{0,30}\b(?:is|are|was|includes?)\s+(?:the\s+|our\s+|a\s+|one\s+of\s+(?:the|our)\s+)?(?:club['’]s\s+|club\s+)?(?:current\s+)?(?:directors?|board\s+members?|president|vice[\s-]president|treasurer|secretary|officers?)\b/i, strong: true },
+    { re: /\b(?:the\s+|our\s+|a\s+)?(?:club['’]s\s+|club\s+)?(?:directors?|board\s+members?|president|vice[\s-]president|treasurer|secretary)\b[^.;]{0,30}\b(?:owns?|co-?owns?|controls?|holds?)\s+(?:all\s+|half\s+|part\s+|most\s+|a\s+(?:majority|minority|stake|share)\s+)?(?:of\s+)?(?:the\s+|that\s+|this\s+)?(?:company|firm|business|vendor|supplier|contractor|shares?|stake|llc|corporation)\b/i, strong: true },
     { re: /\bwhere\s+(?:a\s+|the\s+|one\s+of\s+our\s+)?(?:director|board member|president|treasurer|secretary)\b[^.;]{0,40}\b(?:is|works|serves)\b/i, strong: true },
   ],
   // An individual member suspended, expelled, terminated or barred: "Suspend member John Doe", "Expel the Smith household",
@@ -200,6 +209,8 @@ function namePatterns(names: string[]): P[] {
     out.push(
       // Their firm, relative or interest; owned by them.
       { re: new RegExp(String.raw`\b${nm}(?:['’]s)?\s+(?:own\w*\s+)?(?:[\w-]+\s+){0,2}?(?:${FIRM}|${RELATIVE})\b|\b(?:owned|run|operated|managed|controlled|founded)\s+by\s+(?:director\s+)?${nm}\b|\b${nm}\b[^.;]{0,40}\b(?:has|holds|owns)\s+(?:an?\s+)?(?:financial\s+|ownership\s+)?(?:interest|stake|share)\b`, 'i'), strong: true },
+      // Round 10: "Morgan Ellis and Riley Chen each own half the company", "Riley Chen holds 40% of the shares".
+      { re: new RegExp(String.raw`\b${nm}\b[^.;]{0,60}\b(?:owns?|co-?owns?|holds?|controls?)\b[^.;]{0,40}\b(?:company|firm|business|vendor|supplier|half|shares?|stake|interest|percent|equity|llc)\b|\b(?:company|firm|business|vendor|supplier|llc)\b[^.;]{0,40}\b(?:owned|controlled|held)\b[^.;]{0,30}\b${nm}\b`, 'i'), strong: true },
       // Paid by, selling to, contracting with the club: "Pay Morgan Ellis $2,000", "contract with Riley Chen".
       { re: new RegExp(String.raw`\b(?:pay|paying|compensat\w*|reimburs\w*|hire|hiring|retain\w*|engag\w*|award\w*[^.;]{0,60}\bto|contract\w*\s+with|buy\w*[^.;]{0,50}\bfrom|purchas\w*[^.;]{0,50}\bfrom|lease\w*[^.;]{0,40}\b(?:to|from)|rent\w*[^.;]{0,40}\b(?:to|from))\s+(?:director\s+|board\s+member\s+)?${nm}\b`, 'i'), strong: true },
       // Anything of theirs in a money motion: "Buy Drew Patel’s used ball machine".
@@ -208,7 +219,7 @@ function namePatterns(names: string[]): P[] {
       // Their name in a firm's name: "Avery Stone Consulting".
       { re: new RegExp(String.raw`\b${nm}\s+(?:&\s+|and\s+)?(?:Consulting|Associates|Partners|Group|Law|LLC|Inc|Co|Company|Agency|Landscaping|Construction|Services|Enterprises|Holdings|Realty|Insurance)\b`), strong: true },
       // The name anywhere in a money motion: asked, not decided (a director signing as an officer is common).
-      { re: new RegExp(String.raw`\b${nm}\b`, 'i'), needs: MONEY_MOTION, unless: new RegExp(String.raw`\b(?:moved|seconded|proposed|presented|reported|recommended)\s+by\s+(?:director\s+)?${nm}\b|\b(?:president|treasurer|secretary|vice\s+president),?\s+${nm},?\s+to\s+(?:sign|execute)\b`, 'i') },
+      { re: new RegExp(String.raw`\b${nm}\b`, 'i'), textNeeds: MONEY_MOTION, unless: new RegExp(String.raw`\b(?:moved|seconded|proposed|presented|reported|recommended)\s+by\s+(?:director\s+)?${nm}\b|\b(?:president|treasurer|secretary|vice\s+president),?\s+${nm},?\s+to\s+(?:sign|execute)\b`, 'i') },
     );
     if (sur) out.push({ re: new RegExp(String.raw`\b${sur}\s+(?:&\s+|and\s+)(?:Associates|Partners|Sons|Daughters|Co)\b|\b${sur}\s+(?:Consulting|Law|Group|LLC|Agency|Landscaping|Construction|Holdings|Enterprises|Realty|Insurance)\b`) });
   }
@@ -371,13 +382,13 @@ const REF_TARGET = new RegExp([
   String.raw`\b${PERSON_NOUN}\s+who\s+(?:violated|broke|fought|damaged|vandali[sz]ed|harass(?:ed)?|threatened|assaulted|caused|engaged\s+in|participated\s+in|took\s+part\s+in|were\s+(?:cited|warned|involved|responsible|found))\b`,
 ].join('|'), 'i');
 /** Effects that bar people from something by name of the place: "bar … from the pool", "prohibit … from entering". */
-const BAR_EFFECT = /\b(?:[Bb]ar|[Bb]ars|[Bb]an|[Bb]ans|prohibit\w*|forbid\w*|exclud(?:e|es|ed|ing)|disallow\w*|trespass\w*)\b[^.;]{0,120}?\bfrom\b|\b(?:[Bb]ar|[Bb]an)\s+(?:the|those|these|all|any|said|each|both|him|her|them)\b|\b(?:not|no\s+longer)\s+(?:be\s+)?(?:permitted|allowed|welcome)\b|\b(?:may|can|will|shall|must)\s+(?:not|no\s+longer|never\s+again)\s+(?:use|enter|access|book|reserve|attend|play|visit|come\s+to|bring\s+guests)\b|\bpersona\s+non\s+grata\b/i;
+const BAR_EFFECT = /\b(?:[Bb]ar|[Bb]ars|[Bb]an|[Bb]ans|prohibit\w*|forbid\w*|exclud(?:e|es|ed|ing)|disallow\w*|trespass\w*)\b[^.;]{0,120}?\bfrom\b|\b(?:[Bb]ar|[Bb]an)\s+(?:the|those|these|all|any|said|each|both|him|her|them)\b|\b(?:not|no\s+longer)\s+(?:be\s+)?(?:permitted|allowed|welcome)\b|\b(?:may|can|will|shall|must)\s+(?:not|no\s+longer|never\s+again)\s+(?:use|enter|access|book|reserve|attend|play|visit|come\s+to|bring\s+guests)\b|\bpersona\s+non\s+grata\b|\bturn\w*\s+(?:\w+\s+){0,6}?away\b|\b(?:refus\w*|deny|denied|denying)\s+(?:them\s+|him\s+|her\s+)?(?:entry|admission|admittance|entrance)\b|\bsend\w*\s+(?:\w+\s+){0,4}?away\b|\b(?:not|no\s+longer)\s+(?:be\s+)?admit(?:ted)?\b/i;
 /** A sanction without a named restriction: a warning, reprimand, probation, censure, fine for conduct. */
-const SANCTION = /\b(?:reprimand\w*|censur\w*|probation\w*|disciplin\w*|sanction\w*|written\s+warnings?|formal\s+warnings?|final\s+warnings?|fin(?:e|ed|es)\b[^.;]{0,40}\b(?:conduct|violation|incident|behaviou?r))\b/i;
+const SANCTION = /\b(?:reprimand\w*|censur\w*|probation\w*|disciplin\w*|sanction\w*|written\s+warnings?|formal\s+warnings?|final\s+warnings?|fin(?:e|ed|es)\b[^.;]{0,40}\b(?:conduct|violation|incident|behaviou?r)|(?:consequences?|penalt(?:y|ies)|punishment)\s+for\b)\b/i;
 /** Effects that take a membership away on their own: a hold, freeze, pause, deactivation, suspension, ban. */
 const HOLD_EFFECT = /\b(?:on\s+(?:an?\s+)?(?:\w+\s+)?hold|(?:administrative|disciplinary|account|membership|billing|temporary|indefinite)\s+hold|hold\s+on|freez\w*|froze\w*|paus\w*|deactivat\w*|suspen\w*|expel\w*|expulsion|bann?(?:ed|ing|s)?\b|barr(?:ed|ing)|bar\s+(?:him|her|them)|lock\w*\s+out)/i;
 /** Effects that restrict something named: disabling, blocking, revoking, restricting, removing, denying, cutting off. */
-const RESTRICT_EFFECT = /\b(?:disabl\w*|block\w*|revok\w*|revocation|restrict\w*|remov\w*|deny|denied|denying|withdraw\w*|take\s+away|taking\s+away|strip\w*|cut\w*\s+off|shut\w*\s+off|turn\w*\s+off|cancel\w*|lock\w*|terminat\w*|limit\w*|no\s+longer\s+(?:have|be\s+able|be\s+allowed|be\s+permitted))\b/i;
+const RESTRICT_EFFECT = /\b(?:disabl\w*|block\w*|revok\w*|revocation|restrict\w*|remov\w*|deny|denied|denying|withdraw\w*|take\s+away|taking\s+away|tak(?:e|es|ing)\s+(?:\w+\s+){1,3}away|strip\w*|cut\w*\s+off|shut\w*\s+off|turn\w*\s+off|cancel\w*|lock\w*|terminat\w*|limit\w*|no\s+longer\s+(?:have|be\s+able|be\s+allowed|be\s+permitted))\b/i;
 const ACCESS_OBJ = /\b(?:access|privileges?|booking\w*|book\s+courts?|reservations?|gate\s*(?:card|code|fob)?|key\s*(?:fob|card)|fob|access\s+card|membership\s+card|card|charging|account|membership|entry|use\s+of)\b/i;
 const VOLUNTARY = /\b(?:at\s+(?:the\s+)?(?:(?:member|family|household)['’]s|their|his|her|its)\s+(?:own\s+)?request|request(?:ed|s)?\s+by\s+(?:the\s+)?(?:member|family|household)|(?:has|have|had)\s+requested|['’]s\s+(?:written\s+)?request|(?:member|family|household|he|she|they)\s+(?:asked|requested|applied)|voluntar\w*|leave\s+of\s+absence|medical\s+leave|military\s+leave|parental\s+leave)\b/i;
 const RESTORE = /\b(?:lift\w*|releas\w*|restor\w*|reinstat\w*|reactivat\w*|unfreez\w*|unblock\w*|re-?enabl\w*|end(?:s|ing)?\s+the\s+(?:\w+\s+)?(?:hold|suspension|freeze|pause))\b/i;
@@ -447,7 +458,43 @@ function disciplineByEffect(ss: string[]): Hit[] {
  *  - optionalMonths: renewal options, or continuations the club may end;
  *  - unknownMonths: automatic continuations whose termination right the motion doesn't state.
  */
-export type LeaseTerm = { sentence: number; phrase: string; initialMonths: number; mandatoryMonths: number; optionalMonths: number; unknownMonths: number; clubCanTerminate: boolean | null; unavoidableMonths: number; licence: boolean };
+export type LeaseTerm = { sentence: number; phrase: string; initialMonths: number; mandatoryMonths: number; optionalMonths: number; unknownMonths: number; clubCanTerminate: boolean | null; unavoidableMonths: number; licence: boolean;
+  /** Round 10: extensions the tenant controls (the club can't refuse them): counted in mandatoryMonths, shown on their own. */
+  tenantMonths?: number;
+  /** Round 10: the dates the wording gives ("from January 1, 2027 through December 31, 2032"), ISO, when it gives them. */
+  startISO?: string | null; endISO?: string | null;
+};
+/** Round 10: an extension or renewal the TENANT controls: from the club's side it is unavoidable. */
+const TENANT_OPTION = /\b(?:tenant|lessee|operator|licensee|concessionaire|vendor|they)\b[^.;]{0,40}\b(?:may|can|could|has\s+(?:the\s+|an?\s+)?(?:sole\s+)?(?:right|option)\s+to|holds?\s+(?:the\s+|an?\s+)?(?:right|option)\s+to|is\s+entitled\s+to)\s+(?:\w+\s+){0,2}?(?:extend|renew|continue)\w*|\bat\s+(?:the\s+)?(?:tenant|lessee|operator|licensee)['’]s\s+(?:sole\s+)?(?:option|election|discretion)|\b(?:controlled|exercisable)\s+(?:entirely\s+|solely\s+|only\s+)?by\s+the\s+(?:tenant|lessee|operator|licensee)\b|\b(?:tenant|lessee|operator|licensee)['’]s\s+(?:sole\s+)?(?:option|right)\s+to\s+(?:extend|renew)/i;
+const MONTH_NAMES_FULL = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+const DATE_RE = String.raw`(?:(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+(?:19|20)\d\d|(?:19|20)\d\d-\d{2}-\d{2})`;
+const DATE_RANGE = new RegExp(String.raw`\b(?:from|beginning|commencing|starting|effective)\s+(?:on\s+)?(${DATE_RE})\s*(?:,\s*)?(?:through|thru|to|until|till|and\s+ending(?:\s+on)?|ending(?:\s+on)?|and\s+expiring(?:\s+on)?|expiring(?:\s+on)?|[-–—])\s+(?:on\s+)?(${DATE_RE})`, 'i');
+/** "January 1, 2027" or "2027-01-01" as a UTC date. */
+export function parseDate(x: string): Date | null {
+  const iso = /^((?:19|20)\d\d)-(\d{2})-(\d{2})$/.exec(x.trim());
+  if (iso) return new Date(Date.UTC(+iso[1], +iso[2] - 1, +iso[3]));
+  const m = /^([a-z]+)\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+((?:19|20)\d\d)$/i.exec(x.trim());
+  if (!m) return null;
+  const mi = MONTH_NAMES_FULL.findIndex((n) => n.startsWith(m[1].toLowerCase().slice(0, 3)));
+  return mi < 0 ? null : new Date(Date.UTC(+m[3], mi, +m[2]));
+}
+/** Whole months and leftover days from `a` up to (not including) `b`, as months (a day is 1/30.4375 of a month). */
+export function monthsBetween(a: Date, b: Date): number {
+  let months = 0;
+  const at = (n: number) => new Date(Date.UTC(a.getUTCFullYear(), a.getUTCMonth() + n, a.getUTCDate()));
+  while (at(months + 1) <= b) months++;
+  const days = Math.round((b.getTime() - at(months).getTime()) / 86400000);
+  return months + days / 30.4375;
+}
+/** A lease stated by its dates: the term runs through the end of the last day named (inclusive). */
+export function leaseDates(s: string): { months: number; start: string; end: string } | null {
+  const m = DATE_RANGE.exec(s);
+  if (!m) return null;
+  const a = parseDate(m[1]), b = parseDate(m[2]);
+  if (!a || !b || b < a) return null;
+  const endExcl = new Date(b.getTime() + 86400000);
+  return { months: monthsBetween(a, endExcl), start: a.toISOString().slice(0, 10), end: b.toISOString().slice(0, 10) };
+}
 const CONTINUE_WORD = /\b(?:continu\w*|renew\w*|extend\w*|extension|roll\w*\s+over|automatic\w*)\b/i;
 const NO_CLUB_EXIT = /\bno\s+(?:right|option)\s+(?:for\s+the\s+club\s+)?to\s+(?:terminate|cancel|end|exit)|\b(?:club|we)\s+(?:may|can|could|shall|will)\s*not\s+(?:terminate|cancel|end)|\bcannot\s+(?:terminate|cancel)|\bwithout\s+(?:a|any)\s+(?:club\s+)?(?:right|option)\s+to\s+(?:terminate|cancel)|\bnon-?(?:cancel+able|terminable)\b|\bwaiv\w*\s+(?:its|the|any)\s+right\s+to\s+(?:terminate|cancel)/i;
 const CLUB_EXIT = /\b(?:club|either\s+party|we|lessor|landlord)\s+(?:may|can)\s+(?:terminate|cancel|end|decline)|\b(?:retains?|keeps?|has|with)\s+(?:the\s+|a\s+)?right\s+to\s+(?:terminate|cancel)|\bat\s+the\s+club['’]s\s+(?:option|election)|\b(?:renewal|extension)\s+options?\b|\boption\s+to\s+(?:renew|extend)\b|\bunless\s+the\s+club\s+(?:terminates|cancels|gives)/i;
@@ -468,12 +515,22 @@ function leaseTermsIn(ss: string[]): LeaseTerm[] {
     let any = false;
     let exit: boolean | null = null;
     const all = chunks.join(' ');
-    if (NO_CLUB_EXIT.test(all)) exit = false;
-    else if (CLUB_EXIT.test(all)) exit = true;
+    // The club's own exit right; an option the tenant holds says nothing about it (round 10).
+    const clubSide = all.replace(new RegExp(TENANT_OPTION.source, 'gi'), ' ');
+    if (NO_CLUB_EXIT.test(clubSide)) exit = false;
+    else if (CLUB_EXIT.test(clubSide)) exit = true;
+    let tenant = 0;
+    let startISO: string | null = null, endISO: string | null = null;
     chunks.forEach((c, ci) => {
-      const durs = figures(c).filter((f) => f.type === 'duration' && /^(?:y|mo)/i.test(f.unit ?? ''));
+      // Days and weeks count too ("five years and one day" is longer than five years).
+      const durs = figures(c).filter((f) => f.type === 'duration' && /^(?:y|mo|d|w)/i.test(f.unit ?? ''));
+      // Round 10: a term given by its dates: "from January 1, 2027 through December 31, 2032" is six years.
+      const dated = leaseDates(c);
+      if (dated && !durs.some((d) => /^(?:y|mo)/i.test(d.unit ?? ''))) { any = true; initial = Math.max(initial, dated.months); startISO = dated.start; endISO = dated.end; return; }
+      if (dated) { startISO = dated.start; endISO = dated.end; }
       if (!durs.length) return;
       any = true;
+      const tenantChunk = TENANT_OPTION.test(c);
       const base: Figure[] = [];
       for (const d of durs) {
         const near = c.slice(Math.max(0, d.start - 45), d.start);
@@ -484,8 +541,10 @@ function leaseTermsIn(ss: string[]): LeaseTerm[] {
         const cnt = /\b(\d+|one|two|three|four|five|an?)\s+(?:additional\s+|further\s+)?$/i.exec(c.slice(Math.max(0, d.start - 20), d.start))?.[1]?.toLowerCase();
         const n = optionTail ? (cnt == null ? 1 : ({ a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5 } as Record<string, number>)[cnt] ?? Number(cnt)) : 1;
         const months = d.value * (Number.isFinite(n) ? n : 1);
-        // A renewal option is the club's choice; an automatic continuation is the club's only if it may end it.
-        if (optionTail || /\boptions?\b/i.test(near)) optional += months;
+        // An extension the tenant controls can't be refused by the club: unavoidable (round 10). A renewal option
+        // is otherwise the club's choice; an automatic continuation is the club's only if it may end it.
+        if (tenantChunk) { mandatory += months; tenant += months; }
+        else if (optionTail || /\boptions?\b/i.test(near)) optional += months;
         else if (exit === false) mandatory += months;
         else if (exit === true) optional += months;
         else unknown += months;
@@ -493,13 +552,13 @@ function leaseTermsIn(ss: string[]): LeaseTerm[] {
       // "five years and one month": the parts add up.
       for (let k = 0; k < base.length; k++) {
         let sum = base[k].value;
-        while (k + 1 < base.length && /^\s*(?:and|plus)\s*$/i.test(c.slice(base[k].end, base[k + 1].start))) { sum += base[k + 1].value; k++; }
+        while (k + 1 < base.length && /^\s*(?:,\s*)?(?:and|plus)?\s*$/i.test(c.slice(base[k].end, base[k + 1].start)) && c.slice(base[k].end, base[k + 1].start).trim() !== '') { sum += base[k + 1].value; k++; }
         initial = Math.max(initial, sum);
       }
     });
     if (!any) return;
     const licence = /^(?:licen|right|use|occupancy|concession)/i.test(lease[0]);
-    out.push({ sentence: i, phrase: chunks.join(' ').replace(/[.!?;]+$/, ''), initialMonths: initial, mandatoryMonths: mandatory, optionalMonths: optional, unknownMonths: unknown, clubCanTerminate: exit, unavoidableMonths: initial + mandatory, licence });
+    out.push({ sentence: i, phrase: chunks.join(' ').replace(/[.!?;]+$/, ''), initialMonths: initial, mandatoryMonths: mandatory, optionalMonths: optional, unknownMonths: unknown, clubCanTerminate: exit, unavoidableMonths: initial + mandatory, licence, tenantMonths: tenant, startISO, endISO });
   });
   return out;
 }

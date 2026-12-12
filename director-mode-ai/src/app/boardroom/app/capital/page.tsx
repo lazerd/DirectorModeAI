@@ -37,8 +37,8 @@ export default async function Capital() {
     <div className="space-y-6">
       <PageHead eyebrow="Capital & reserves" title="What the club owns, and what it will cost to keep" />
       {plan ? (
-        <CapitalPlanner plan={plan} components={comps.map((c) => ({ id: c.id, name: c.name, cost_cents: c.cost_cents }))} defaultQuote={defaultQuote} known={known} defaultPayMonth={motionMonth} approval={approval}
-          settings={{ reserve_cents: st!.reserve_cents, committed_cents: st!.committed_cents, floor_cents: st!.floor_cents, annual_contribution_cents: st!.annual_contribution_cents, inflation_pct: Number(st!.inflation_pct), interest_pct: Number(st!.interest_pct) }}
+        <CapitalPlanner plan={plan} components={comps.map((c) => ({ id: c.id, name: c.name, category: c.category, install_year: c.install_year, useful_life: c.useful_life, remaining_life_override: c.remaining_life_override, cost_cents: c.cost_cents, condition: c.condition ?? null, cost_year: c.cost_year ?? null }))} defaultQuote={defaultQuote} known={known} defaultPayMonth={motionMonth} approval={approval}
+          settings={{ reserve_cents: st!.reserve_cents, committed_cents: st!.committed_cents, floor_cents: st!.floor_cents, annual_contribution_cents: st!.annual_contribution_cents, inflation_pct: Number(st!.inflation_pct), interest_pct: Number(st!.interest_pct), member_units: Number(st!.member_units) || 0, as_of: st!.as_of ?? null }}
           percentFunded={cap.percentFunded} percentFundedHint={`cash after commitments ÷ fully funded balance, today (the same in every scenario). ${METRIC_REFERENCE.percent_funded.text}`} />
       ) : <Card title="Reserve plan"><p className="text-base text-[#55534E]">Enter the reserve settings below to see the projection.</p></Card>}
 

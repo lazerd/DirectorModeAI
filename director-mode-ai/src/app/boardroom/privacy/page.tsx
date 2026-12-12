@@ -44,9 +44,10 @@ export default function BoardroomPrivacy() {
       </LegalSection>
 
       <LegalSection id="ai" title="What is sent to AI services">
-        <p><b>Boardroom’s own AI.</b> When a director uses Ask the Club or asks Boardroom to draft minutes, read bylaws or prepare a Treasurer’s Brief, the relevant records are sent to Anthropic, the company that makes Claude, through its commercial API. Under Anthropic’s commercial terms, that data isn’t used to train its models. Anthropic may keep it for a limited time for safety and abuse monitoring, as its terms describe.</p>
-        <p><b>A director’s own ChatGPT or Claude.</b> A director can connect a personal AI assistant to Boardroom. When they do, what Boardroom returns to that assistant is then governed by that director’s own account and settings with OpenAI or Anthropic, including whether it can be used for training and how long it is kept. Disconnecting stops future access, but doesn’t remove what is already in the director’s AI account. Clubs should decide whether directors may use personal assistants with board records.</p>
-        <p><b>Executive session.</b> Records marked as executive session (restricted) are never sent to any AI service, ours or a director’s own.</p>
+        <p>The club chooses on its Security &amp; Access screen whether any of this happens: “Records only” sends nothing to an AI provider. Otherwise there are three separate channels.</p>
+        <p><b>Ask the Club.</b> When someone asks a question, Boardroom looks up the relevant records the asker’s role allows, leaves out records marked executive session, draft minutes, individual voting choices and unapproved financials, and sends the question with those records to Anthropic, the company that makes Claude, through its commercial API.</p>
+        <p><b>Drafting and document import.</b> When someone asks Boardroom to draft minutes or a notice, pull decisions out of minutes or rules out of bylaws, or read a financial PDF whose layout can’t be read line by line, the text being processed is sent to Anthropic as it was provided. The record filters above don’t edit a document or notes someone chooses to process, so keep confidential material out of them. As of December 2026, Anthropic says it doesn’t use API inputs or outputs to train its models by default, and it keeps them for a limited time; the <Link href="/boardroom/security#ai" className="underline">security page</Link> links to Anthropic’s policies.</p>
+        <p><b>A director’s own ChatGPT or Claude.</b> Only if the club allows personal assistants (new clubs start with them off) and the director’s plan supports custom connectors. The assistant retrieves only the kinds of records the club switches on and the director’s role allows, with the same filters as Ask. What it receives is then governed by that director’s own account and settings with OpenAI or Anthropic, including whether it can be used for training and how long it is kept. Disconnecting stops future access, but doesn’t remove what is already in the director’s AI account.</p>
         <p>The AI can read records to answer questions. It can’t vote, approve minutes or change a record.</p>
       </LegalSection>
 
@@ -54,7 +55,7 @@ export default function BoardroomPrivacy() {
         <ul>
           <li><b>Supabase</b>: the database, sign-in and backups.</li>
           <li><b>Vercel</b>: hosting for the website and its servers.</li>
-          <li><b>Anthropic</b>: the AI behind Ask the Club and Boardroom’s drafting tools.</li>
+          <li><b>Anthropic</b>: the AI behind Ask the Club, Boardroom’s drafting tools and AI-read imports (not used on “Records only”).</li>
           <li><b>Resend</b>: sending email, such as invitations and vote reminders.</li>
         </ul>
         <p>Each gets only what it needs to do its part. We’ll update this list before adding a company that receives board records.</p>
@@ -73,7 +74,8 @@ export default function BoardroomPrivacy() {
 
       <LegalSection id="export" title="Export, cancellation and deletion">
         <p>The president, the secretary or an administrator can download the club’s complete record at any time: bylaws and every version, rules, decisions and what replaced them, minutes, motions with every version and result, attendance, assignments, financials, reserves, people and terms, and the audit trail.</p>
-        <p>If a club cancels, its records stay available for export for at least 90 days. Deletion is done by hand today: an officer of record asks in writing, we delete the club’s records from the live service, and copies age out of backups on the hosting provider’s normal schedule. We haven’t yet published a full retention and deletion schedule.</p>
+        <p>If a club cancels, service continues through the end of the period already paid for, and the club’s records stay available for export for at least 90 days after service ends. Records aren’t deleted automatically at the end of that time. Deletion is done by hand today, on written request from an officer of record: we delete the club’s records from the live service, and copies age out of backups on the hosting provider’s normal schedule. We haven’t yet published a retention schedule. The <Link href="/boardroom/terms#cancellation" className="underline">terms</Link> say the same.</p>
+        <p>To ask for an export or a deletion, use <Link href="/boardroom/support" className="underline">Boardroom support</Link>.</p>
       </LegalSection>
 
       <LegalSection id="succession" title="When a board changes">

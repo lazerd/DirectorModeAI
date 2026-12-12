@@ -50,16 +50,16 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           <span className="leading-tight"><span className="block font-br-serif text-lg font-semibold">Boardroom</span><span className="block text-[13px] text-[#C9B48C]">by ClubMode</span></span>
         </Link>
         <div className="px-3"><OrgSwitcher orgs={s.orgs} current={s.org.id} /></div>
-        <BoardNav finance={s.can.finance} security={s.can.manage || s.can.gm || s.org.is_demo} />
+        <BoardNav finance={s.can.finance} security={s.can.manage || s.can.gm || s.can.vote || s.org.is_demo} />
         <div className="mt-auto border-t border-white/10 px-5 py-4 text-sm">
           <p className="font-semibold">{s.person.name}</p>
           <p className="text-white/65">{roleText}</p>
           <Link href="/boardroom/app/connect" className="mt-2 inline-block text-[#C9B48C] hover:underline">{s.org.is_demo ? 'See how Claude or ChatGPT works' : 'Connect Claude or ChatGPT'}</Link>
-          <p className="mt-3 text-[13px] text-white/65"><Link href="/boardroom/privacy" className="hover:underline">Privacy</Link> · <Link href="/boardroom/security" className="hover:underline">Security</Link> · <Link href="/boardroom/terms" className="hover:underline">Terms</Link></p>
+          <p className="mt-3 text-[13px] text-white/65"><Link href="/boardroom/privacy" className="hover:underline">Privacy</Link> · <Link href="/boardroom/security" className="hover:underline">Security</Link> · <Link href="/boardroom/terms" className="hover:underline">Terms</Link> · <Link href="/boardroom/support" className="hover:underline">Support</Link></p>
         </div>
       </aside>
       <div data-app-content className="min-w-0 flex-1 lg:pl-64">
-        <div data-print-hide className="contents lg:hidden"><BoardNav finance={s.can.finance} security={s.can.manage || s.can.gm || s.org.is_demo} mobile person={s.person.name} role={roleText} /></div>
+        <div data-print-hide className="contents lg:hidden"><BoardNav finance={s.can.finance} security={s.can.manage || s.can.gm || s.can.vote || s.org.is_demo} mobile person={s.person.name} role={roleText} /></div>
         {/* The one place the sample disclaimer appears: a single line, with the explanation one tap away. */}
         {s.org.is_demo && (
           <div data-print-hide className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-[#E3D2B0] bg-[#F3EAD9] px-4 py-1.5 text-sm text-[#6B4F22] sm:px-6 lg:px-8">

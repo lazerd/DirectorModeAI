@@ -49,8 +49,9 @@ export default function BoardroomTerms() {
         <p>Boardroom costs $99 a month or $1,000 a year for the whole board: every director, the GM and committees. A new club can set up before paying. Prices can change with at least 30 days’ notice, and a change applies from the next billing period.</p>
       </LegalSection>
 
-      <LegalSection title="Cancellation and export">
-        <p>The club can cancel at any time; service continues to the end of the paid period. The president, secretary or an administrator can export the club’s complete record at any time, and for 90 days after cancellation. After that we delete the club’s records as described in the <Link href="/boardroom/privacy#export" className="underline">privacy page</Link>, unless a legal hold applies.</p>
+      <LegalSection id="cancellation" title="Cancellation, export and deletion">
+        <p>The club can cancel at any time. Service continues through the end of the period already paid for, monthly or annual, and then stops. Refunds aren’t automatic: for example, an annual plan cancelled in its first month keeps its service to the end of that paid year.</p>
+        <p>The president, secretary or an administrator can export the club’s complete record at any time during service and for at least 90 days after service ends. Records aren’t deleted automatically at the end of that time: deletion is done by hand, on written request from an officer of record, unless a legal hold applies. We haven’t yet published a retention schedule. The <Link href="/boardroom/privacy#export" className="underline">privacy page</Link> says the same.</p>
       </LegalSection>
 
       <LegalSection title="Legal holds, inspection requests and legal demands">
@@ -67,7 +68,7 @@ export default function BoardroomTerms() {
       </LegalSection>
 
       <LegalSection title="Changes and governing law">
-        <p>We’ll tell club administrators about material changes to these terms at least 30 days before they take effect. California law governs these terms. Questions go to <a href={`mailto:${LEGAL_CONTACT}`} className="underline">{LEGAL_CONTACT}</a>.</p>
+        <p>We’ll tell club administrators about material changes to these terms at least 30 days before they take effect. California law governs these terms. Questions go to <Link href="/boardroom/support" className="underline">Boardroom support</Link> or <a href={`mailto:${LEGAL_CONTACT}?subject=${encodeURIComponent('Boardroom terms')}`} className="underline">{LEGAL_CONTACT}</a>.</p>
       </LegalSection>
     </LegalPage>
   );

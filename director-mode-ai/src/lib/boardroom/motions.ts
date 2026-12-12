@@ -5,7 +5,7 @@ import { APP_URL } from '@/lib/appUrl';
 import { evaluateVote, type Tally, type Threshold, type Quorum, type Method, type VoteResult } from './rules';
 import { decisionOf, motionReadiness, readinessLine, mustBeRestricted, planReadinessAssignments, runPreflight, type Category, type OwnerRole, type Preflight, type Readiness, type ReadinessEvidence, type RuleRow } from './preflight';
 import { canRecordOutcome, isMeetingMotion, legalReviewMissing, meetingStarted, roomAttendance, validatePaperAttestation, validateRoomRecord, type LegalReview } from './voting';
-import { votingDirectors, type Session } from './access';
+import { activeRole, votingDirectors, type Session } from './access';
 import { currentDemoVisitor } from './demo/visitor';
 import { visibleToVisitor } from './demo/visible';
 import { capitalSnapshot } from './brief';
@@ -37,12 +37,20 @@ async function orgInfo(orgId: string): Promise<{ state: string; entity_form: str
   return { state: data?.state ?? 'CA', entity_form: data?.entity_form ?? null, settings: (data?.settings ?? {}) as Record<string, any> };
 }
 
+/** Round 10: who holds each office today (president, vice president, secretary, treasurer), by name. */
+async function orgOfficers(orgId: string): Promise<Record<string, string>> {
+  const { data } = await getSupabaseAdmin().from('br_roles').select('role, term_start, term_end, br_people!inner(name)').eq('org_id', orgId).in('role', ['president', 'vice_president', 'secretary', 'treasurer']);
+  const out: Record<string, string> = {};
+  for (const r of (data ?? []) as any[]) if (activeRole(r) && r.br_people?.name && !out[r.role]) out[r.role] = r.br_people.name;
+  return out;
+}
+
 export async function preflightFor(orgId: string, m: { id?: string; category: string; amount_cents: number | null; params: any; method: string; title?: string | null; body?: string | null }): Promise<Preflight> {
-  const [rules, voters, org] = await Promise.all([orgRules(orgId), votingDirectors(orgId), orgInfo(orgId)]);
+  const [rules, voters, org, officers] = await Promise.all([orgRules(orgId), votingDirectors(orgId), orgInfo(orgId), orgOfficers(orgId)]);
   const motionId = m.id ?? m.params?.motion_id;
   const { data: rec } = motionId ? await getSupabaseAdmin().from('br_recusals').select('person_id').eq('motion_id', motionId) : { data: [] as any[] };
   // The motion as stored (gate.ts): the AI's suggestions only for this exact wording, confirmations only for the wording they were made on.
-  return runPreflight(preflightInputFromMotion(m, { inOffice: voters.length, interested: rec?.length ?? 0, state: org.state, entity_form: org.entity_form, directorNames: voters.map((v: any) => v.name).filter(Boolean) }), rules);
+  return runPreflight(preflightInputFromMotion(m, { inOffice: voters.length, interested: rec?.length ?? 0, state: org.state, entity_form: org.entity_form, directorNames: voters.map((v: any) => v.name).filter(Boolean), officers }), rules);
 }
 
 /** Unresolved facts that stop a transition, with each one kept for the caller. */

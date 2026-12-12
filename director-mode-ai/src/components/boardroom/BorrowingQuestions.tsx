@@ -3,7 +3,7 @@
 import { useRouter } from 'next/navigation';
 import { useEffect, useId, useRef, useState } from 'react';
 import { act } from './ui';
-import { BORROWING_QUESTIONS, type BorrowingCheck, type BorrowingFacts } from '@/lib/boardroom/borrowing';
+import { BORROWING_QUESTIONS, FEE_CHOICES, type BorrowingCheck, type BorrowingFacts, type FeeChoice } from '@/lib/boardroom/borrowing';
 
 const usd = (c: number | null | undefined) => (c == null ? '' : String(Math.round(c / 100)));
 
@@ -15,7 +15,7 @@ const usd = (c: number | null | undefined) => (c == null ? '' : String(Math.roun
  */
 export default function BorrowingQuestions({ check, value, onChange, motionId, editable }: { check: BorrowingCheck; value?: BorrowingFacts; onChange?: (f: BorrowingFacts) => void; motionId?: string; editable: boolean }) {
   const router = useRouter();
-  const initial: BorrowingFacts = value ?? Object.fromEntries(Object.entries(check.facts).filter(([, f]) => f.from === 'answer' || f.from === 'both').map(([k, f]) => [k, f.value])) as BorrowingFacts;
+  const initial: BorrowingFacts = value ?? { ...Object.fromEntries(Object.entries(check.facts).filter(([, f]) => f.from === 'answer' || f.from === 'both').map(([k, f]) => [k, f.value])), fees: check.fees?.choice ?? null, fees_cents: check.fees?.choice === 'financed' && !check.fees.word ? check.fees.cents || null : null } as BorrowingFacts;
   const [f, setF] = useState<BorrowingFacts>(initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -49,7 +49,7 @@ export default function BorrowingQuestions({ check, value, onChange, motionId, e
     catch (e: any) { setError(e.message); } finally { setBusy(false); }
   }
   const btn = 'inline-flex min-h-[44px] items-center rounded-md px-3 text-[13px] font-semibold ring-1 disabled:opacity-50 sm:min-h-[34px]';
-  const said = (k: keyof typeof BORROWING_QUESTIONS) => check.facts[k].said;
+  const said = (k: keyof typeof check.facts) => check.facts[k].said;
 
   return (
     <div className="rounded-md border border-[#E4DDD0] bg-white p-2.5">
@@ -82,6 +82,24 @@ export default function BorrowingQuestions({ check, value, onChange, motionId, e
             )}
           </li>
         ))}
+        <li className="text-[13px]">
+          <label htmlFor={`${id}-fees`}>{BORROWING_QUESTIONS.fees}</label>
+          {check.fees?.said && <p className="mt-0.5 text-[13px] text-[#6B675F]">The motion says: “{check.fees.said}.”</p>}
+          {editable && (
+            <div className="mt-1 flex flex-wrap items-center gap-2">
+              <select id={`${id}-fees`} disabled={busy} value={cur.fees ?? ''} onChange={(e) => set({ ...cur, fees: (e.target.value || null) as FeeChoice | null, ...(e.target.value !== 'financed' ? { fees_cents: null } : {}) })}
+                className="min-h-[44px] rounded-md border border-[#D9D1C2] bg-white px-2 text-base sm:min-h-[36px] sm:text-sm">
+                <option value="">Choose one</option>
+                {FEE_CHOICES.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
+              </select>
+              {cur.fees === 'financed' && !check.fees?.word && (
+                <input inputMode="decimal" placeholder="$ added" aria-label="Fees added to the principal, in dollars" defaultValue={usd(cur.fees_cents)}
+                  onBlur={(e) => { const v = e.target.value.replace(/[$,\s]/g, ''); const c = v === '' ? null : Math.round(Number(v) * 100); if (v === '' || Number.isFinite(c)) set({ ...cur, fees_cents: c }); }}
+                  className="min-h-[44px] w-32 rounded-md border border-[#D9D1C2] px-3 py-2 text-base sm:min-h-[36px] sm:text-sm" />
+              )}
+            </div>
+          )}
+        </li>
       </ul>
       {error && <p className="mt-1 text-[13px] text-[#A24936]">{error}</p>}
     </div>

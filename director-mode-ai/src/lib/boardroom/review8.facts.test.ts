@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest';
 import { authorityText, decisionOf, runPreflight, type Category, type Preflight } from './preflight';
 import { gateTransition, preflightInputFromMotion, type MotionContext } from './gate';
 import { DEMO_RULES } from './demo/oakValleyRules';
+import { acceptScreenSuggestions, answerScreenAsSuggested } from './screen';
 import { authorityWarnings, confirmAllFacts, factBasis, AUTHORITY_CONFIRMED, type FactConfirmations, type FactValues } from './facts';
 
 /**
@@ -19,9 +20,12 @@ const run = (category: Category, title: string, body: string, x: X = {}, extra: 
 /** A person confirms every proposed reading and every group of facts exactly as shown (repeated until stable). */
 function confirmAll(category: Category, title: string, body: string, x: X = {}): Preflight {
   let p = run(category, title, body, x);
-  for (let i = 0; i < 4; i++) {
+  // Round 10: the person also answers the initial screen (as suggested) and selects the lender's fees as the wording states them.
+  let y: any = x;
+  for (let i = 0; i < 5; i++) {
+    y = answerScreenAsSuggested(p, y);
     const figures = Object.fromEntries((p.proposals ?? []).map((q) => [q.key, { basis: subjectOf(title, body), by: 'Riley Chen', at: '2026-12-12T17:00:00Z' }]));
-    p = run(category, title, body, x, { factConfirmations: confirmAllFacts(p), figures });
+    p = run(category, title, body, y, { factConfirmations: confirmAllFacts(p), figures });
   }
   return p;
 }
@@ -151,7 +155,9 @@ describe('Failure 4: fees added to the principal', () => {
     const p = run('borrowing', 'Operating line', DRAW, { amount_cents: 9950000 });
     expect(who(p)).toBe('members');
     expect(fact(p, 'borrowing', 'peak')).toBe('$100,500');
-    expect(fact(p, 'borrowing', 'fees')).toBe('$1,000');
+    // Round 10: the fees are an explicit selection; the wording's figure is shown with it.
+    expect(fact(p, 'borrowing', 'fees')).toMatch(/^Not selected yet: the motion adds \$1,000 to the principal/);
+    expect(fact(run('borrowing', 'Operating line', DRAW, { amount_cents: 9950000, borrowing: { fees: 'financed' } }), 'borrowing', 'fees')).toMatch(/^\$1,000 added to the principal/);
   });
   test('control: the same fee paid separately leaves $99,500 within the exception', () => {
     const p = run('borrowing', 'Operating line', DRAW.replace('add a $1,000 arrangement fee to the loan principal when the draw is made; it will not be paid separately', 'charge a $1,000 arrangement fee, paid separately from operating cash'), { amount_cents: 9950000 });
@@ -311,16 +317,20 @@ describe('the server-side gate requires "Authority confirmed"', () => {
     const p = server({});
     expect(p.authority!.label).toBe('Likely decision maker: Board');
     expect(gateTransition('open', p, { status: 'draft' }).ok).toBe(false);
-    const facts = confirmAllFacts(p);
-    expect(gateTransition('open', server({ facts }), { status: 'draft' }).ok).toBe(true);
-    const changed = runPreflight(preflightInputFromMotion({ ...m, body: RENEW.replace('at $6,000,', 'at $7,000,'), params: { facts } }, CTX), RULES);
+    // Round 10: the initial screen is answered (stamped with the wording) before the facts can be confirmed.
+    const fact_values = { screen: { ...acceptScreenSuggestions(p), for: factBasis(subjectOf(m.title, m.body)) } };
+    expect(gateTransition('open', server({ fact_values, facts: confirmAllFacts(p) }), { status: 'draft' }).ok).toBe(false);
+    const facts = confirmAllFacts(server({ fact_values }));
+    expect(gateTransition('open', server({ fact_values, facts }), { status: 'draft' }).ok).toBe(true);
+    const changed = runPreflight(preflightInputFromMotion({ ...m, body: RENEW.replace('at $6,000,', 'at $7,000,'), params: { fact_values, facts } }, CTX), RULES);
     expect(changed.authority!.state).not.toBe('confirmed');
     expect(gateTransition('open', changed, { status: 'draft' }).ok).toBe(false);
   });
   test('values people entered are read from the motion (params.fact_values)', () => {
     const pool = (params: any) => runPreflight(preflightInputFromMotion({ ...m, title: 'Pool repair', body: POOL, amount_cents: 750000, params }, CTX), RULES);
     // Round 9: stored values count only when stamped with the motion's current wording (facts.ts factBasis).
-    const fv = { contract: { excluded_max_cents: 40000, for: factBasis(subjectOf('Pool repair', POOL)) } };
+    const fv0 = { contract: { excluded_max_cents: 40000, for: factBasis(subjectOf('Pool repair', POOL)) } };
+    const fv = { ...fv0, screen: { ...acceptScreenSuggestions(pool({ fact_values: fv0 })), for: factBasis(subjectOf('Pool repair', POOL)) } };
     const p = pool({ fact_values: fv });
     expect(decisionOf(p).decider).toBe('board');
     expect(gateTransition('open', pool({ fact_values: fv, facts: confirmAllFacts(p) }), { status: 'draft' }).ok).toBe(true);

@@ -52,6 +52,8 @@ export default function PreflightPanel({ pf, onAnswer, onFigure, onFacts, factVa
         {/* Round 8: the three states ("Likely decision maker: …", "Needs review", "Authority confirmed") when known. */}
         {pf.authority ? <Badge tone={pf.authority.tone}>{pf.authority.label}</Badge> : <Badge tone={PF_TONE[pf.status] ?? STATUS_TONE[pf.status]}>{PF_STATUS_LABEL[pf.status] ?? label(pf.status)}</Badge>}
       </div>
+      {/* Round 10: the final presentation, only once authority is confirmed. */}
+      {pf.authority?.state === 'confirmed' && pf.confirmation?.text && <p role="status" className="rounded-md bg-[#EEF5EC] px-2.5 py-1.5 text-[13px] font-semibold text-[#2F5A2A]">{pf.confirmation.text}</p>}
       {d.reason && <p className={`rounded-md px-2.5 py-1.5 text-[13px] ${members ? 'bg-[#FBF1EE] text-[#8E3A28]' : 'bg-white text-[#5C5A55] ring-1 ring-[#EFE9DE]'}`}>{d.reason}</p>}
       {topDisc.length > 0 && (
         <div className="rounded-md border border-[#EBCFC6] bg-[#FBF1EE] p-2.5">
@@ -66,7 +68,7 @@ export default function PreflightPanel({ pf, onAnswer, onFigure, onFacts, factVa
         const rest = pf.authority.reasons.filter((r: string) => !shown.has(r) && r !== d.headline);
         return rest.length > 0 && <ul className="space-y-1">{rest.map((r: string, i: number) => <li key={i} className="rounded-md bg-[#FBF1EE] px-2.5 py-1.5 text-[13px] text-[#8E3A28]">{r}</li>)}</ul>;
       })()}
-      {pf.facts?.length > 0 && <FactsPanel facts={pf.facts} onAnswer={onFacts} motionId={motionId} editable={!!onFacts || canAnswer} values={factValues ?? {}} />}
+      {pf.facts?.length > 0 && <FactsPanel facts={pf.facts} onAnswer={onFacts} motionId={motionId} editable={!!onFacts || canAnswer} values={factValues ?? {}} canAccept={canAccept} />}
       {pf.proposals?.length > 0 && <FigureConfirm proposals={pf.proposals} onAnswer={onFigure} motionId={motionId} editable={!!onFigure || canAnswer} />}
       {pf.kind?.reverted && pf.kind.message && <p role="status" className="rounded-md bg-[#FBF0D9] px-2.5 py-1.5 text-[13px] text-[#8A5A00]">{pf.kind.message}</p>}
       {d.provisional && <p className="text-[13px] text-[#8A5A00]">Not final: this counts the suggested elements below until they are confirmed.</p>}

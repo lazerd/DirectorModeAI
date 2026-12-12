@@ -77,7 +77,11 @@ export default function NewMotion({ meetings, canRestricted }: { meetings: { id:
   const set = (k: string, v: any) => setF((x) => ({ ...x, [k]: v }));
   // Discipline is restricted the moment it's chosen, before any narrative is typed: checked and locked.
   // Discipline by kind, or by wording ("Suspend member John Doe" under General business): restricted, no AI.
-  const locked = mustBeRestricted(f.category) || disciplineInText(`${f.title}. ${f.body}`);
+  // Round 10: a Yes or Unsure to "restricting anyone's membership privileges" on the initial screen locks
+  // executive session on at once, before any AI call; Classify waits until that question is answered No.
+  const screenRestrict = (factValues as any).screen?.restrict as string | undefined;
+  const locked = mustBeRestricted(f.category) || disciplineInText(`${f.title}. ${f.body}`) || screenRestrict === 'yes' || screenRestrict === 'unsure';
+  const classifyBlocked = screenRestrict !== 'no';
   // Round 9: a new kind starts its checks over. Confirmations were for the old kind's facts; borrowing answers belong
   // to borrowing; a dues percent belongs to a dues change (its field is hidden for other kinds, so it would be sent unseen).
   const setCategory = (c: string) => {
@@ -104,10 +108,10 @@ export default function NewMotion({ meetings, canRestricted }: { meetings: { id:
   }, [pf]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function suggest() {
-    if (locked || f.restricted) return; // restricted material never goes to the AI
+    if (locked || f.restricted || classifyBlocked) return; // restricted material never goes to the AI
     setBusy('suggest'); setError(null);
     try {
-      const r = await act('motion_suggest', { title: f.title, body: f.body });
+      const r = await act('motion_suggest', { title: f.title, body: f.body, screen_restrict: screenRestrict ?? null });
       // Classify fills empty fields only. A figure the proposer entered is never overwritten. Whether what the AI
       // read disagrees is decided in ONE place, the server's preflight (round 8): a real disagreement shows there
       // as "Needs review" and keeps authority from being confirmed; no separate note here can contradict it.
@@ -138,8 +142,9 @@ export default function NewMotion({ meetings, canRestricted }: { meetings: { id:
           <Field label="Title"><input className={inputCls} value={f.title} onChange={(e) => set('title', e.target.value)} placeholder="Resurface Courts 1–8" /></Field>
           <Field label="Motion text" hint="Write it the way it should appear in the minutes: “Authorize the General Manager to…”"><textarea className={inputCls} rows={4} value={f.body} onChange={(e) => set('body', e.target.value)} /></Field>
           <div className="flex items-center gap-3">
-            <Button kind="secondary" onClick={suggest} busy={busy === 'suggest'} disabled={(!f.title && !f.body) || locked || f.restricted}>Classify with AI</Button>
+            <Button kind="secondary" onClick={suggest} busy={busy === 'suggest'} disabled={(!f.title && !f.body) || locked || f.restricted || classifyBlocked}>Classify with AI</Button>
             {hint && <span className="text-[13px] text-[#5C5A55]">{hint}</span>}
+            {classifyBlocked && !locked && <span className="text-[13px] text-[#5C5A55]">Classify with AI is available once the first-screen question about restricting anyone’s membership privileges is answered No.</span>}
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="How the board votes"><select className={inputCls} value={f.method} onChange={(e) => set('method', e.target.value)}>{METHODS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>

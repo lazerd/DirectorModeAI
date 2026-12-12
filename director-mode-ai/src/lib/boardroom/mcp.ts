@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { APP_URL } from '@/lib/appUrl';
 import { sessionForEmail, todayISO, votingDirectors, ROLE_LABEL, type Session } from './access';
+import { motionStateText } from './voting';
 import { allSections, getDecision, getSection, rosterNames, searchDecisions, searchMinutes, searchSections, bestExcerpt } from './knowledge';
 import { recordsForConnector } from './ask';
 import { aiSafeDecision, aiSafeText, aiViewer, decisionForAi, financeForAi, plainTally, redactForAi, RESTRICTED_REPLY, RESTRICTED_NOTICE, VOTES_PROMPT_RULE } from './boundary';
@@ -232,12 +233,14 @@ export function buildBoardroomServer(email: string): McpServer {
 
   server.registerTool('list_open_votes', {
     title: 'Open votes', annotations: { title: 'Open votes', ...RO },
-    description: 'Motions open for voting: the text, how many directors have responded, and the deadline. For a motion decided at a board meeting, responses before the meeting are non-binding advance indications, not votes: the vote is taken at the meeting. Written consents are real votes. Individual votes are never shown. Voting happens on the website.',
+    description: 'Motions not yet decided: where each stands (state), the text, how many directors have responded, and the deadline. For a motion decided at a board meeting, responses before the meeting are non-binding advance indications, not votes: the vote is taken at the meeting. Written consents are real votes. Individual votes are never shown. Voting happens on the website.',
     inputSchema: { club },
   }, async (a) => guard(async () => {
     const s = await sess(a.club, 'list_open_votes');
     const { data } = await getSupabaseAdmin().from('br_motions').select('id, title, body, method, version, amount_cents, closes_at, category, meeting_id, params, restricted, status').eq('org_id', s.org.id).eq('status', 'open').eq('restricted', false).order('closes_at');
     const [voters, names] = await Promise.all([votingDirectors(s.org.id), rosterNames(s.org.id)]);
+    const mIds = Array.from(new Set((data ?? []).map((m) => m.meeting_id).filter(Boolean)));
+    const { data: mts } = mIds.length ? await getSupabaseAdmin().from('br_meetings').select('id, starts_at, status').eq('org_id', s.org.id).in('id', mIds) : { data: [] as any[] };
     const out = await Promise.all((data ?? []).map(async (m) => {
       const t = await tallyFor(m.id, m.version, m.method);
       // Before a meeting motion is recorded, responses are advance indications, never votes.
@@ -245,7 +248,7 @@ export function buildBoardroomServer(email: string): McpServer {
       const mine = t.voted.has(s.person.id);
       // Recomputed now, server-side: anything unresolved is reported, never presented as settled.
       const g = gateTransition('connector', await preflightFor(s.org.id, m), m);
-      return { title: m.title, unresolved_before_decision: g.blockers, motion: aiSafeText(m.body, names), method: m.method, amount_dollars: m.amount_cents != null ? m.amount_cents / 100 : null, closes_at: m.closes_at, directors: voters.length,
+      return { title: m.title, state: motionStateText(m, ((mts ?? []) as any[]).find((x) => x.id === m.meeting_id) ?? null), unresolved_before_decision: g.blockers, motion: aiSafeText(m.body, names), method: m.method, amount_dollars: m.amount_cents != null ? m.amount_cents / 100 : null, closes_at: m.closes_at, directors: voters.length,
         ...(advance ? { decided_at: 'the board meeting (not yet voted)', advance_indications_not_votes: t.voted.size, you_gave_an_advance_indication: mine } : { voted: t.voted.size, you_have_voted: mine }),
         vote_here: link(`/boardroom/app/motions/${m.id}`) };
     }));

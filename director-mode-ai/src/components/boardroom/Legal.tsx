@@ -3,8 +3,11 @@ import type { ReactNode } from 'react';
 
 /** Shared frame for Boardroom's own privacy and terms pages: ivory paper, plain headings, readable measure. */
 
-export const LEGAL_UPDATED = 'December 11, 2026';
+export const LEGAL_UPDATED = 'December 12, 2026';
+/** ClubMode's existing support inbox (also used by /support, /privacy, /terms). Boardroom pages send it with a Boardroom subject. */
 export const LEGAL_CONTACT = 'hello@clubmode.ai';
+/** A mailto for Boardroom with a subject line, so a Boardroom message is never mistaken for another product's. */
+export const boardroomMailto = (subject: string) => `mailto:${LEGAL_CONTACT}?subject=${encodeURIComponent(subject)}`;
 
 export function LegalPage({ title, intro, children }: { title: string; intro: ReactNode; children: ReactNode }) {
   return (
@@ -19,6 +22,7 @@ export function LegalPage({ title, intro, children }: { title: string; intro: Re
             <Link href="/boardroom/privacy" className="hover:text-white">Privacy</Link>
             <Link href="/boardroom/security" className="hover:text-white">Security</Link>
             <Link href="/boardroom/terms" className="hover:text-white">Terms</Link>
+            <Link href="/boardroom/support" className="hover:text-white">Support</Link>
           </nav>
         </div>
       </header>
@@ -28,7 +32,7 @@ export function LegalPage({ title, intro, children }: { title: string; intro: Re
         <div className="mt-6 text-lg leading-relaxed text-[#3A3833]">{intro}</div>
         <div className="mt-4">{children}</div>
         <p className="mt-14 border-t border-[#E4DDD0] pt-6 text-sm text-[#6B675F]">
-          Questions: <a href={`mailto:${LEGAL_CONTACT}`} className="underline">{LEGAL_CONTACT}</a>. These pages cover ClubMode Boardroom. ClubMode’s other products have their own <Link href="/privacy" className="underline">privacy policy</Link> and <Link href="/terms" className="underline">terms</Link>.
+          Questions: <Link href="/boardroom/support" className="underline">Boardroom support</Link> or <a href={boardroomMailto('Boardroom question')} className="underline">{LEGAL_CONTACT}</a>. These pages cover ClubMode Boardroom. ClubMode’s other products have their own <Link href="/privacy" className="underline">privacy policy</Link> and <Link href="/terms" className="underline">terms</Link>.
         </p>
       </main>
     </div>

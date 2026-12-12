@@ -4,6 +4,7 @@ import { describe, expect, test } from 'vitest';
 import { decisionOf, runPreflight, type Category, type Preflight } from './preflight';
 import { gateTransition, preflightInputFromMotion, type MotionContext } from './gate';
 import { DEMO_RULES } from './demo/oakValleyRules';
+import { answerScreenAsSuggested } from './screen';
 import { authorityWarnings, cleanFactValues, confirmAllFacts, factBasis, stampFactValues, AUTHORITY_CONFIRMED, type FactConfirmations, type FactValues } from './facts';
 import { duesAnalysis, duesTimeline, fmtPct, pctExceeds } from './numbers';
 
@@ -23,9 +24,12 @@ const run = (category: Category, title: string, body: string, x: X = {}, extra: 
 /** A person confirms everything that can be confirmed, exactly as shown (repeated until stable). */
 function confirmAll(category: Category, title: string, body: string, x: X = {}): Preflight {
   let p = run(category, title, body, x);
-  for (let i = 0; i < 4; i++) {
+  // Round 10: the person also answers the initial screen (as suggested) and selects the lender's fees as the wording states them.
+  let y: any = x;
+  for (let i = 0; i < 5; i++) {
+    y = answerScreenAsSuggested(p, y);
     const figures = Object.fromEntries((p.proposals ?? []).map((q) => [q.key, { basis: subjectOf(title, body), by: 'Riley Chen', at: '2026-12-12T17:00:00Z' }]));
-    p = run(category, title, body, x, { factConfirmations: confirmAllFacts(p), figures });
+    p = run(category, title, body, y, { factConfirmations: confirmAllFacts(p), figures });
   }
   return p;
 }

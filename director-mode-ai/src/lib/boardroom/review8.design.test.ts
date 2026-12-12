@@ -169,7 +169,7 @@ describe('restricted-votes note', () => {
     const exp = readFileSync(path.join(__dirname, '../../app/api/boardroom/export/route.ts'), 'utf8');
     expect(exp).not.toMatch(/br_ask_log/); // and not in the export
     const client = readFileSync(path.join(__dirname, '../../components/boardroom/AskClient.tsx'), 'utf8');
-    expect(client).toMatch(/Who sees your questions: only you/);
+    expect(client).toMatch(/Who sees your questions in Boardroom: only you/);
   });
 });
 

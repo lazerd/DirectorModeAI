@@ -9,7 +9,40 @@ export function wantsVerbatim(question: string | null | undefined): boolean {
   return VERBATIM.test(String(question ?? ''));
 }
 
-export const VERBATIM_PROMPT_RULE = 'If the person asks for a quote, the exact wording, verbatim text or word for word: the FIRST citation must be the exact words they asked for (the whole sentence or clause, not shortened), and the headline names where it comes from ("Section 6.11 of the bylaws says:") instead of paraphrasing it. The quotation is shown to them first, so don\'t restate it in "why".';
+export const VERBATIM_PROMPT_RULE = 'If the person asks for a quote, the exact wording, verbatim text or word for word: the FIRST citation must be the exact words they asked for (the whole sentence or clause, not shortened), and the headline names where it comes from ("Section 6.11 of the bylaws says:") instead of paraphrasing it. The quotation is shown to them first, so don\'t restate it in "why". If they ask for a quote AND ask something else in the same message, the FIRST citation is still the quote they asked for (even when it comes from a board packet paper), and the headline answers the other question directly.';
+
+/* ---------- which citation is the one they asked for ---------- */
+
+const SUBJECT_STOP = new Set(['quote', 'quotes', 'quoting', 'quotation', 'exact', 'exactly', 'verbatim', 'word', 'words', 'wording', 'text', 'language', 'precise', 'please', 'give', 'show', 'tell', 'read', 'what', 'which', 'that', 'this', 'from', 'with', 'about', 'says', 'said', 'does', 'have', 'there', 'their', 'they', 'into', 'section', 'article']);
+const stems = (t: string) => (t.toLowerCase().match(/[a-z]{4,}/g) ?? []).filter((w) => !SUBJECT_STOP.has(w)).map((w) => w.slice(0, 5));
+
+/**
+ * Review 9: what the person asked to have quoted, as word stems from the sentence that asks for the quote
+ * ("Quote the exact funding plan instruction for early payment. Has the board awarded the contract yet?" gives
+ * fundi, plan, instr, early, payme). The other question in the message doesn't count.
+ */
+export function quoteSubject(question: string | null | undefined): string[] {
+  const q = String(question ?? '');
+  const sentence = q.split(/[.?!]\s+/).find((x) => VERBATIM.test(x)) ?? '';
+  return Array.from(new Set(stems(sentence)));
+}
+
+/**
+ * The citation that best matches what they asked to have quoted (its words and its source label), or null when
+ * nothing matches. Ties keep the model's order. Business and packet sources count: a funding plan's instruction
+ * lives in a board packet paper.
+ */
+export function requestedQuote<C extends { quote: string; label?: string }>(question: string | null | undefined, cites: C[]): C | null {
+  const subject = quoteSubject(question);
+  if (!subject.length || !wantsVerbatim(question)) return null;
+  let best: C | null = null, bestScore = 0;
+  for (const c of cites) {
+    const have = new Set(stems(`${c.quote} ${c.label ?? ''}`));
+    const score = subject.filter((w) => have.has(w)).length;
+    if (score > bestScore) { best = c; bestScore = score; }
+  }
+  return best;
+}
 
 /* ---------- answer shaping: what leads, and what is dropped ---------- */
 
@@ -71,7 +104,9 @@ export function shapeAnswer(question: string | null | undefined, a: { headline?:
     return { lead: [], rest: [], headline: un.headline, why: un.why, detail: '', next: un.offer, status: 'not_found', unavailable: un };
   }
   const verbatim = wantsVerbatim(question) && cites.length > 0;
-  const primary = verbatim ? cites.filter((c) => c.kind !== 'business' && c.kind !== 'packet').slice(0, 2) : [];
+  // The quotation they asked for leads, then the answer (review 9: "quote X; has Y happened?" led with Y's record).
+  const asked = verbatim ? requestedQuote(question, cites) : null;
+  const primary = asked ? [asked] : verbatim ? cites.filter((c) => c.kind !== 'business' && c.kind !== 'packet').slice(0, 2) : [];
   const lead = primary.length ? primary : verbatim ? cites.slice(0, 1) : [];
   const rest = cites.filter((c) => !lead.includes(c));
   if (lead.length && isQuoteIntro(headline)) {

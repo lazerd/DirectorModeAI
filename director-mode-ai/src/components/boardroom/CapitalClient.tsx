@@ -1,13 +1,14 @@
 'use client';
 
-import { useState, type ReactNode } from 'react';
-import { MONTHS, assessmentOnlySummary, assessmentTiming, monthlyProjection, type MonthlyCheck, type MonthTiming, type PlanOption, type ReservePlan, type YearMonth, type YearRow } from '@/lib/boardroom/reserve';
+import { useMemo, useState, type ReactNode } from 'react';
+import { ASSUMED_PAY_MONTH, MONTHS, assessmentOnlySummary, assessmentTiming, monthlyProjection, reservePlan, type Component, type MonthlyCheck, type MonthTiming, type PlanOption, type ReservePlan, type YearMonth, type YearRow } from '@/lib/boardroom/reserve';
 import { axisUsd, capitalSummary, FUNDING_TO_CONFIRM, fundingComparison, horizons, monthLow, niceTicks, type ComparisonRow } from '@/lib/boardroom/reserveView';
 import { Badge, Button, Disclosure, ErrorLine, Field, T, inputCls, usd, useAct } from './ui';
 
 const d = (c: number | null | undefined) => (c == null ? '' : String(c / 100));
 
-type Comp = { id: string; name: string; cost_cents: number };
+/** A reserve component, in full: the page reruns the projection here when the collection month changes. */
+type Comp = Component;
 
 /** Guess which planned component a quote is for, so the same work isn't counted twice. Mirrors guessQuoteComponent in reserve.ts. */
 function guess(cs: Comp[], quoteCents: number): string {
@@ -19,7 +20,7 @@ export type Known = Record<string, { year: number; month: number; source: string
 /** Who must approve each way of paying, from the club's rules (memberApprovalNote). Null: no rule on file. */
 export type Approval = { assessment: string | null; borrowing: string | null };
 const ASSESSMENT_FALLBACK = 'Check the bylaws first: no rule on assessments is on file, and many clubs need a member vote for one.';
-type Settings = { reserve_cents: number; committed_cents: number; floor_cents: number; annual_contribution_cents: number; inflation_pct: number; interest_pct: number };
+type Settings = { reserve_cents: number; committed_cents: number; floor_cents: number; annual_contribution_cents: number; inflation_pct: number; interest_pct: number; member_units: number; as_of?: string | null };
 const monthValue = (m?: { year: number; month: number } | null) => (m ? `${m.year}-${String(m.month).padStart(2, '0')}` : '');
 const parseMonth = (v: string): YearMonth | null => { const x = /^(\d{4})-(\d{2})$/.exec(v); return x ? { year: Number(x[1]), month: Number(x[2]) } : null; };
 
@@ -50,7 +51,20 @@ export function CapitalPlanner({ plan: base, components, defaultQuote, settings,
   const hasQuote = !!r?.plan;
   const withQuote = view !== 'saved' && hasQuote;
   const comparing = view === 'compare' && hasQuote;
-  const plan: ReservePlan = withQuote ? r.plan : base;
+  // A quote carries its own payment date inside the plan (reserve.ts); these are the club's notes for everything else.
+  const timing: MonthTiming = useMemo(() => ({
+    assessmentMonth,
+    paymentMonths: Object.fromEntries(Object.entries(known).map(([id, m]) => [id, { year: m.year, month: m.month }])),
+  }), [assessmentMonth, known]);
+  // One set of dated cash flows: the server's plan is projected with a January collection. When the board
+  // picks another month, rerun the same plan here so every option's assessment and contribution are re-sized
+  // and every year-end row (and its interest) uses the month the money actually arrives.
+  const shown: ReservePlan = withQuote ? r.plan : base;
+  const plan: ReservePlan = useMemo(
+    () => ((shown.timing?.assessmentMonth ?? 1) === assessmentMonth ? shown
+      : reservePlan(components, settings, shown.planYear, { years: shown.years, quote: shown.quote, timing })),
+    [shown, assessmentMonth, components, settings, timing],
+  );
   const qCents = Math.round(Number(f.quote.replace(/[$,]/g, '')) * 100) || 0;
   const quoteName = r?.plan?.quoteComponent ? `for ${r.plan.quoteComponent}` : 'as new work';
   const paidLabel = (p?: { year: number; month: number } | null) => (p ? `paid ${MONTHS[p.month - 1]} ${p.year}` : 'payment month not entered');
@@ -61,11 +75,6 @@ export function CapitalPlanner({ plan: base, components, defaultQuote, settings,
   const [ranWith, setRanWith] = useState<typeof f | null>(null);
   const stale = !!r && !!ranWith && (ranWith.quote !== f.quote || ranWith.component_id !== f.component_id || ranWith.pay_month !== f.pay_month || ranWith.months !== f.months);
 
-  // A quote carries its own payment date inside the plan (reserve.ts); these are the club's notes for everything else.
-  const timing: MonthTiming = {
-    assessmentMonth,
-    paymentMonths: Object.fromEntries(Object.entries(known).map(([id, m]) => [id, { year: m.year, month: m.month }])),
-  };
   const monthly = (rows: YearRow[], startCash = plan.startCash) => monthlyProjection(rows, settings, startCash, timing);
   const m = monthly(plan.baseline.rows);
   const mBase = comparing ? monthly(base.baseline.rows, base.startCash) : null;
@@ -73,7 +82,7 @@ export function CapitalPlanner({ plan: base, components, defaultQuote, settings,
   const sum = capitalSummary(plan, m);
   const sumBase = mBase ? capitalSummary(base, mBase) : null;
   // The project being weighed: the quote's payment month once run, otherwise the month on the form (the open motion's).
-  const projectMonth: YearMonth | null = withQuote ? (r.pay ?? { year: base.planYear, month: 1 }) : parseMonth(ranWith?.pay_month ?? f.pay_month);
+  const projectMonth: YearMonth | null = withQuote ? (r.pay ?? { year: base.planYear, month: ASSUMED_PAY_MONTH }) : parseMonth(ranWith?.pay_month ?? f.pay_month);
 
   async function runQuote() {
     const x = await run('scenario', f, { refresh: false });
@@ -112,7 +121,8 @@ export function CapitalPlanner({ plan: base, components, defaultQuote, settings,
         <div className="rounded-xl border border-[#E4DDD0] bg-white px-4 sm:px-6">
           <Disclosure summary="How this is calculated">
             <div className="space-y-3 pb-4 text-sm leading-relaxed text-[#3D3B37]">
-              <p><b>Lowest projected cash</b> is the month-by-month view (question 4): contributions arrive as one twelfth of the year each month, and each project is paid at the start of its month, before that month’s contribution. <b>Year-end figures</b> come from the annual projection (questions 2 and 3).</p>
+              <p><b>Lowest projected cash</b> is the month-by-month view (question 4): contributions arrive as one twelfth of the year each month, and each project is paid at the start of its month, before that month’s contribution. Work with no payment month is assumed paid in July. <b>Year-end figures</b> (questions 2 and 3) add up those same months, so each December balance equals that year’s closing cash.</p>
+              <p><b>Interest</b> is {settings.interest_pct}% a year, credited monthly at {settings.interest_pct}% ÷ 12 on the balance at the start of each month plus any assessment collected that month. Money collected in December earns one month of interest that year; a project payment stops earning the month after it is paid. Each year’s interest in the reconciliation table is the sum of its twelve months. Changing the collection month in question 4 reruns every option, so the assessment and contribution amounts are sized for that month.</p>
               <p><b>Percent funded:</b> {percentFundedHint}</p>
               <ul className="list-disc space-y-1 pl-5">{plan.assumptions.map((a, i) => <li key={i}>{a}</li>)}{m.notes.map((a, i) => <li key={`m${i}`}>{a}</li>)}</ul>
             </div>
@@ -136,7 +146,7 @@ export function CapitalPlanner({ plan: base, components, defaultQuote, settings,
                 {components.map((c) => <option key={c.id} value={c.id}>{c.name} (estimate {usd(c.cost_cents)})</option>)}
               </select>
             </Field>
-            <Field label="When is the contractor paid?" hint={`From the quote or motion. The whole payment is charged in that month and year; if that’s a different year from the component’s scheduled replacement, the replacement moves with it. Leave blank if not known: it is then charged in ${base.planYear} and the month-by-month check assumes January, the most cautious case.`}>
+            <Field label="When is the contractor paid?" hint={`From the quote or motion. The whole payment is charged in that month and year; if that’s a different year from the component’s scheduled replacement, the replacement moves with it. Leave blank if not known: it is then charged in ${base.planYear} and assumed paid in July (mid-year), in the year-end table and the month-by-month check alike.`}>
               <input type="month" className={inputCls} value={f.pay_month} onChange={(e) => setF({ ...f, pay_month: e.target.value })} />
             </Field>
             <Button busy={!!busy} disabled={!qCents} onClick={runQuote}>Run the numbers</Button>
@@ -367,7 +377,7 @@ function Monthly({ m, plan, scenario, assessmentMonth, setAssessmentMonth }: { m
         {hasAssessment || plan.options.some((o) => o.oneTime > 0) ? (
           <label className="flex flex-wrap items-center gap-2 text-sm">Assessment collected in
             <select className="min-h-[44px] rounded-lg border border-[#CFC6B5] bg-white px-2 py-1 text-base" value={assessmentMonth} onChange={(e) => setAssessmentMonth(Number(e.target.value))}>{MONTHS.map((x, i) => <option key={x} value={i + 1}>{x} {plan.planYear}</option>)}</select>
-            <span className="text-[13px] text-[#6B675F]">Used for the options that include an assessment.</span>
+            <span className="text-[13px] text-[#6B675F]">Every option is re-sized for this month: the year-end table, its interest and the minimum assessment all follow it.</span>
           </label>
         ) : null}
         <div className="overflow-x-auto rounded-lg border border-[#EFE9DE]">

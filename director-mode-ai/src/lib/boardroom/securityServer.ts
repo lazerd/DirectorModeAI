@@ -10,6 +10,23 @@ import { liveGrantEmails } from './accessOps';
 export const canSeeSecurity = (s: Session) => s.can.manage || s.can.gm;
 /** Who may remove someone's access or revoke a connector: president, secretary or administrator. */
 export const canRemoveAccess = (s: Session) => s.can.manage;
+/**
+ * Who may open the screen at all (review 9): the officers above to change things; voting directors read-only, so
+ * they can see who controls the club's records; on the sample club, any visitor (read-only unless they act as an
+ * officer). The API checks every change separately (security.ts securityOpRefusal).
+ */
+export const canViewSecurity = (s: Session) => canSeeSecurity(s) || s.can.vote || s.org.is_demo;
+
+/** Sample club only: the officer personas a visitor can switch to to try the controls. */
+export async function demoOfficerPersonas(s: Session): Promise<{ id: string; name: string; role: string }[]> {
+  if (!s.org.is_demo) return [];
+  const { data } = await getSupabaseAdmin().from('br_people').select('id, name, br_roles(role)').eq('org_id', s.org.id).eq('is_demo_persona', true).order('name');
+  const order = ['president', 'secretary', 'gm'];
+  return ((data ?? []) as any[])
+    .map((p) => ({ id: p.id as string, name: p.name as string, role: order.find((k) => (p.br_roles ?? []).some((r: any) => r.role === k)) ?? '' }))
+    .filter((p) => p.role && p.id !== s.person.id)
+    .sort((a, b) => order.indexOf(a.role) - order.indexOf(b.role));
+}
 
 /** Everything the Security & Access screen shows, read fresh. */
 export async function securityOverview(s: Session) {

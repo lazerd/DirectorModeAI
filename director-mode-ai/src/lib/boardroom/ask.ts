@@ -5,7 +5,7 @@ import { claude } from './ai';
 import { builtInAiBlockedMessage } from './aiPolicy';
 import { allSections, rosterNames, searchMinutes, searchSections } from './knowledge';
 import { verifyQuotes } from './quotes';
-import { VERBATIM_PROMPT_RULE, unavailableSource } from './verbatim';
+import { VERBATIM_PROMPT_RULE, requestedQuote, unavailableSource } from './verbatim';
 import type { Session } from './access';
 import { lawNotes } from './law';
 import { CAT } from './usfrc';
@@ -17,6 +17,7 @@ import { orgRules, preflightFor, readinessFor, tallyFor } from './motions';
 import { borrowingScenarios } from './borrowing';
 import { authorityText } from './preflight';
 import { visibleToVisitor } from './demo/visible';
+import { motionStateText } from './voting';
 import { assignmentsForVisitor } from './demo/visitor';
 import { statutesFor, statutesCovered, statutoryFlags, type Statute } from './statutes';
 import { currentInsights, dedupeAgainst, packetText, parseAskReply, readableFallback, type PacketMotion } from './askContext';
@@ -80,6 +81,7 @@ Rules:
 - If the question needs legal, tax or accounting judgment, give what the documents say and recommend the secretary, counsel or the club's CPA confirm it.
 - For money questions, use the figures in the financial SOURCES and show simple arithmetic when you combine them. Never invent a number or a line item that isn't there; if a figure isn't in the sources, say so.
 - Reserve timing: the capital plan has a year-end table AND a month-by-month forecast for the next 24 months (when each project is paid, the contribution assumption, the lowest point in each month). For a question about a particular month, a payment date or a floor that applies "at all times", use the month-by-month forecast. Keep "if paid today" and "paid on its scheduled date" apart: give both figures and say which date the motion actually uses.
+- Where a motion stands: use its "State:" line's words and never call a motion "open for voting" when the State line says directors can indicate preferences (advance indications are not votes). A motion that isn't decided has approved nothing: when asked whether something was approved, awarded or decided, say plainly that it hasn't, then where it stands (for example: "No contract has been awarded. Directors can indicate their preferences now. The board will vote on December 15.").
 - Never write source ids (S1, S12, S59(b)), JSON or internal labels in your text. Refer to a source by its plain name ("the bylaws on quorum", "the May 14, 2025 minutes"). Write vote counts as "7 in favor, 2 opposed".
 
 Format (directors read this in a meeting; short wins):
@@ -259,7 +261,8 @@ async function packetSources(s: Session, v: AiViewer, got: Retrieved, start: num
     const open = readiness?.items.some((i) => i.state !== 'info') ?? false;
     if (!mine.length && !open) continue;
     const agendaTitle = mine.find((a) => a.agenda?.title)?.agenda.title ?? null;
-    const text = packetText({ title: m.title, status: m.status, method: m.method, amount_cents: m.amount_cents, meeting: mt, agendaTitle, papers: mine, readiness, authority }, { finance: got.finance, question });
+    const state = motionStateText(m, mt ?? (m.meeting_id ? ((meetings ?? []) as any[]).find((x) => x.id === m.meeting_id) ?? null : null));
+    const text = packetText({ title: m.title, status: m.status, method: m.method, amount_cents: m.amount_cents, meeting: mt, agendaTitle, papers: mine, readiness, authority, state }, { finance: got.finance, question });
     out.push({ id: `S${start + out.length + 1}`, kind: 'packet', label: `Board packet: ${m.title}`, text, href: mt ? `/boardroom/app/meetings/${mt.id}/packet` : `/boardroom/app/motions/${m.id}` });
   }
   return out;
@@ -285,10 +288,21 @@ async function businessSources(s: Session, got: Retrieved, mt: { id: string; tit
   const voters = await votingDirectors(O);
   const ms = got.motions as any[];
   if (ms.length) {
+    // Review 9: each motion's state in the same words as the packet and the motion page (voting.ts motionStateText).
+    // A meeting motion before its meeting is NOT "open for voting": only advance indications are, and they aren't votes.
+    const mIds = Array.from(new Set(ms.map((m) => m.meeting_id).filter(Boolean)));
+    const { data: mtRows } = mIds.length ? await db.from('br_meetings').select('id, starts_at, status').eq('org_id', O).in('id', mIds) : { data: [] as any[] };
+    const meetingOf = (m: any) => ((mtRows ?? []) as any[]).find((x) => x.id === m.meeting_id) ?? null;
     const lines = await Promise.all(ms.map(async (m) => {
-      if (m.status === 'draft') return `- Draft, not yet open for voting: ${m.title}. Text: ${m.body}${m.amount_cents ? ` Amount: ${$(m.amount_cents)}.` : ''}`;
+      const state = motionStateText(m, meetingOf(m));
+      const head = `- ${m.title}. State: ${state} Text: ${m.body}${m.amount_cents ? ` Amount: ${$(m.amount_cents)}.` : ''}`;
+      if (m.status === 'draft') return head;
       const t = await tallyFor(m.id, m.version, m.method);
-      return `- Open for voting (${m.method.replace(/_/g, ' ')}${m.meeting_id ? ', decided at its meeting' : ''}): ${m.title}. Text: ${m.body}${m.amount_cents ? ` Amount: ${$(m.amount_cents)}.` : ''} ${t.voted.size} of ${voters.length} directors have responded so far. Voting closes ${m.closes_at ? new Date(m.closes_at).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/Los_Angeles' }) : 'when the chair closes it'}.`;
+      const meetingMotion = m.method !== 'written_consent' && !!m.meeting_id;
+      const responded = meetingMotion
+        ? (m.method === 'secret_ballot' ? '' : ` ${t.advance.voted.size} of ${voters.length} directors have given an advance indication so far (not votes; nothing is decided before the meeting).`)
+        : ` ${t.voted.size} of ${voters.length} directors have responded so far. Responses close ${m.closes_at ? new Date(m.closes_at).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/Los_Angeles' }) : 'when the chair closes them'}.`;
+      return `${head}${responded}`;
     }));
     out.push({ id: id(), kind: 'business', label: 'Motions in progress', text: `Motions not yet decided (individual votes are confidential and not listed):\n${lines.join('\n')}`, href: '/boardroom/app/motions' });
   }
@@ -373,7 +387,10 @@ QUESTION: ${question}`;
     warnings.push('ClubMode doesn’t maintain state-law rules for this club’s entity type yet, so this answer comes from the club’s own records. They can’t establish what state law allows; confirm with counsel.');
   }
   const byId = new Map(sources.map((x) => [x.id, x]));
-  const citations: Citation[] = ok.map((c) => ({ source_id: c.source_id, quote: c.quote, label: byId.get(c.source_id)?.label, kind: byId.get(c.source_id)?.kind, href: byId.get(c.source_id)?.href }));
+  const cited: Citation[] = ok.map((c) => ({ source_id: c.source_id, quote: c.quote, label: byId.get(c.source_id)?.label, kind: byId.get(c.source_id)?.kind, href: byId.get(c.source_id)?.href }));
+  // The quotation the person asked for goes first in the stored answer too (history, copy, connector).
+  const asked = requestedQuote(question, cited);
+  const citations: Citation[] = asked ? [asked, ...cited.filter((c) => c !== asked)] : cited;
   headline = headline || 'I couldn’t put together an answer.';
   // Asked for the contents of a source Ask can't read (draft minutes): the restriction leads, and any
   // other record is offered separately instead of being quoted in its place.

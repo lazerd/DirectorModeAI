@@ -24,6 +24,8 @@ import { isPlatformOwnerEmail } from '@/lib/platformOwner';
 import { sendInvite } from '@/lib/boardroom/onboarding';
 import { DEMO_VISITOR_OPS, demoNotSavedMessage } from '@/lib/boardroom/demo/sample';
 import { isSharedDemoEmail } from '@/lib/boardroom/demo/principal';
+import { cleanScreenInput, isScreenKey, screenProtected, SCREEN_QUESTIONS } from '@/lib/boardroom/screen';
+import { nextReceipts } from '@/lib/boardroom/receipt';
 
 /** Switched off on the demo board for everyone but the platform owner. (Visitors are limited further by DEMO_VISITOR_OPS below.) */
 const DEMO_LOCKED = new Set(['person_save', 'person_invite','role_end', 'doc_upload', 'rules_extract', 'rule_verify', 'reserve_settings', 'fin_import', 'fin_map', 'brief_stage', 'component_save', 'decision_status']);
@@ -67,16 +69,35 @@ type MotionDraft = { category: string; amount_cents: number | null; params: any;
 async function withFacts(s: Session, base: MotionDraft, b: any): Promise<{ params: any; pf: Preflight }> {
   // Round 9: only values entered for this exact wording (stamped by the form); anything else is dropped, never carried over.
   const subject = motionSubject(base.title ?? null, base.body ?? null);
-  const values = stampFactValues(cleanFactValues(b.fact_values, subject), subject);
+  const values = stampFactValues(screenFromBrowser(s, cleanFactValues(b.fact_values, subject), null), subject);
   const params0 = { ...(base.params ?? {}), ...(values ? { fact_values: values } : {}) };
   const pf0 = await preflightFor(s.org.id, { ...base, params: params0 });
   const asked = cleanFactConfirmations(b.facts) ?? {};
   const at = new Date().toISOString();
   const facts: FactConfirmations = {};
-  for (const g of pf0.facts ?? []) if (asked[g.kind]?.sig === g.sig && !g.unknown.length && !g.disputes.length) facts[g.kind] = { sig: g.sig, by: s.person.name || null, by_id: s.person.id || null, at };
+  for (const g of pf0.facts ?? []) if (asked[g.kind]?.sig === g.sig && !g.unknown.length && !g.disputes.length && !(g.pending ?? []).length) facts[g.kind] = { sig: g.sig, by: s.person.name || null, by_id: s.person.id || null, at };
   if (!Object.keys(facts).length) return { params: params0, pf: pf0 };
   const params = { ...params0, facts };
   return { params, pf: await preflightFor(s.org.id, { ...base, params }) };
+}
+
+/**
+ * Round 10: the initial screen as the browser sent it. Only the answers and the reasons are accepted; who
+ * accepted an override is set by the server alone (kept only while the answer and reason it accepted are
+ * unchanged), and who answered is the session's person.
+ */
+function screenFromBrowser(s: Session, values: Record<string, any> | null, prev: Record<string, any> | null): Record<string, any> | null {
+  if (!values?.screen) return values;
+  const screen: Record<string, any> = cleanScreenInput(values.screen, prev);
+  const changed = !prev || Object.keys(SCREEN_QUESTIONS).some((k) => prev[k] !== screen[k] || prev[`${k}_reason`] !== screen[`${k}_reason`]);
+  if (changed || !screen.answered_by) screen.answered_by = s.person.id || s.person.name || 'unknown';
+  return { ...values, screen };
+}
+/** Round 10: append (or supersede) the versioned authority record whenever the confirmed authority changes. */
+function withReceipts(m: any, params: any, pf: Preflight, patch: Record<string, unknown> = {}): any {
+  const merged = { ...m, ...patch, params };
+  const r = nextReceipts(params?.authority_receipts, pf, { title: merged.title, body: merged.body, version: merged.version ?? null, amount_cents: merged.amount_cents ?? null, params }, new Date().toISOString());
+  return r ? { ...params, authority_receipts: r } : params;
 }
 
 /**
@@ -86,6 +107,12 @@ async function withFacts(s: Session, base: MotionDraft, b: any): Promise<{ param
 async function storeGated(s: Session, m: any, patch: Record<string, unknown>, pf: Preflight) {
   const g = gateTransition('amend', pf, { status: m.status, restricted: (patch.restricted as boolean | undefined) ?? m.restricted });
   const paused = g.outcome === 'pause';
+  // Round 10: the authority record travels with every recompute; a lapsed authority supersedes its receipt.
+  const params0 = (patch.params as any) ?? m.params ?? {};
+  const params = withReceipts(m, params0, pf, patch);
+  if (params !== params0) patch = { ...patch, params };
+  // A restriction answered Yes or Unsure on the screen locks executive session on (never off here).
+  if (screenProtected(params?.fact_values?.screen) && !m.restricted && patch.restricted === undefined) patch = { ...patch, restricted: true };
   await getSupabaseAdmin().from('br_motions').update({ ...patch, preflight: pf, ...(paused ? { status: 'draft', opens_at: null, closes_at: null } : {}) }).eq('id', m.id);
   if (paused) await audit(s, 'motion_voting_paused', m.id, { reason: 'unresolved facts', blockers: g.blockers });
   return { paused, blockers: g.blockers };
@@ -117,6 +144,10 @@ const OPS: Record<string, Handler> = {
   async motion_suggest(s, b) {
     // Wording that disciplines a member stays out of AI processing (boundary.ts), whatever kind is picked.
     if (disciplineInText(motionSubject(b.title, b.body))) throw new Error('This motion reads as disciplining a member, so it is kept out of AI processing. Choose the kind of action yourself.');
+    // Round 10: before any AI call, the screen's restriction question must be answered No. Yes or Unsure is
+    // protected handling (executive session, no AI); unanswered, ClubMode doesn't yet know it's safe to send.
+    const restrict = b.fact_values?.screen?.restrict ?? b.screen_restrict ?? null;
+    if (restrict !== 'no') throw new Error(restrict === 'yes' || restrict === 'unsure' ? 'You answered that this motion may restrict someone’s membership privileges, so it is kept out of AI processing (executive session). Choose the kind of action yourself.' : 'Answer the first-screen question about restricting anyone’s membership privileges (No) before using Classify with AI.');
     return suggestCategory(String(b.title ?? ''), String(b.body ?? ''));
   },
   async motion_preflight(s, b) {
@@ -140,7 +171,8 @@ const OPS: Record<string, Handler> = {
       // Round 9: stored values for earlier wording are dropped; what is entered now is stamped with the current wording.
       const subject = motionSubject(m.title, m.body);
       const all = { ...(cleanFactValues(m.params?.fact_values, subject) ?? {}) };
-      const v = stampFactValues(cleanFactValues({ [kind]: b.values }), subject)?.[kind];
+      const raw = cleanFactValues({ [kind]: b.values });
+      const v = stampFactValues(kind === 'screen' ? screenFromBrowser(s, raw, all.screen ?? null) : raw, subject)?.[kind];
       if (v) all[kind] = v; else delete all[kind];
       params.fact_values = all;
     }
@@ -152,6 +184,7 @@ const OPS: Record<string, Handler> = {
     if (b.answer === 'confirm') {
       if (!g) throw new Error(`This motion has no ${FACT_TITLES[kind].toLowerCase()} facts to confirm.`);
       if (g.unknown.length || g.disputes.length) throw new Error(`Settle these first: ${[...g.disputes, ...g.unknown].join(' ')}`);
+      if ((g.pending ?? []).length) throw new Error(`Answer these first: ${g.pending.join(' ')}`);
       if (b.sig && b.sig !== g.sig) throw new Error('These facts changed since you looked at them. Check them again.');
       facts[kind] = { sig: g.sig, by: s.person.name || null, by_id: s.person.id || null, at: new Date().toISOString() };
     }
@@ -202,6 +235,35 @@ const OPS: Record<string, Handler> = {
     return { ok: true, ...g };
   },
   /**
+   * Round 10: the secretary or president accepts a "No" on the initial screen against wording that states the
+   * thing (an override with a substantive reason). Not the person who answered, and not the proposer.
+   */
+  async motion_screen_accept(s, b) {
+    const db = getSupabaseAdmin();
+    const { data: m } = await db.from('br_motions').select('*').eq('id', b.id).eq('org_id', s.org.id).single();
+    need(!!m && s.can.manage, 'Only the president or the secretary can accept an override.');
+    if (m.restricted && !s.can.restricted) throw new Error('Not available.');
+    if (!['draft', 'open'].includes(m.status)) throw new Error('Only draft or open motions can be changed.');
+    if (!isScreenKey(b.key)) throw new Error('Unknown question.');
+    const subject = motionSubject(m.title, m.body);
+    const all: any = { ...(cleanFactValues(m.params?.fact_values, subject) ?? {}) };
+    const sc = all.screen;
+    need(m.created_by !== s.person.id && sc?.answered_by !== s.person.id && sc?.answered_by !== s.person.name, 'The person who answered can’t also accept the override. Ask the other officer (president or secretary).');
+    if (!sc || sc[b.key] !== 'no' || !sc[`${b.key}_reason`]) throw new Error('There is no override to accept.');
+    const problem = reasonProblem(sc[`${b.key}_reason`]);
+    if (problem) throw new Error(problem);
+    all.screen = { ...sc, [`${b.key}_accepted_by`]: s.person.name || s.person.id || 'officer' };
+    const params = { ...(m.params ?? {}), fact_values: stampFactValues(all, subject) };
+    // The screen's confirmation was for the facts before the acceptance.
+    const facts: FactConfirmations = { ...(cleanFactConfirmations(m.params?.facts) ?? {}) };
+    delete facts.screen;
+    params.facts = facts;
+    const pf = await preflightFor(s.org.id, { ...m, params });
+    const g = await storeGated(s, m, { params }, pf);
+    await audit(s, 'motion_screen_override_accepted', m.id, { question: SCREEN_QUESTIONS[b.key as keyof typeof SCREEN_QUESTIONS], reason: sc[`${b.key}_reason`] });
+    return { ok: true, ...g };
+  },
+  /**
    * Confirm (or withdraw) the parser's proposed reading of figures on a draft or open motion: "Total: 4 × $2,000 =
    * $8,000". Recorded with who and when, for the exact wording; a later edit to the wording lapses it.
    */
@@ -248,11 +310,12 @@ const OPS: Record<string, Handler> = {
     // ignored. Fact confirmations count only for exactly the facts recomputed here (withFacts).
     const { params, pf } = await withFacts(s, { category: b.category, amount_cents: cents(b.amount), params: params0, method: b.method, title: b.title ?? null, body: b.body ?? null }, b);
     const restrictedNow = forced || !!pf.restricted || (!!b.restricted && s.can.restricted);
+    if (screenProtected(params?.fact_values?.screen)) params.no_ai = true;
     if (pf.restricted && !forced) need(s.can.restricted, 'Member discipline is handled in executive session. Ask the president or secretary to propose it.');
     const g = gateTransition('save', pf, { status: 'draft', restricted: restrictedNow });
     const { data, error } = await db.from('br_motions').insert({
       org_id: s.org.id, meeting_id: b.meeting_id || null, title: String(b.title).slice(0, 200), body: String(b.body).slice(0, 5000),
-      category: b.category, amount_cents: cents(b.amount), method: b.method, status: 'draft', preflight: pf, params,
+      category: b.category, amount_cents: cents(b.amount), method: b.method, status: 'draft', preflight: pf, params: withReceipts({ title: b.title, body: b.body, version: 1, amount_cents: cents(b.amount) }, params, pf),
       restricted: restrictedNow, created_by: s.person.id || null, moved_by: s.person.id || null,
     }).select('id').single();
     if (error) throw error;
@@ -743,6 +806,12 @@ export async function POST(req: Request) {
   // Demo visitors share one login: anything that would change the board for the next visitor is not saved.
   if (s.org.is_demo && !DEMO_VISITOR_OPS.has(b.op) && !isPlatformOwnerEmail(s.email)) {
     return NextResponse.json({ error: demoNotSavedMessage(b.op, b), demo: true }, { status: 409 });
+  }
+  // Round 10: "Act as" is one cookie shared by every tab. A page rendered for one persona must not act as
+  // another that a different tab switched to: refuse, so the page reloads (who confirms is always the session).
+  if (s.org.is_demo && typeof b._as === 'string' && b.op !== 'act_as' && b.op !== 'switch_org') {
+    const now = s.actingAs ? s.person.id : '';
+    if (b._as !== now) return NextResponse.json({ error: `You’re now acting as ${s.actingAs ? s.person.name : 'yourself (administrator)'} (changed in another tab). Reload this page before continuing.`, persona_changed: true }, { status: 409 });
   }
   try {
     return NextResponse.json((await fn(s, b)) ?? { ok: true });

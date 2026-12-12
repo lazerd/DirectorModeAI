@@ -7,13 +7,22 @@
  * table, the "can we afford it" answers and every funding option) comes from projectReserves()
  * with the same settings, and every funding option is proved by rerunning it.
  *
+ * One set of dated cash flows. Every year is built month by month (yearMonths): the assessment in
+ * the month it is collected, each project in its payment month (July, mid-year, when no payment
+ * month is on file: ASSUMED_PAY_MONTH), contributions as annual ÷ 12 each month. The year-end row is the sum
+ * of its twelve months, so the annual table and the month-by-month view can never disagree.
+ *
  * Timing assumptions (stated on the page):
  *  - The plan starts January 1 of the plan year with reserve cash less commitments.
- *  - Contributions for a year arrive during that year; a one-time assessment is counted from
- *    January 1 of the plan year in the year-end table. The month it is actually collected (and
- *    whether that is before the first project is paid) is spelled out by assessmentTiming().
- *  - Interest is earned on the balance at the start of the year (after any assessment).
- *  - Balances are tested at each year end against the board's floor.
+ *  - Contributions arrive evenly, one twelfth of the year each month (the rounding in December).
+ *  - A one-time assessment arrives at the start of its collection month (MonthTiming.assessmentMonth,
+ *    January by default); a project is paid at the start of its payment month.
+ *  - Interest convention (the same one the month-by-month view has always used): each month earns
+ *    the annual rate ÷ 12 on the balance at the start of the month plus any assessment collected that
+ *    month (a negative balance earns nothing). Money collected in December earns one month of interest
+ *    that year; a project paid in a month stops earning from the next month; a month's contribution
+ *    starts earning the month after it arrives. The year's interest is the sum of its twelve months.
+ *  - Balances are tested at each year end against the board's floor (and month by month for 24 months).
  *  - Component costs are in their cost year's dollars and grow with construction inflation; a
  *    contractor quote is a fixed price and is not inflated.
  */
@@ -81,6 +90,7 @@ export type Spend = {
   pay?: YearMonth | null;
 };
 export type YearMonth = { year: number; month: number };
+/** One year: the sum of its twelve dated months (yearMonths). interest is the sum of the monthly interest. */
 export type YearRow = { year: number; start: number; oneTime: number; contribution: number; interest: number; spend: number; end: number; items: string[]; spends: Spend[] };
 
 /**
@@ -105,11 +115,13 @@ export function payMonthProblem(pay: YearMonth | null | undefined, planYear: num
 export type ProjectionOptions = {
   /** Level contribution, or one per year (index 0 = plan year). Defaults to the settings' contribution. */
   contribution?: number | ((year: number, index: number) => number);
-  /** Collected at the start of the plan year, before its first project is paid. */
+  /** Collected once in the plan year, at the start of timing.assessmentMonth (January by default). */
   oneTime?: number;
   /** Component id → years its next replacement is pushed back. */
   deferrals?: Record<string, number>;
   quote?: ProjectQuote | null;
+  /** When the assessment is collected and when each project is paid. The same timing must go to monthlyProjection to see these months. */
+  timing?: MonthTiming;
 };
 
 const usdText = (c: number) => `${c < 0 ? '−' : ''}$${Math.round(Math.abs(c) / 100).toLocaleString('en-US')}`;
@@ -119,7 +131,6 @@ export function projectReserves(cs: Component[], s: ReserveSettings, year: numbe
   const contrib = o.contribution ?? s.annual_contribution_cents;
   const contributionFor = typeof contrib === 'function' ? contrib : () => contrib;
   const infl = 1 + Number(s.inflation_pct) / 100;
-  const rate = Number(s.interest_pct) / 100;
   const quote = o.quote && o.quote.cents > 0 ? o.quote : null;
   const linked = quote?.componentId ? cs.find((c) => c.id === quote.componentId && c.useful_life > 0) ?? null : null;
   const next = new Map(cs.map((c) => [c.id, year + remainingLife(c, year) + Math.max(0, o.deferrals?.[c.id] ?? 0)]));
@@ -157,8 +168,10 @@ export function projectReserves(cs: Component[], s: ReserveSettings, year: numbe
     }
     const spend = spends.reduce((a, x) => a + x.cents, 0);
     const contribution = Math.round(contributionFor(y, i));
-    const interest = Math.round(Math.max(0, start + oneTime) * rate);
-    bal = start + oneTime + contribution + interest - spend;
+    // The year is the sum of its dated months: interest accrues monthly on the actual balance.
+    const months = yearMonths({ year: y, oneTime, contribution, spends }, start, s.interest_pct, o.timing);
+    const interest = months.reduce((a, m) => a + m.interest, 0);
+    bal = months[11].end;
     rows.push({ year: y, start, oneTime, contribution, interest, spend, end: bal, items: spends.map((x) => x.name), spends });
   }
   return rows;
@@ -246,6 +259,8 @@ export type ReservePlan = {
   firstYearGap: number;
   options: PlanOption[];
   assumptions: string[];
+  /** The timing every row above was projected with. Pass it to monthlyProjection so the months match the years. */
+  timing: MonthTiming;
 };
 
 /**
@@ -264,11 +279,13 @@ export function reservePlan(cs: Component[], s: ReserveSettings, planYear: numbe
   const quoteComp = quote?.componentId ? cs.find((c) => c.id === quote.componentId) ?? null : null;
   const cur = s.annual_contribution_cents;
   const units = s.member_units > 0 ? s.member_units : 0;
-  const run = (p: ProjectionOptions) => projectReserves(cs, s, planYear, years, { quote, ...p });
   const perUnit = (c: number) => (units ? Math.ceil(c / units) : null);
-  // When the assessment is collected and when the first project is actually paid: the club's notes
-  // (cost source or notes, "March 2027") unless the caller passes its own timing.
-  const timing: MonthTiming = { ...o.timing, paymentMonths: o.timing?.paymentMonths ?? knownPaymentMonths(cs as any) };
+  // When the assessment is collected and when each project is paid: the club's notes (cost source or
+  // notes, "March 2027") unless the caller passes its own timing. Every projection below, including
+  // every option's minimum search, runs on these dated cash flows, so changing the collection month or
+  // a payment month re-sizes the assessment and the contribution increase.
+  const timing: MonthTiming = { assessmentMonth: assessmentMonthOf(o.timing), paymentMonths: o.timing?.paymentMonths ?? knownPaymentMonths(cs as any) };
+  const run = (p: ProjectionOptions) => projectReserves(cs, s, planYear, years, { quote, timing, ...p });
 
   const baseRows = run({});
   const baseline = { rows: baseRows, check: checkRows(baseRows, floor), fiveYear: checkRows(baseRows.slice(0, 5), floor) };
@@ -327,15 +344,15 @@ export function reservePlan(cs: Component[], s: ReserveSettings, planYear: numbe
   const asOf = s.as_of ? String(s.as_of).slice(0, 10) : null;
   const assumptions = [
     `Starting cash on January 1, ${planYear}: ${usdText(startCash)} (reserve cash ${usdText(s.reserve_cents)}${asOf ? ` as of ${asOf}` : ''} less ${usdText(s.committed_cents)} already committed). Assumes no other reserve spending or deposits before then.`,
-    `Contributions arrive during each year, the first in January ${planYear}. A one-time assessment is collected once in ${planYear}; the month-by-month view shows the month you choose and whether that is before the first project is paid.`,
-    `Interest: ${s.interest_pct}% on the balance at the start of each year. Construction inflation: ${s.inflation_pct}% a year from each estimate's cost year. A quote is a fixed price and is not inflated.`,
+    `Contributions arrive evenly, one twelfth of the year each month, the first in January ${planYear}. A one-time assessment is collected in ${MONTHS[timing.assessmentMonth! - 1]} ${planYear} (the month chosen in question 4), and every option's assessment and contribution are sized for that month.`,
+    `Interest: ${s.interest_pct}% a year, credited monthly (${s.interest_pct}% ÷ 12) on the balance at the start of each month plus any assessment collected that month. So money collected in December earns one month of interest that year, a project payment stops earning the month after it is paid, and each month's contribution starts earning the next month. Each year's interest in the year-end table is the sum of those twelve months. Construction inflation: ${s.inflation_pct}% a year from each estimate's cost year. A quote is a fixed price and is not inflated.`,
     `Each year's closing balance is tested against the ${usdText(floor)} floor. That is a year-end test only: if a project is paid before that year's contributions arrive, cash dips lower during the year. The month-by-month view covers the next 24 months.`,
-    `A one-time assessment is counted from January 1 of ${planYear}, so in this year-end table it earns a full year of interest. It only does that if it is actually collected in early January and stays in the account.`,
+    `Each project is charged in its payment month (from the quote, the motion or the club's notes). Work with no payment month on file is assumed paid in July of its year (mid-year). The year-end table and the month-by-month view add up the same dated cash flows, so their December balances match.`,
     quote ? (quoteComp ? `The ${usdText(quote.cents)} quote replaces the ${quoteComp.name} estimate, so it is counted once.` : `The ${usdText(quote.cents)} quote is not linked to a component, so it is added on top of the scheduled work in ${quote.pay ? quote.pay.year : planYear}.`) : '',
-    quote?.pay ? `The contractor is paid in ${MONTHS[quote.pay.month - 1]} ${quote.pay.year}, as entered, so the whole ${usdText(quote.cents)} is charged then.${quoteComp && quote.pay.year !== planYear + remainingLife(quoteComp, planYear) ? ` The ${quoteComp.name} replacement moves from ${planYear + remainingLife(quoteComp, planYear)} to ${quote.pay.year}, and the next one is due ${quote.pay.year + quoteComp.useful_life}.` : ''}` : quote ? `No payment date entered: the quote is charged in ${planYear}, and the month-by-month check assumes January, the most cautious case.` : '',
+    quote?.pay ? `The contractor is paid in ${MONTHS[quote.pay.month - 1]} ${quote.pay.year}, as entered, so the whole ${usdText(quote.cents)} is charged then.${quoteComp && quote.pay.year !== planYear + remainingLife(quoteComp, planYear) ? ` The ${quoteComp.name} replacement moves from ${planYear + remainingLife(quoteComp, planYear)} to ${quote.pay.year}, and the next one is due ${quote.pay.year + quoteComp.useful_life}.` : ''}` : quote ? `No payment date entered: the quote is charged in ${planYear}, and work with no payment month is assumed paid in July ${planYear}.` : '',
   ].filter(Boolean);
 
-  return { planYear, years, floor, startCash, currentContribution: cur, units, today, quote, quoteComponent: quoteComp?.name ?? null, baseline, firstYearGap, options, assumptions };
+  return { planYear, years, floor, startCash, currentContribution: cur, units, today, quote, quoteComponent: quoteComp?.name ?? null, baseline, firstYearGap, options, assumptions, timing };
 }
 
 /** Plain-text summary of a plan, for the AI connector and Ask the Club. Same figures as the page. */
@@ -400,17 +417,64 @@ export function parseMonthYear(text?: string | null): { year: number; month: num
 }
 
 export type MonthTiming = {
-  /** When each project is paid, keyed by component id, or 'quote' for the quoted project. Anything not listed is assumed paid in January of its year, the most cautious case. */
+  /** When each project is paid, keyed by component id, or 'quote' for the quoted project. Anything not listed is assumed paid in July of its year (ASSUMED_PAY_MONTH). */
   paymentMonths?: Record<string, { year: number; month: number } | null | undefined>;
   /** Month (1–12) of the plan year a one-time assessment is collected. Default January. */
   assessmentMonth?: number;
 };
-export type MonthRow = {
+/** One month of dated cash flows. */
+export type MonthFlow = {
   year: number; month: number; label: string; start: number; assessment: number; contribution: number; interest: number; spend: number;
   items: { name: string; cents: number; known: boolean; componentId?: string | null }[];
-  /** Lowest point in the month: after any project is paid, before that month's contribution and interest arrive. */
-  low: number; end: number; below: boolean;
+  /** Lowest point in the month: after any assessment and project payment, before that month's contribution and interest arrive. */
+  low: number; end: number;
 };
+export type MonthRow = MonthFlow & { below: boolean };
+
+/** The assessment's collection month, 1–12 (January by default). */
+export function assessmentMonthOf(timing?: MonthTiming): number {
+  return Math.min(12, Math.max(1, Math.round(timing?.assessmentMonth ?? 1)));
+}
+
+/** Work with no payment month on file is assumed paid mid-year, in July, in both the year-end table and the month-by-month view. */
+export const ASSUMED_PAY_MONTH = 7;
+
+/** When a project is paid: the quote's own date, or the club's note for the component, if it falls in that year; otherwise July (assumed). */
+function payMonthOf(x: Spend, year: number, pm: NonNullable<MonthTiming['paymentMonths']>): { month: number; known: boolean } {
+  const isQuote = x.basis.startsWith('Contractor quote');
+  const when = x.pay !== undefined ? x.pay : isQuote && 'quote' in pm ? pm.quote : x.componentId ? pm[x.componentId] : null;
+  const known = !!when && when.year === year;
+  return { month: known ? when!.month : ASSUMED_PAY_MONTH, known };
+}
+
+/**
+ * One year's dated cash flows, month by month: the single engine behind both the year-end table
+ * (projectReserves sums these months) and the month-by-month view (monthlyProjection). Each month:
+ * the assessment (in its collection month) arrives and projects due that month are paid at the start
+ * of the month; interest = annual rate ÷ 12 on the month's opening balance plus that month's assessment
+ * (nothing on a negative balance); then the month's contribution (annual ÷ 12, rounding in December) arrives.
+ */
+export function yearMonths(y: Pick<YearRow, 'year' | 'oneTime' | 'contribution' | 'spends'>, start: number, interestPct: number, timing: MonthTiming = {}): MonthFlow[] {
+  const rate = Number(interestPct) / 100 / 12;
+  const aMonth = assessmentMonthOf(timing);
+  const pm = timing.paymentMonths ?? {};
+  const placed = y.spends.map((x) => ({ x, ...payMonthOf(x, y.year, pm) }));
+  const share = Math.floor(y.contribution / 12);
+  const out: MonthFlow[] = [];
+  let bal = start;
+  for (let month = 1; month <= 12; month++) {
+    const contribution = month === 12 ? y.contribution - share * 11 : share;
+    const assessment = month === aMonth ? y.oneTime : 0;
+    const items = placed.filter((p) => p.month === month).map((p) => ({ name: p.x.name, cents: p.x.cents, known: p.known, componentId: p.x.componentId }));
+    const spend = items.reduce((a, x) => a + x.cents, 0);
+    const s0 = bal;
+    const low = s0 + assessment - spend;
+    const interest = Math.round(Math.max(0, s0 + assessment) * rate);
+    bal = low + contribution + interest;
+    out.push({ year: y.year, month, label: `${MONTHS[month - 1].slice(0, 3)} ${y.year}`, start: s0, assessment, contribution, interest, spend, items, low, end: bal });
+  }
+  return out;
+}
 export type MonthlyCheck = {
   rows: MonthRow[]; floor: number; lowest: MonthRow | null; below: MonthRow[]; passes: boolean;
   /** Every project payment month in the window is known (from a quote, motion or cost note). Contribution receipts are always an assumption. */
@@ -418,56 +482,39 @@ export type MonthlyCheck = {
 };
 
 /**
- * Re-time the first 24 months of a year-end projection month by month, to test a floor that must
- * hold "at all times". Same rows, same totals: contributions arrive as annual ÷ 12 each month (any
- * rounding in the last month), the assessment in its month, each project in its payment month
- * (January if unknown), and interest monthly at the annual rate ÷ 12 on the balance at the start of
- * the month (after any assessment). Within a month the project is paid before that month's
- * contribution arrives, so the low point is never flattered.
+ * The first 24 months of a projection, month by month, to test a floor that must hold "at all times".
+ * The same dated cash flows the year-end rows were built from (yearMonths), so with the same timing and
+ * starting cash every December close equals that year's year-end close and the months' interest adds up
+ * to the year's interest. Within a month the project is paid before that month's contribution arrives,
+ * so the low point is never flattered.
  */
 export function monthlyProjection(rows: YearRow[], s: Pick<ReserveSettings, 'interest_pct' | 'floor_cents'>, startCash: number, timing: MonthTiming = {}, months = 24): MonthlyCheck {
-  const rate = Number(s.interest_pct) / 100 / 12;
   const floor = s.floor_cents;
-  const aMonth = Math.min(12, Math.max(1, Math.round(timing.assessmentMonth ?? 1)));
+  const aMonth = assessmentMonthOf(timing);
   const out: MonthRow[] = [];
   const unresolved: string[] = [];
   let bal = startCash;
-  for (let i = 0; i < months; i++) {
-    const yr = rows[Math.floor(i / 12)];
-    if (!yr) break;
-    const month = (i % 12) + 1;
-    const share = Math.floor(yr.contribution / 12);
-    const contribution = month === 12 ? yr.contribution - share * 11 : share;
-    const assessment = month === aMonth ? yr.oneTime : 0;
-    const items: MonthRow['items'] = [];
-    for (const x of yr.spends) {
-      // A quote carries its own payment date (null = entered as unknown); otherwise use the club's note for the component.
-      const isQuote = x.basis.startsWith('Contractor quote');
-      const pm = timing.paymentMonths ?? {};
-      const when = x.pay !== undefined ? x.pay : isQuote && 'quote' in pm ? pm.quote : x.componentId ? pm[x.componentId] : null;
-      const known = !!when && when.year === yr.year;
-      const pay = known ? when!.month : 1;
-      if (pay !== month) continue;
-      items.push({ name: x.name, cents: x.cents, known, componentId: x.componentId });
-      if (!known) unresolved.push(`${x.name} (${usdText(x.cents)}, ${yr.year}): payment month not known, so it is assumed paid in January ${yr.year}, the most cautious case.`);
+  for (let y = 0; y < Math.ceil(months / 12) && y < rows.length; y++) {
+    const yr = rows[y];
+    const ms = yearMonths(yr, bal, s.interest_pct, timing);
+    bal = ms[11].end;
+    for (const r of ms) {
+      if (out.length >= months) break;
+      for (const x of r.items) if (!x.known) unresolved.push(`${x.name} (${usdText(x.cents)}, ${yr.year}): no payment month on file, so it is assumed paid in July ${yr.year} (mid-year).`);
+      out.push({ ...r, below: Math.min(r.low, r.end) < floor });
     }
-    const spend = items.reduce((a, x) => a + x.cents, 0);
-    const start = bal;
-    const interest = Math.round(Math.max(0, start + assessment) * rate);
-    const low = start + assessment - spend;
-    bal = low + contribution + interest;
-    out.push({ year: yr.year, month, label: `${MONTHS[month - 1].slice(0, 3)} ${yr.year}`, start, assessment, contribution, interest, spend, items, low, end: bal, below: Math.min(low, bal) < floor });
   }
   let lowest: MonthRow | null = null;
   for (const r of out) if (!lowest || Math.min(r.low, r.end) < Math.min(lowest.low, lowest.end)) lowest = r;
   const below = out.filter((r) => r.below);
   const a = rows[0]?.oneTime ?? 0;
+  const yr0 = rows[0]?.year;
   const notes = [
     'Contributions are assumed to arrive evenly, one twelfth of the annual amount each month. Actual receipt dates are not on file: if dues are billed quarterly or annually, cash is lower before each billing.',
     a > 0 ? (aMonth === 1
-      ? `The ${usdText(a)} assessment is collected in January. It earns interest only while it stays in the account: once the project is paid, only what is left earns interest. The year-end table gives it a full year of interest (${usdText(Math.round(a * Number(s.interest_pct) / 100))}).`
-      : `The ${usdText(a)} assessment is collected in ${MONTHS[aMonth - 1]}, so it earns ${13 - aMonth} months of interest at most, not the full year the year-end table gives it.`) : '',
-    'Interest is credited monthly here and yearly in the year-end table, so the two December balances differ slightly.',
+      ? `The ${usdText(a)} assessment is collected in January, so it can earn up to a full year of interest in ${yr0}. It earns interest only while it stays in the account: once a project is paid, only what is left earns interest.`
+      : `The ${usdText(a)} assessment is collected in ${MONTHS[aMonth - 1]}, so it earns ${13 - aMonth} month${13 - aMonth === 1 ? '' : 's'} of interest at most in ${yr0}. The year-end table counts the same months.`) : '',
+    `Interest is credited monthly at the annual rate ÷ 12 on the balance at the start of the month plus any assessment collected that month. The year-end table adds up these same months, so each December balance here equals that year's closing cash.`,
   ].filter(Boolean);
   return { rows: out, floor, lowest, below, passes: below.length === 0, resolved: unresolved.length === 0, unresolved: Array.from(new Set(unresolved)), notes };
 }
@@ -595,7 +642,7 @@ export function projectTimingText(t: TimingSummary): string {
     const order = month > 0 ? contributionOrderText(t.planYear, { year: Number(yText), month }) : '';
     const v = sc.vsFloor;
     const fall = `Cash briefly falls to ${usdText(sc.low)}, which is ${usdText(Math.abs(v))} ${v >= 0 ? 'above' : 'below'} the reserve floor.`;
-    return `${today} On the ${sc.label} schedule${sc.known ? '' : ' (month not known, so January is assumed)'}: ${order ? `${order} ` : ''}${fall} It ends ${sc.label} at ${usdText(sc.monthEnd)} once that month's contribution and interest arrive.`;
+    return `${today} On the ${sc.label} schedule${sc.known ? '' : ' (no payment month on file, so July is assumed)'}: ${order ? `${order} ` : ''}${fall} It ends ${sc.label} at ${usdText(sc.monthEnd)} once that month's contribution and interest arrive.`;
   }
   return `${today}${p.laterYear ? ` It is scheduled in ${p.laterYear}, after the 24-month window; see the year-end table.` : ''}`;
 }
@@ -603,8 +650,8 @@ export function projectTimingText(t: TimingSummary): string {
 export function timingSummaryText(t: TimingSummary): string {
   const lines = [
     `Month-by-month reserve forecast, ${t.window.from} to ${t.window.to} (${t.window.months} months). Same projection as question 4 on the Capital & Reserves page. The annual table tests year ends only; this tests every month, as a floor that applies "at all times" requires.`,
-    `Assumptions: starts January 1, ${t.planYear} with ${usdText(t.startCash)} (reserve cash after commitments). Contributions of ${usdText(t.contribution.annual)} a year are assumed to arrive evenly, ${usdText(t.contribution.monthly)} a month (annual ÷ 12); actual billing dates are not on file. Interest ${t.interestPct}% a year, credited monthly. Each project is paid at the start of its month, before that month's contribution arrives.`,
-    t.payments.length ? `Project payments in the window: ${t.payments.map((x) => `${x.name} ${usdText(x.cents)} in ${x.label}${x.known ? '' : ' (month not known, January assumed)'}`).join('; ')}.` : 'No project payments in the window.',
+    `Assumptions: starts January 1, ${t.planYear} with ${usdText(t.startCash)} (reserve cash after commitments). Contributions of ${usdText(t.contribution.annual)} a year are assumed to arrive evenly, ${usdText(t.contribution.monthly)} a month (annual ÷ 12); actual billing dates are not on file. Interest ${t.interestPct}% a year, credited monthly (rate ÷ 12 on the month's opening balance plus any assessment that month); the year-end table adds up the same months. Each project is paid at the start of its month, before that month's contribution arrives.`,
+    t.payments.length ? `Project payments in the window: ${t.payments.map((x) => `${x.name} ${usdText(x.cents)} in ${x.label}${x.known ? '' : ' (no payment month on file, July assumed)'}`).join('; ')}.` : 'No project payments in the window.',
     t.lowestLow ? `Lowest cash during a month (right after a payment, before that month's contribution): ${usdText(t.lowestLow.cents)} in ${t.lowestLow.label}, ${vsFloorText(t.lowestLow.cents - t.floor)} (floor ${usdText(t.floor)}).` : '',
     t.lowestEnd ? `Lowest month-end balance: ${usdText(t.lowestEnd.cents)} in ${t.lowestEnd.label}.` : '',
     t.belowMonths.length ? `Months below the floor: ${t.belowMonths.join(', ')}.` : `Months below the floor: none in the ${t.window.months} months.`,
@@ -630,7 +677,7 @@ export function firstScheduledPayment(rows: YearRow[], timing: MonthTiming = {})
       const when = x.pay !== undefined ? x.pay : isQuote && 'quote' in pm ? pm.quote : x.componentId ? pm[x.componentId] : null;
       const month = when && when.year === r.year ? when.month : null;
       const cand: FirstPayment = { name: x.name, year: r.year, month, label: month ? `${MONTHS[month - 1]} ${r.year}` : String(r.year) };
-      // Earliest known month wins; an unknown month could be January, so it wins only if nothing is known.
+      // Earliest known month wins; a payment with no month on file wins only if nothing is known.
       if (!best || (month != null && (best.month == null || month < best.month))) best = cand;
     }
     return best;
@@ -640,8 +687,8 @@ export function firstScheduledPayment(rows: YearRow[], timing: MonthTiming = {})
 
 /**
  * The first payment as the month-by-month model charges it: a payment whose month isn't known is charged
- * in January (the cautious case), so it can come before the first payment whose month IS known.
- * modeled: what the model pays first (assumed: its month is a January assumption).
+ * in July (ASSUMED_PAY_MONTH), so it can come before a later payment whose month IS known.
+ * modeled: what the model pays first (assumed: its month is the July assumption).
  * confirmed: the first payment with a known month (a quote date or the club's notes), if any.
  */
 export function firstPayments(rows: YearRow[], timing: MonthTiming = {}): { modeled: (FirstPayment & { assumed: boolean }) | null; confirmed: FirstPayment | null } {
@@ -656,9 +703,9 @@ export function firstPayments(rows: YearRow[], timing: MonthTiming = {}): { mode
       if (month == null) { if (!unknown) unknown = { name: x.name, year: r.year, month: null, label: String(r.year) }; continue; }
       if (!confirmed || month < confirmed.month!) confirmed = { name: x.name, year: r.year, month, label: `${MONTHS[month - 1]} ${r.year}` };
     }
-    // An unknown month is modeled in January, so it comes first unless the known payment is in January too.
-    const modeled = unknown && (!confirmed || confirmed.month! > 1)
-      ? { ...unknown, month: 1, label: `January ${r.year}`, assumed: true }
+    // A payment with no month on file is modeled in July, so it comes first only if the known payment is later than July.
+    const modeled = unknown && (!confirmed || confirmed.month! > ASSUMED_PAY_MONTH)
+      ? { ...unknown, month: ASSUMED_PAY_MONTH, label: `${MONTHS[ASSUMED_PAY_MONTH - 1]} ${r.year}`, assumed: true }
       : confirmed ? { ...confirmed, assumed: false } : null;
     return { modeled, confirmed };
   }
@@ -678,23 +725,24 @@ export type AssessmentTiming = {
  */
 export function assessmentTiming(rows: YearRow[], timing: MonthTiming = {}): AssessmentTiming {
   const planYear = rows[0]?.year ?? 0;
-  const aMonth = Math.min(12, Math.max(1, Math.round(timing.assessmentMonth ?? 1)));
+  const aMonth = assessmentMonthOf(timing);
   const collect = `${MONTHS[aMonth - 1]} ${planYear}`;
   const first = firstScheduledPayment(rows, timing);
-  // A payment with an assumed month (modeled in January) ahead of the first confirmed month: name both,
+  // A payment with an assumed month (modeled in July) ahead of the first confirmed month: name both,
   // so "the first payment" can't mean two different things on one page.
   const fp = firstPayments(rows, timing);
   if (first && fp.modeled?.assumed && fp.confirmed) {
     const mo = fp.modeled, c = fp.confirmed;
     const tail = `First confirmed payment month: ${c.label}, ${c.name}`;
     const head = mo.year > planYear ? `ahead of the first modeled payment, ${mo.name} in ${mo.label} (month assumed)`
-      : aMonth === 1 ? `in the same month as the first modeled payment, ${mo.name} in ${mo.label} (month assumed)`
+      : aMonth < mo.month! ? `before the first modeled payment, ${mo.name} in ${mo.label} (month assumed)`
+      : aMonth === mo.month ? `in the same month as the first modeled payment, ${mo.name} in ${mo.label} (month assumed)`
       : `after the first modeled payment, ${mo.name} in ${mo.label} (month assumed), so that payment comes out of cash before the assessment arrives`;
-    return { collect, first: c, modeled: mo, beforeFirst: mo.year > planYear || aMonth === 1 ? true : null, text: `in ${collect}, ${head}. ${tail}` };
+    return { collect, first: c, modeled: mo, beforeFirst: mo.year > planYear || aMonth <= mo.month! ? true : null, text: `in ${collect}, ${head}. ${tail}` };
   }
   if (!first) return { collect, first, beforeFirst: null, text: `in ${collect}. No project is scheduled in the projection` };
   if (first.year > planYear) return { collect, first, beforeFirst: true, text: `in ${collect}, ahead of the first scheduled payment, ${first.name} in ${first.label}` };
-  if (first.month == null) return { collect, first, beforeFirst: aMonth === 1 ? true : null, text: `in ${collect}. The first scheduled payment, ${first.name}, is due in ${first.year} but its month is not known, so January is assumed${aMonth === 1 ? '' : ' and the assessment may arrive after it'}` };
+  if (first.month == null) return { collect, first, beforeFirst: aMonth <= ASSUMED_PAY_MONTH ? true : null, text: `in ${collect}. The first scheduled payment, ${first.name}, is due in ${first.year} but no payment month is on file, so July is assumed${aMonth <= ASSUMED_PAY_MONTH ? '' : ' and the assessment may arrive after it'}` };
   if (aMonth <= first.month) return { collect, first, beforeFirst: true, text: `in ${collect}, ${aMonth === first.month ? 'in the same month as' : 'before'} the first scheduled payment, ${first.name} in ${first.label}` };
   return { collect, first, beforeFirst: false, text: `in ${collect}, after the first scheduled payment, ${first.name} in ${first.label}, so that payment comes out of cash before the assessment arrives` };
 }

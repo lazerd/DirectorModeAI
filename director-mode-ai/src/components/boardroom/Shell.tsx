@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useId, useState } from 'react';
-import { act } from './ui';
+import { setActingAsShown, act } from './ui';
 
 type NavItem = { href: string; label: string; icon: string; finance?: boolean; security?: boolean };
 
@@ -107,7 +107,7 @@ export function BoardNav({ finance, security = false, mobile, person, role }: { 
             <div className="mt-5 border-t border-white/10 px-3 pt-4 text-sm">
               <p className="font-semibold">{person}</p>
               {role && <p className="text-white/65">{role}</p>}
-              <p className="mt-2 text-white/65"><Link href="/boardroom/privacy" className="inline-block py-2 hover:underline">Privacy</Link> · <Link href="/boardroom/security" className="inline-block py-2 hover:underline">Security</Link> · <Link href="/boardroom/terms" className="inline-block py-2 hover:underline">Terms</Link></p>
+              <p className="mt-2 text-white/65"><Link href="/boardroom/privacy" className="inline-block py-2 hover:underline">Privacy</Link> · <Link href="/boardroom/security" className="inline-block py-2 hover:underline">Security</Link> · <Link href="/boardroom/terms" className="inline-block py-2 hover:underline">Terms</Link> · <Link href="/boardroom/support" className="inline-block py-2 hover:underline">Support</Link></p>
             </div>
           )}
         </div>
@@ -169,6 +169,8 @@ export function OrgSwitcher({ orgs, current }: { orgs: { id: string; name: strin
 
 export function ActAsBar({ personas, acting }: { personas: { id: string; name: string; role: string }[]; acting: string | null }) {
   const router = useRouter();
+  // Round 10: every action from this page says which persona it was shown for (the server refuses a mismatch).
+  setActingAsShown(acting);
   return (
     <label className="inline-flex items-center gap-2">
       <span>Act as</span>

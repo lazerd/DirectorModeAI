@@ -64,7 +64,7 @@ export function gateTransition(t: Transition, pf: Pick<Preflight, 'route' | 'dec
 }
 
 /** Context the database supplies: the club, its voting directors and who has recused on this motion. */
-export type MotionContext = { inOffice: number; interested: number; state: string; entity_form?: string | null; directorNames: string[] };
+export type MotionContext = { inOffice: number; interested: number; state: string; entity_form?: string | null; directorNames: string[]; /** Round 10: who holds each office, so "the club treasurer" resolves to a person. */ officers?: Record<string, string> | null };
 export type StoredMotion = { category: string; amount_cents: number | null; params?: any; method: string; title?: string | null; body?: string | null };
 
 /**
@@ -84,7 +84,7 @@ export function preflightInputFromMotion(m: StoredMotion, ctx: MotionContext): P
     categorySource: cleanCategorySource(m.params?.category_source), aiNumbers: fresh ? cleanAiNumbers(m.params?.ai_numbers) : null,
     figures: cleanFigureConfirmations(m.params?.figures),
     factValues: cleanFactValues(m.params?.fact_values, motionSubject(m.title, m.body)), factConfirmations: cleanFactConfirmations(m.params?.facts),
-    legalReviewDone: legalReviewOnFile(m.params?.legal_review),
+    legalReviewDone: legalReviewOnFile(m.params?.legal_review), officers: ctx.officers ?? null,
   };
 }
 

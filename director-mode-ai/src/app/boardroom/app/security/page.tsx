@@ -1,10 +1,10 @@
 import Link from 'next/link';
 import { getSession, ROLE_LABEL } from '@/lib/boardroom/access';
 import { Badge, Card, Empty, PageHead, btnCls, fmtDate, fmtDateTime, linkCls } from '@/components/boardroom/kit';
-import { AiPermissionsForm, RemoveAccess, RevokeConnection } from '@/components/boardroom/SecurityClient';
-import { canRemoveAccess, canSeeSecurity, securityOverview } from '@/lib/boardroom/securityServer';
-import { describePolicy, FREE_TEXT_CAUTION, NEVER_SHARED } from '@/lib/boardroom/aiPolicy';
-import { OPERATOR_KIND_LABEL, type OperatorKind } from '@/lib/boardroom/security';
+import { AiPermissionsForm, RemoveAccess, RevokeConnection, SwitchToOfficer } from '@/components/boardroom/SecurityClient';
+import { canRemoveAccess, canSeeSecurity, canViewSecurity, demoOfficerPersonas, securityOverview } from '@/lib/boardroom/securityServer';
+import { describePolicy, financialAccessLabel, FREE_TEXT_CAUTION, NEVER_SHARED } from '@/lib/boardroom/aiPolicy';
+import { OPERATOR_KIND_LABEL, SECURITY_READ_ONLY_NOTE, type OperatorKind } from '@/lib/boardroom/security';
 
 export const dynamic = 'force-dynamic';
 
@@ -12,23 +12,28 @@ export const dynamic = 'force-dynamic';
  * Security & Access (12/12/26): the president, secretary, GM or an administrator sees who has access, what AI may
  * read, ClubMode's own access, and the last export, with the actions to change them. On the sample club every
  * action is a preview: nothing is saved.
+ * Review 9: a voting director sees the same screen read-only, with no remove, revoke or AI-policy controls, on
+ * real clubs and the sample club alike (the API refuses them too). On the sample club a visitor acting as a
+ * regular director is offered the officer personas instead.
  */
 export default async function SecurityPage() {
   const s = await getSession();
   if (!s) return null;
   const demo = s.org.is_demo;
-  if (!canSeeSecurity(s) && !demo) {
+  if (!canViewSecurity(s)) {
     return (
       <div className="max-w-2xl">
         <PageHead eyebrow="Administration" title="Security & access" />
-        <Card><p className="text-[#5C5A55]">This page is for the president, secretary, GM and administrators. You can read how Boardroom protects the club’s records on the <Link href="/boardroom/security" className={linkCls}>security page</Link>.</p></Card>
+        <Card><p className="text-[#5C5A55]">This page is for directors, the GM and administrators. You can read how Boardroom protects the club’s records on the <Link href="/boardroom/security" className={linkCls}>security page</Link>.</p></Card>
       </div>
     );
   }
   const o = await securityOverview(s);
   const r = o.review;
-  const remover = canRemoveAccess(s) || demo;
-  const fin = o.policy.mode === 'boardroom_ai_personal' && (o.policy.personal.fin_summaries || o.policy.personal.fin_detailed);
+  // No sample-club override: the controls follow the role being viewed, exactly as on a real club.
+  const officer = canSeeSecurity(s);
+  const remover = canRemoveAccess(s);
+  const officers = officer ? [] : await demoOfficerPersonas(s);
   // The sample club's people never connect a real assistant: show how the list looks, marked as sample.
   const sampleConnections = demo && !r.connections.length
     ? o.people.filter((p) => p.current).slice(0, 3).map((p, i) => ({ id: p.id, name: p.name, provider: i % 2 ? 'Claude' : 'ChatGPT', first: null as string | null, last: null as string | null, signedIn: false, current: true, sample: true }))
@@ -38,11 +43,12 @@ export default async function SecurityPage() {
   const rows: { label: string; value: React.ReactNode; note?: React.ReactNode; tone?: 'red' | 'green' | 'amber' }[] = [
     { label: 'Active directors', value: r.activeDirectors, note: `${r.current} people hold a current role` },
     { label: 'Former directors who can still open records', value: 0, tone: 'green', note: 'Boardroom checks each person’s term on every request, so an ended term opens nothing.' },
-    { label: 'Leftover sign-ins of former people', value: r.leftovers.length, tone: r.leftovers.length ? 'amber' : 'green', note: r.leftovers.length ? 'They open nothing, but you can revoke them below.' : 'None.' },
+    { label: 'Leftover sign-ins of former people', value: r.leftovers.length, tone: r.leftovers.length ? 'amber' : 'green', note: r.leftovers.length ? (remover ? 'They open nothing, but you can revoke them below.' : 'They open nothing. The president, secretary or an administrator can revoke them.') : 'None.' },
     { label: 'Terms ending within 90 days', value: r.expiring.length },
     { label: 'Two-factor authentication', value: 'Not available yet', note: 'Boardroom doesn’t offer two-factor sign-in yet.' },
-    { label: 'Personal AI connections', value: r.connections.length, note: o.policy.mode === 'boardroom_ai_personal' ? 'Allowed by the club' : 'Turned off by the club' },
-    { label: 'Financial records available to personal AI', value: fin ? 'Allowed' : 'Off' },
+    // The count is the list below, so the two always agree (on the sample club, its sample rows are counted and marked).
+    { label: 'Personal AI connections', value: connections.length, note: [o.policy.mode === 'boardroom_ai_personal' ? 'Allowed by the club' : 'Turned off by the club', sampleConnections.length ? `${sampleConnections.length === connections.length ? 'all' : sampleConnections.length} sample, listed below` : null].filter(Boolean).join('; ') },
+    { label: 'Financial records available to personal AI', value: financialAccessLabel(o.policy), note: o.policy.mode === 'boardroom_ai_personal' ? 'Only for people whose role can see financials.' : undefined },
     { label: 'Executive-session records available to any AI', value: 'Never', tone: 'green' },
     { label: 'ClubMode operator access, last 90 days', value: demo ? 'Not logged on the sample club' : o.operatorAccess.length ? `${o.operatorAccess.length} logged` : 'None logged', note: 'Access through the Boardroom application. Direct database access isn’t captured by this log.' },
     { label: 'Last club export', value: o.lastExport ? fmtDate(o.lastExport.at) : 'Never', note: o.lastExport?.by ? `by ${o.lastExport.by}` : undefined },
@@ -52,11 +58,17 @@ export default async function SecurityPage() {
     <div className="max-w-5xl space-y-8 text-[16px] leading-relaxed">
       <PageHead eyebrow="Administration" title="Security & access" description="Who can open the club’s records, what AI may read, and ClubMode’s own access." >
         <Link href="/boardroom/app/people" className={btnCls('secondary')}>Review access</Link>
-        <a href="#ai" className={btnCls('secondary')}>Manage AI permissions</a>
+        <a href="#ai" className={btnCls('secondary')}>{officer ? 'Manage AI permissions' : 'AI permissions'}</a>
         {s.can.manage && <a href="/api/boardroom/export" className={btnCls('secondary')}>Download club archive</a>}
         {remover && <a href="#remove" className={btnCls('danger')}>Remove someone’s access</a>}
       </PageHead>
-      {demo && <p className="rounded-lg border border-[#E3D2B0] bg-[#FBF7EE] px-4 py-3 text-[15px] text-[#5C5A55]">Sample club: the figures come from its fictional board. Every button shows what would happen; nothing is saved.</p>}
+      {demo && officer && <p className="rounded-lg border border-[#E3D2B0] bg-[#FBF7EE] px-4 py-3 text-[15px] text-[#5C5A55]">Sample club: the figures come from its fictional board. Every button shows what would happen; nothing is saved.</p>}
+      {!officer && (
+        <div role="note" className="rounded-lg border border-[#E3D2B0] bg-[#FBF7EE] px-4 py-3 text-[15px] text-[#5C5A55]">
+          <p><b className="text-[#0B1B2B]">Read-only.</b> {SECURITY_READ_ONLY_NOTE}{demo ? ' The figures come from the sample club’s fictional board.' : ''}</p>
+          {demo && <SwitchToOfficer personas={officers} roleLabel={ROLE_LABEL} />}
+        </div>
+      )}
 
       <Card title="At a glance" padded={false}>
         <dl className="divide-y divide-[#EFE9DE]">
@@ -116,7 +128,7 @@ export default async function SecurityPage() {
 
       <Card id="ai" title="AI permissions" className="scroll-mt-24">
         <p className="mb-5 text-[15px] text-[#5C5A55]">Now: <b>{describePolicy(o.policy)}</b>.{o.lastPolicyChange && <> Last changed {fmtDate(o.lastPolicyChange.at)}{o.lastPolicyChange.by ? ` by ${o.lastPolicyChange.by}` : ''}.</>}{!o.policy.explicit && !demo && ' (Boardroom’s starting setting: personal assistants off.)'}</p>
-        <AiPermissionsForm initial={{ mode: o.policy.mode, personal: o.policy.personal }} canEdit={canSeeSecurity(s)} demo={demo} />
+        <AiPermissionsForm initial={{ mode: o.policy.mode, personal: o.policy.personal }} canEdit={officer} demo={demo} />
         <div className="mt-6 border-t border-[#EFE9DE] pt-5">
           <h3 className="text-[15px] font-semibold text-[#0B1B2B]">Never available to any AI, whatever the setting</h3>
           <ul className="mt-2 space-y-2">

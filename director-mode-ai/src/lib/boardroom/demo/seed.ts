@@ -326,9 +326,17 @@ export async function seedDemoBoard(bylawsText: string = OAK_VALLEY_BYLAWS) {
     const voters = ((vr ?? []) as any[]).filter((r) => activeRole(r));
     const { data: orgRow } = await db.from('br_orgs').select('state, entity_form').eq('id', O).single();
     if (cm) {
-      const pf = runPreflight(preflightInputFromMotion(cm as any, { inOffice: voters.length, interested: 0, state: orgRow?.state ?? 'CA', entity_form: orgRow?.entity_form ?? null, directorNames: voters.map((v) => v.br_people?.name).filter(Boolean) }), (rules ?? []) as any);
+      // Round 10: Pat also answered the initial screen (as ClubMode suggested) before confirming the facts.
+      const { screenFactValues } = await import('../screen');
+      const { motionSubject } = await import('../elements');
+      const ctx = { inOffice: voters.length, interested: 0, state: orgRow?.state ?? 'CA', entity_form: orgRow?.entity_form ?? null, directorNames: voters.map((v) => v.br_people?.name).filter(Boolean) };
+      const pf0 = runPreflight(preflightInputFromMotion(cm as any, ctx), (rules ?? []) as any);
+      const fv = screenFactValues(pf0, motionSubject(cm.title, cm.body), cm.params?.fact_values ?? {});
+      (fv.screen as any).answered_by = 'Pat Rivera';
+      const params0 = { ...(cm.params ?? {}), fact_values: fv };
+      const pf = runPreflight(preflightInputFromMotion({ ...cm, params: params0 } as any, ctx), (rules ?? []) as any);
       const facts = confirmAllFacts(pf, 'Pat Rivera', courtsOpened);
-      if (Object.keys(facts).length) await db.from('br_motions').update({ params: { ...(cm.params ?? {}), facts } }).eq('id', courts.id);
+      if (Object.keys(facts).length) await db.from('br_motions').update({ params: { ...params0, facts } }).eq('id', courts.id);
     }
   }
   // Three bids are in. The GM's recommendation and the treasurer's funding plan are not, so the motion isn't ready yet.

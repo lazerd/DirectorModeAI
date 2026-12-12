@@ -22,7 +22,8 @@ export function AiPermissionsForm({ initial, canEdit, demo }: { initial: { mode:
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const editable = canEdit || demo;
+  // Review 9: on the sample club too, only an officer persona gets the controls (the API refuses anyone else).
+  const editable = canEdit;
   const dirty = mode !== initial.mode || PERSONAL_CATEGORIES.some((c) => personal[c.key] !== initial.personal[c.key]);
   async function save() {
     setBusy(true); setMsg(null); setErr(null);
@@ -57,9 +58,35 @@ export function AiPermissionsForm({ initial, canEdit, demo }: { initial: { mode:
         </ul>
       </fieldset>
 
-      {editable && <div className="flex flex-wrap items-center gap-3"><Button onClick={save} busy={busy} disabled={!dirty}>Save AI permissions</Button>{!canEdit && demo && <span className="text-[14px] text-[#6B675F]">Sample club: try it, nothing is saved.</span>}</div>}
-      {!editable && <p className="text-[14px] text-[#6B675F]">The president, secretary, GM or an administrator chooses this for the club.</p>}
+      {editable && <div className="flex flex-wrap items-center gap-3"><Button onClick={save} busy={busy} disabled={!dirty}>Save AI permissions</Button>{demo && <span className="text-[14px] text-[#6B675F]">Sample club: try it, nothing is saved.</span>}</div>}
+      {!editable && <p className="text-[14px] text-[#6B675F]">Read-only. The president, secretary, GM or an administrator chooses this for the club.</p>}
       {msg && <p role="status" className="text-[14px] text-[#2F5D45]">{msg}</p>}
+      <ErrorLine error={err} />
+    </div>
+  );
+}
+
+/* ---------------- sample club: switch to an officer ---------------- */
+
+/** Sample club only: a regular director's read-only view offers the officer personas who can change these settings. */
+export function SwitchToOfficer({ personas, roleLabel }: { personas: { id: string; name: string; role: string }[]; roleLabel: Record<string, string> }) {
+  const router = useRouter();
+  const [busy, setBusy] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  async function go(id: string) {
+    setBusy(id); setErr(null);
+    try {
+      const r = await fetch('/api/boardroom/act', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ op: 'act_as', person_id: id }) });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Something went wrong.');
+      router.refresh();
+    } catch (e: any) { setErr(e.message); }
+    finally { setBusy(null); }
+  }
+  if (!personas.length) return null;
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-2">
+      <span className="text-[14px] text-[#5C5A55]">To try the controls on the sample club, switch to:</span>
+      {personas.map((p) => <Button key={p.id} kind="secondary" onClick={() => go(p.id)} busy={busy === p.id} disabled={!!busy} className="min-h-[36px] text-[14px]">{p.name} ({roleLabel[p.role] ?? p.role})</Button>)}
       <ErrorLine error={err} />
     </div>
   );
@@ -169,7 +196,7 @@ export function OperatorReason({ club, others }: { club: string; others: { id: s
     <div className="mx-auto max-w-xl rounded-xl border border-[#E4DDD0] bg-white p-6">
       <p className="text-sm font-semibold text-[#7A5C2E]">ClubMode operator access</p>
       <h1 className="mt-1 font-br-serif text-2xl font-semibold">Why are you opening {club}’s records?</h1>
-      <p className="mt-2 text-[15px] text-[#5C5A55]">This is a real club. Your access is logged with this reason, and the club’s president, secretary and GM can read the log on their Security &amp; Access page. The reason is kept for this browser for 8 hours.</p>
+      <p className="mt-2 text-[15px] text-[#5C5A55]">This is a real club. Your access is logged with this reason, and the club’s directors and GM can read the log on their Security &amp; Access page. The reason is kept for this browser for 8 hours.</p>
       <label className="mt-4 block">
         <span className="mb-1 block text-[15px] font-semibold">Reason</span>
         <input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={300} className={inputCls} placeholder="For example: support request from the secretary about the November import" />

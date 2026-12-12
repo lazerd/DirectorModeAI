@@ -71,6 +71,22 @@ export type MotionRecord = {
   minutes_id: string | null;
 };
 
+/**
+ * Round 10: every versioned authority record (params.authority_receipts), one row per receipt, with the
+ * motion it belongs to and whether a later record or an edit superseded it. Receipts are never edited.
+ */
+export function authorityRecords(motions: { id: string; title?: string | null; restricted?: boolean | null; params?: any }[]): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  for (const m of motions) {
+    const list = Array.isArray(m.params?.authority_receipts) ? m.params.authority_receipts : [];
+    list.forEach((r: any, i: number) => {
+      if (!r || typeof r !== 'object') return;
+      out.push({ motion_id: m.id, motion_title: m.title ?? null, sequence: i + 1, current: !r.superseded_at, ...r, superseded: !!r.superseded_at });
+    });
+  }
+  return out;
+}
+
 /** Rebuild each decided motion's record from the exported collections alone. */
 export function motionRecords(ex: { motions: any[]; motion_versions: any[]; votes: ExportVote[]; people: { id: string; name: string }[] }): MotionRecord[] {
   const name = new Map(ex.people.map((p) => [p.id, p.name]));

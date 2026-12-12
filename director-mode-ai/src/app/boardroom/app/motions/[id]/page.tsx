@@ -43,7 +43,7 @@ export default async function MotionPage({ params }: { params: { id: string } })
   // Sample board: a visitor's own sample paper closes the matching assignment, for that visitor only.
   const tasks = await assignmentsForVisitor(s.org.id, s.org.is_demo, s.demoVisitor, (taskRows ?? []) as any[]);
   const stage = voteStage(m, meeting);
-  const notice = stageNotice(stage, meeting ? fmtDateTime(meeting.starts_at) : null);
+  const notice = stageNotice(stage, meeting ? fmtDateTime(meeting.starts_at) : null, m.method);
   // Attendance comes only from a real meeting that has started (or, once decided, from the recorded result).
   const presentShown = live ? ev.present : (m.result?.present ?? null);
   const presentAtStartShown = live ? ev.presentAtStart : (m.result?.presentAtStart ?? null);

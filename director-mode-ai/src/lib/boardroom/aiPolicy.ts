@@ -41,7 +41,7 @@ export const PERSONAL_CATEGORIES: { key: PersonalCategory; title: string; detail
  */
 export const NEVER_SHARED: { what: string; how: string }[] = [
   { what: 'Executive-session records', how: 'Records, agenda items, motions, decisions and papers marked executive session are filtered out before anything is retrieved for an AI.' },
-  { what: 'Member discipline', how: 'Motions to discipline a member are always marked executive session, so they are filtered out with it.' },
+  { what: 'Member discipline', how: 'A motion Boardroom recognizes as disciplining a member (for example from its wording, or because member discipline is chosen as the kind of action) is locked to executive session and filtered out with it. Mark any other confidential matter executive session yourself.' },
   { what: 'Individual voting choices', how: 'Only vote counts reach an AI. Named votes are taken out of minutes and decision text.' },
   { what: 'Draft minutes', how: 'Only board-approved minutes are ever retrieved.' },
   { what: 'Unapproved financials', how: 'Only treasurer-approved periods and briefs are retrieved.' },
@@ -162,6 +162,29 @@ export function cleanPolicyInput(b: { mode?: unknown; personal?: unknown }): { m
   const src = b.personal && typeof b.personal === 'object' ? (b.personal as Record<string, unknown>) : {};
   const personal = Object.fromEntries((Object.keys(ALL_OFF) as PersonalCategory[]).map((k) => [k, src[k] === true])) as Record<PersonalCategory, boolean>;
   return { mode: b.mode, personal };
+}
+
+/**
+ * What personal assistants may read of the club's financials, worded exactly (review 9): "Allowed" for summaries
+ * alone overstated it. Both categories are also limited to people whose role can see financials.
+ */
+export function financialAccessLabel(p: AiPolicy): string {
+  if (p.mode !== 'boardroom_ai_personal') return 'Off (personal assistants are off)';
+  const sum = p.personal.fin_summaries, det = p.personal.fin_detailed;
+  if (sum && det) return 'Financial summaries and detailed statements allowed';
+  if (sum) return 'Financial summaries allowed; detailed statements off';
+  if (det) return 'Detailed statements allowed; financial summaries off';
+  return 'Off';
+}
+
+/**
+ * What a director's own assistant may read here, for the Home card (review 9): the club's switched-on categories,
+ * financial ones only when this person's role can see financials. Empty when personal assistants are off.
+ */
+export function personalReadsFor(p: AiPolicy, canFinance: boolean): string[] {
+  if (p.mode !== 'boardroom_ai_personal') return [];
+  const short: Record<PersonalCategory, string> = { bylaws: 'bylaws and rules', decisions: 'approved decisions', minutes: 'approved minutes', agendas: 'agendas and current business', fin_summaries: 'approved financial summaries', fin_detailed: 'detailed financial statements' };
+  return PERSONAL_CATEGORIES.filter((c) => p.personal[c.key] && (canFinance || !c.key.startsWith('fin_'))).map((c) => short[c.key]);
 }
 
 /** A one-line summary for the Security & Access screen. */

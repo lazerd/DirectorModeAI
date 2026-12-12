@@ -24,6 +24,8 @@ export type PacketMotion = {
   readiness?: { status: string; summary: string; items: PacketReadinessItem[] } | null;
   /** Who decides, from the same authority record the motion page shows (authorityText in preflight.ts). */
   authority?: string | null;
+  /** Where the motion stands, in the motion page's words (voting.ts motionStateText). */
+  state?: string | null;
 };
 
 /** Readiness lines whose detail is a reserve or cash figure: only for people (and channels) allowed financials. */
@@ -69,8 +71,10 @@ export function paperTextForAi(body: string | null | undefined, question = ''): 
 export function packetText(m: PacketMotion, opts: { finance: boolean; question?: string }): string {
   const lines: string[] = [];
   const where = m.meeting ? ` It is in the board packet for the ${m.meeting.title}, ${day(m.meeting.starts_at)}${m.agendaTitle ? `, agenda item “${m.agendaTitle}”` : ''}.` : ' It is not yet on a meeting agenda.';
-  const st = m.status === 'draft' ? 'draft motion, not yet open' : m.status === 'open' ? 'motion awaiting the board’s decision' : `motion (${m.status})`;
+  const st = m.status === 'draft' ? 'draft motion, not yet put to a vote' : m.status === 'open' ? 'motion not yet decided' : `motion (${m.status})`;
   lines.push(`Board packet: “${m.title}” (${st}${m.amount_cents ? `, ${money(m.amount_cents)}` : ''}).${where}`);
+  // Review 9: the same state words as the motion page and the packet (voting.ts motionStateText).
+  if (m.state) lines.push(`State: ${m.state}`);
   if (m.authority) lines.push(`Who decides: ${m.authority}`);
   if (m.papers.length) {
     lines.push(`Papers attached in the packet (${m.papers.length}):`);

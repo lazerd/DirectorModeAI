@@ -109,3 +109,25 @@ export function accessReview(people: PersonRow[], today: string, liveGrantEmails
     .map((p) => ({ id: p.id, name: p.name, provider: p.mcp_client ?? 'AI assistant', first: p.mcp_first_connected_at ?? null, last: p.mcp_connected_at ?? null, signedIn: liveGrantEmails.has(p.email.toLowerCase()), current: current.includes(p) }));
   return { activeDirectors, current: current.length, former: formerAll.length, leftovers, expiring, connections };
 }
+
+/* ---------------- who may change what (review 9) ---------------- */
+
+/**
+ * The Security & Access actions, checked on the server for every club, the sample club included: a regular
+ * director sees the screen read-only, and the API refuses the change even if the controls are forced open.
+ *   ai_policy_set     president, secretary, GM or administrator
+ *   connector_revoke  president, secretary or administrator, or the person themself
+ *   access_remove     president, secretary or administrator (the preview too)
+ * Returns null when allowed, otherwise the message to show. `demo` only adds how to try it on the sample club.
+ */
+export type SecurityOp = 'ai_policy_set' | 'connector_revoke' | 'access_remove';
+export const SECURITY_READ_ONLY_NOTE = 'Only the president, secretary or GM can change these settings.';
+const SAMPLE_TRY = ' On the sample club, choose the president, secretary or GM under “Act as” to try it.';
+
+export function securityOpRefusal(op: SecurityOp, who: { manage: boolean; gm: boolean; self?: boolean; demo?: boolean }): string | null {
+  const tip = who.demo ? SAMPLE_TRY : '';
+  if (op === 'ai_policy_set') return who.manage || who.gm ? null : `Only the president, secretary, GM or an administrator can change the club’s AI permissions.${tip}`;
+  if (op === 'connector_revoke') return who.manage || who.self ? null : `Only the president, secretary or an administrator can revoke someone else’s connection.${tip}`;
+  if (op === 'access_remove') return who.manage ? null : `Only the president, secretary or an administrator can remove someone’s access.${tip}`;
+  return 'Unknown action.';
+}

@@ -32,8 +32,8 @@ const PLACEHOLDER = 'Ask about a decision, a rule or your club’s finances…';
  */
 export function askAudience(sample: boolean): string {
   return sample
-    ? 'Who sees your questions: only you. In a real club, each director’s questions and answers are saved to their own history; other directors, officers and administrators can’t see them.'
-    : 'Who sees your questions: only you. Your questions and answers are saved to your own history; other directors, officers and administrators can’t see them, and they aren’t in the club’s export.';
+    ? 'Who sees your questions in Boardroom: only you. In a real club, each director’s questions and answers are saved to their own history; other directors, officers and administrators can’t open them in Boardroom. To answer, Boardroom sends the question and the relevant records to Anthropic’s Claude API.'
+    : 'Who sees your questions in Boardroom: only you. Your questions and answers are saved to your own history; other directors, officers and administrators can’t open them in Boardroom, and they aren’t in the club’s export. To answer, Boardroom sends your question and the relevant records to Anthropic’s Claude API, and ClubMode can access saved questions to run and support the service.';
 }
 
 export default function AskClient({ initialQ, history, sample = false }: { initialQ: string; history: { q: string; a: Answer }[]; sample?: boolean }) {

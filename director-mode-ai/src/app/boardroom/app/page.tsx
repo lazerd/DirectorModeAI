@@ -5,6 +5,7 @@ import { readinessFor, tallyFor } from '@/lib/boardroom/motions';
 import { Badge, btnCls, Card, consentCount, Empty, fmtDate, forDecision, label, linkCls, meetingParts, SeatPips, sentence, usd, whenDecided } from '@/components/boardroom/kit';
 import { AskBox, ConnectCard, PollCard } from '@/components/boardroom/HomeWidgets';
 import { connectorMode } from '@/lib/boardroom/boundary';
+import { aiPolicy, builtInAiBlockedMessage, personalReadsFor } from '@/lib/boardroom/aiPolicy';
 import { setupSteps } from '@/lib/boardroom/onboarding';
 import { assignmentsForVisitor } from '@/lib/boardroom/demo/visitor';
 
@@ -173,10 +174,10 @@ export default async function Home() {
         <Empty>No meeting is scheduled. The secretary can add one under Meetings.</Empty>
       )}
 
-      {showConnect && <ConnectCard club={s.org.name} demo={s.org.is_demo} />}
+      {showConnect && <ConnectCard club={s.org.name} demo={s.org.is_demo} reads={personalReadsFor(aiPolicy(s.org), s.can.finance)} />}
 
       <div className="grid gap-6 lg:grid-cols-3">
-        <div className="lg:col-span-2"><AskBox /></div>
+        <div className="lg:col-span-2"><AskBox aiOff={builtInAiBlockedMessage(s.org)} finance={s.can.finance} /></div>
         <Card title={elsewhere.length ? 'Votes between meetings' : 'Votes'} action={<Link href="/boardroom/app/motions" className={`text-sm ${linkCls}`}>Motions &amp; votes</Link>}>
           {elsewhere.length === 0 ? <p className="text-sm text-[#6B675F]">No other votes are open.</p> : (
             <ul className="space-y-4">

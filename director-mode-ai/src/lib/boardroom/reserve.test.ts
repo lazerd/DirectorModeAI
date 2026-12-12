@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { assessmentOnlySummary, assessmentTiming, checkRows, dueStatus, knownPaymentMonths, monthlyProjection, parseMonthYear, payMonthProblem, projectTiming, projectTimingText, fundingScenario, guessQuoteComponent, projectReserves, requiredContribution, reservePlan, timingSummary, timingSummaryText, type Component, type ReserveSettings } from './reserve';
+import { assessmentOnlySummary, assessmentTiming, checkRows, yearMonths, dueStatus, knownPaymentMonths, monthlyProjection, parseMonthYear, payMonthProblem, projectTiming, projectTimingText, fundingScenario, guessQuoteComponent, projectReserves, requiredContribution, reservePlan, timingSummary, timingSummaryText, type Component, type ReserveSettings } from './reserve';
 
 /** The demo club's reserve study (src/lib/boardroom/demo/seed.ts), in cents. */
 const $ = (d: number) => Math.round(d * 100);
@@ -46,7 +46,12 @@ describe('demo reserve plan reconciles', () => {
     const y = rows[0];
     expect(y.start).toBe($(270000));
     expect(y.contribution).toBe($(172800));
-    expect(y.interest).toBe($(5400));
+    // Round 9 interest convention: interest accrues monthly on the dated balance (rate ÷ 12 on the month's
+    // opening balance plus any assessment that month), and the year's interest is the sum of the months.
+    // No payment month is on file here, so all four projects (~$600k) are assumed paid in July (mid-year):
+    // January–July earn on the growing balance, and from August the balance is negative and earns nothing.
+    // Before round 9 this was $5,400 (2% of the opening $270,000 for the whole year, as if nothing was spent).
+    expect(y.interest).toBe($(3671.19));
     // Courts quote (fixed) + plaster, locker rooms and parking at 2026 cost + 3.5%.
     expect(y.items.sort()).toEqual(['Courts 1–8 acrylic resurfacing', 'Locker room renovation', 'Parking lot reseal & stripe', 'Pool plaster'].sort());
     expect(y.spend).toBe($(121200) + Math.round($(175000) * 1.035) + Math.round($(260000) * 1.035) + Math.round($(28000) * 1.035));
@@ -134,12 +139,14 @@ describe('month by month, next 24 months', () => {
     expect(m.below[0].label).toBe('Mar 2027');
   });
 
-  test('payment month unknown: assumed January and flagged as unresolved', () => {
+  test('payment month unknown: assumed July (mid-year) and flagged as unresolved', () => {
+    // Round 9: work with no payment month on file is dated July in both views (was January in the monthly view only).
     const m = monthlyProjection(plan.baseline.rows, S, plan.startCash);
-    expect(m.rows[0].spend).toBe($(400000));
-    expect(m.rows[0].items[0].known).toBe(false);
+    expect(m.rows[0].spend).toBe(0);
+    expect(m.rows[6].spend).toBe($(400000));
+    expect(m.rows[6].items[0].known).toBe(false);
     expect(m.resolved).toBe(false);
-    expect(m.unresolved[0]).toMatch(/assumed paid in January 2027/);
+    expect(m.unresolved[0]).toMatch(/assumed paid in July 2027 \(mid-year\)/);
   });
 
   test('assessment month: a June assessment arrives in June and earns at most 7 months of interest', () => {
@@ -205,12 +212,13 @@ describe('payment date: the whole payment moves to the month AND year entered', 
     expect(m.rows[17].items.map((x) => x.name)).toEqual(['Shade structure']);
   });
 
-  test('blank: charged in the plan year, January assumed and flagged, even when the component has a note', () => {
+  test('blank: charged in the plan year, July assumed and flagged, even when the component has a note', () => {
     const p = reservePlan(courts, S, PLAN_YEAR, { quote: { cents: $(400000), componentId: 'k', pay: null } });
     expect(p.baseline.rows[0].spend).toBe($(400000));
     const m = monthlyProjection(p.baseline.rows, S, p.startCash, notes);
-    expect(m.rows[0].spend).toBe($(400000));
-    expect(m.rows[0].items[0].known).toBe(false);
+    // Round 9: assumed July (mid-year), was January.
+    expect(m.rows[6].spend).toBe($(400000));
+    expect(m.rows[6].items[0].known).toBe(false);
     expect(m.resolved).toBe(false);
     expect(p.assumptions.join(' ')).toMatch(/No payment date entered/);
   });
@@ -265,7 +273,8 @@ describe('timing summary for Ask and readiness (the demo club as seeded)', () =>
     expect(all).toContain('Courts 1–8 acrylic resurfacing $121,200 in March 2027');
     expect(all).toContain('Lowest cash during a month (right after a payment, before that month\'s contribution): $178,525 in March 2027, $28,525 above the floor');
     expect(all).toContain('Months below the floor: none in the 24 months.');
-    expect(all).toMatch(/Parking lot reseal & stripe \$29,994 in January 2028 \(month not known, January assumed\)/);
+    // Round 9: no payment month on file → July (was January).
+    expect(all).toMatch(/Parking lot reseal & stripe \$29,994 in July 2028 \(no payment month on file, July assumed\)/);
   });
 
   test('a motion: amount, its component and the month in its text give the same two views', () => {
@@ -319,5 +328,118 @@ describe('assessment wording uses the real first payment and the chosen collecti
     const p = reservePlan(noted, LOW, PLAN_YEAR, { quote: { cents: $(400000), componentId: 'courts' } });
     const o = p.options.find((x) => x.id === 'assessment')!;
     expect(o.summary).toMatch(/in January 2027, before the first scheduled payment, Courts 1–8 acrylic resurfacing in September 2027/);
+  });
+});
+
+describe('round 9: one set of dated cash flows drives the year-end table and the month-by-month view', () => {
+  // The reviewer's case: the demo club as seeded, a $400,000 courts project paid March 2028, and the assessment option.
+  const SEED: [string, string, number, number, number, string][] = [
+    ['Courts 1–8 acrylic resurfacing', 'tennis', 2018, 7, 121200, 'poor'],
+    ['Court fencing & windscreens', 'tennis', 2010, 20, 95000, 'fair'],
+    ['Court lighting (Courts 9–10)', 'tennis', 2004, 25, 80000, 'poor'],
+    ['Pool plaster', 'aquatics', 2014, 15, 175000, 'fair'],
+    ['Pool heater', 'aquatics', 2019, 12, 62000, 'good'],
+    ['Pool pumps & filtration', 'aquatics', 2016, 15, 48000, 'fair'],
+    ['Pool deck', 'aquatics', 2008, 25, 140000, 'fair'],
+    ['Clubhouse roof', 'clubhouse', 2006, 25, 110000, 'fair'],
+    ['Clubhouse HVAC', 'clubhouse', 2014, 15, 38000, 'fair'],
+    ['Locker room renovation', 'clubhouse', 2008, 25, 260000, 'poor'],
+    ['Parking lot reseal & stripe', 'grounds', 2022, 6, 28000, 'good'],
+  ];
+  const cs = SEED.map(([name, category, install_year, useful_life, cost, condition], i) => ({ id: `s${i}`, name, category, install_year, useful_life, remaining_life_override: null, cost_cents: $(cost), condition, cost_year: i === 0 ? 2027 : 2026, cost_source: i === 0 ? 'Fixed-price bid for March 2027 work (Briarwood Court Surfaces)' : 'Illustrative demo estimate' }));
+  const pm = Object.fromEntries(Object.entries(knownPaymentMonths(cs)).map(([id, m]) => [id, { year: m.year, month: m.month }]));
+  const quote = { cents: $(400000), componentId: 's0', pay: { year: 2028, month: 3 } };
+  const jan = { assessmentMonth: 1, paymentMonths: pm };
+  const dec = { assessmentMonth: 12, paymentMonths: pm };
+  const OLD_ASSESSMENT = $(242100); // the figure the reviewer saw pass with a $58.74 cushion
+
+  test('December collection: $242,100 no longer passes; annual interest counts only the month it is held', () => {
+    const r = projectReserves(cs, S, PLAN_YEAR, 30, { quote, oneTime: OLD_ASSESSMENT, timing: dec });
+    // Before round 9: 2027 interest $10,242 (2% of $270,000 + $242,100, a full year) and a 2033 low of $150,058.74.
+    expect(r[0].interest).toBe($(7446.10));
+    const c = checkRows(r, S.floor_cents);
+    expect(c.passes).toBe(false);
+    expect(c.worstYear).toBe(2033);
+    expect(c.minBalance).toBe($(140077.08));
+    expect(c.gap).toBe($(9922.92));
+  });
+
+  test('the assessment option is re-sized for the collection month: $246,400 in January, $250,900 in December', () => {
+    const pj = reservePlan(cs, S, PLAN_YEAR, { quote, timing: jan });
+    const pd = reservePlan(cs, S, PLAN_YEAR, { quote, timing: dec });
+    const aj = pj.options.find((o) => o.id === 'assessment')!;
+    const ad = pd.options.find((o) => o.id === 'assessment')!;
+    expect(aj.oneTime).toBe($(246400));
+    expect(ad.oneTime).toBe($(250900));
+    expect(ad.oneTimePerUnit).toBe(Math.ceil($(250900) / 360));
+    expect(pd.timing).toEqual(dec);
+    for (const [p, a] of [[pj, aj], [pd, ad]] as const) {
+      expect(a.check.passes).toBe(true);
+      // The minimum, not just a big number: $100 less fails on the same dated cash flows.
+      const less = projectReserves(cs, S, PLAN_YEAR, 30, { quote, oneTime: a.oneTime - 10_000, timing: p.timing });
+      expect(checkRows(less, S.floor_cents).passes).toBe(false);
+    }
+    expect(pd.assumptions.join(' ')).toMatch(/collected in December 2027 .*sized for that month/);
+    expect(pd.assumptions.join(' ')).toMatch(/money collected in December earns one month of interest that year/);
+  });
+
+  test('January vs December collection: same assessment, different annual interest (one month vs twelve)', () => {
+    const a = $(262400);
+    const rj = projectReserves(cs, S, PLAN_YEAR, 30, { quote, oneTime: a, timing: jan });
+    const rd = projectReserves(cs, S, PLAN_YEAR, 30, { quote, oneTime: a, timing: dec });
+    const none = projectReserves(cs, S, PLAN_YEAR, 30, { quote, timing: jan });
+    expect(rj[0].interest).toBeGreaterThan(rd[0].interest);
+    // December: the first eleven months are the no-assessment months; December earns one month on the assessment.
+    expect(Math.abs(rd[0].interest - none[0].interest - Math.round(a * 0.02 / 12))).toBeLessThanOrEqual(1);
+    // January: roughly twelve months of it (no 2027 payments, so it stays in the account all year).
+    expect(Math.abs(rj[0].interest - none[0].interest - Math.round(a * 0.02))).toBeLessThan($(60));
+  });
+
+  test('every year end equals the sum of its months: December close and interest match the month-by-month view', () => {
+    for (const timing of [jan, dec]) {
+      const p = reservePlan(cs, S, PLAN_YEAR, { quote, timing });
+      for (const rows of [p.baseline.rows, ...p.options.map((o) => o.rows)]) {
+        const m = monthlyProjection(rows, S, p.startCash, p.timing);
+        for (const y of [0, 1]) {
+          const ms = m.rows.slice(y * 12, y * 12 + 12);
+          expect(ms[11].end).toBe(rows[y].end);
+          expect(ms.reduce((t, r) => t + r.interest, 0)).toBe(rows[y].interest);
+          expect(ms.reduce((t, r) => t + r.assessment, 0)).toBe(rows[y].oneTime);
+        }
+        // Every later year is the same engine: rebuild it from its own start and check it closes the same.
+        for (const r of rows) {
+          const ms = yearMonths(r, r.start, S.interest_pct, p.timing);
+          expect(ms[11].end).toBe(r.end);
+          expect(r.end).toBe(r.start + r.oneTime + r.contribution + r.interest - r.spend);
+        }
+      }
+    }
+  });
+
+  test('the shared verdict follows the collection month (optionVerdicts reads plan.timing)', async () => {
+    const { optionVerdicts } = await import('./reserveTiming');
+    const { fundingComparison } = await import('./reserveView');
+    const pd = reservePlan(cs, S, PLAN_YEAR, { quote, timing: dec });
+    const v = optionVerdicts(pd, S, cs);
+    const rows = fundingComparison(pd, (r) => monthlyProjection(r, S, pd.startCash, dec), { assessment: null, borrowing: null });
+    for (const r of rows.slice(1)) expect(v[r.id]).toBe(r.verdict);
+    expect(v.assessment).toMatch(/^Passes both modeled checks/);
+    // The verdict's annual low is the re-sized option's, not the old $242,100 one.
+    expect(rows.find((r) => r.id === 'assessment')!.annualLow).toBe($(150014.67));
+  });
+
+  test('demo standard scenarios: lowest cash within 24 months and lowest annual close on the dated cash flows', () => {
+    const run = (cents: number, year: number) => {
+      const p = reservePlan(cs, S, PLAN_YEAR, { quote: { cents: $(cents), componentId: 's0', pay: { year, month: 3 } }, timing: jan });
+      const m = monthlyProjection(p.baseline.rows, S, p.startCash, p.timing);
+      return { month: Math.min(m.lowest!.low, m.lowest!.end), annual: p.baseline.check.minBalance, year: p.baseline.check.worstYear };
+    };
+    // Before round 9 (annual interest on the opening balance; monthly view assumed January for unknown months):
+    // 24-month lows $178,525 / $270,000 / −$100,275 / $50,123; annual lows $162,375 / $179,780 / −$155,142 / −$128,038.
+    // The $400,000 March 2028 low rises because the 2028 parking reseal (no month on file) is now dated July, not January.
+    expect(run(121200, 2027)).toEqual({ month: $(178524.75), annual: $(161977.35), year: 2034 });
+    expect(run(121200, 2028)).toEqual({ month: $(270000), annual: $(179430.94), year: 2033 });
+    expect(run(400000, 2027)).toEqual({ month: $(-100275.25), annual: $(-158233.20), year: 2034 });
+    expect(run(400000, 2028)).toEqual({ month: $(80167.33), annual: $(-131627.89), year: 2033 });
   });
 });

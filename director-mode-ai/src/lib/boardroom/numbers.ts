@@ -86,7 +86,19 @@ export type DuesAnalysis = {
   internal: string[];
   /** Every figure the dues reading used or deliberately set aside (negated, historical), keyed "sentence:start". */
   used: Set<string>;
+  /**
+   * Round 10: how several percentage changes in one year combine. 'opening': each is a percent of the fiscal-year
+   * opening dues, so they add (4% then 1%, both on the opening dues, is 5%). 'compounded': each applies to the dues
+   * in effect before it (4% then 1% is 5.04%). null: the wording doesn't say (compounded is used: the higher figure).
+   */
+  base: 'opening' | 'compounded' | null;
+  /** Round 10: the Associate Membership change for its heaviest fiscal year, reported on its own (null when none). */
+  associatePct: number | null;
 };
+/** Round 10: each change is a percent of the fiscal-year opening dues (they add, not compound). */
+const OPENING_BASE = /\b(?:both|each|all|every|these|the\s+(?:two|three)\s+(?:changes|increases))\b[^.]{0,80}\b(?:on|of|against|based\s+on|calculated\s+(?:on|from|against)|measured\s+(?:on|from|against)|applied\s+to)\s+(?:the\s+)?(?:fiscal[- ]year(?:['’]s)?\s+)?(?:opening|original|starting|base|initial|beginning|january\s+1)\b|\b(?:of|on|against)\s+(?:the\s+)?(?:opening|original|starting|beginning)\s+(?:fiscal[- ]year\s+)?(?:annual\s+)?(?:dues|amount|rate|level)\b|\bnot\s+compounded\b|\bwithout\s+compounding\b|\bsimple\s+(?:percentage|increase|sum|addition)\b|\b(?:calculated|computed|measured)\s+on\s+the\s+dues\s+in\s+effect\s+at\s+the\s+(?:opening|start|beginning)\b/i;
+/** Round 10: each change applies to the dues in effect before it. */
+const COMPOUND_BASE = /\bcompound(?:ed|ing|s)?\b(?!\s*\))|\bon\s+(?:the\s+)?(?:then[- ]current|new|increased|prior|resulting)\s+(?:dues|amount|rate|level)\b/i;
 
 const COST_NOUN = /\b(dues|minimums?|fees?|charges?|rates?|prices?|assessments?|surcharges?|costs?|contracts?|budget|salar(?:y|ies)|wages?|interest|fines?|deposit|bonds?|loans?|limits?)\b/gi;
 /** The cost word nearest before a position: what a figure is a figure of. */
@@ -309,7 +321,12 @@ export function duesAnalysis(text: string, opts: { currentDuesCents?: number | n
   for (const m of bodyMentions.length ? bodyMentions : dedupe(titleMentions, [])) {
     changes.push({ pct: m.pct, raw: m.raw, cls: m.cls, fy: m.fy, prior: m.prior, periods: m.periods, above: m.above, sentence: m.sentence });
   }
-  // The heaviest fiscal year for Regular Memberships (the class §3.3-style caps apply to), compounded.
+  // The heaviest fiscal year for Regular Memberships (the class §3.3-style caps apply to): compounded, unless the
+  // wording says each change is a percent of the opening dues (round 10: then they add).
+  const base: DuesAnalysis['base'] = OPENING_BASE.test(String(text ?? '')) && !/\bnot\s+(?:on|of)\s+(?:the\s+)?opening\b/i.test(String(text ?? '')) ? 'opening' : COMPOUND_BASE.test(String(text ?? '')) ? 'compounded' : null;
+  const combine = (parts: DuesChange[]) => base === 'opening'
+    ? roundExact(parts.reduce((acc, c) => acc + c.pct * c.periods, 0))
+    : roundExact((parts.reduce((acc, c) => acc * Math.pow(1 + c.pct / 100, c.periods), 1) - 1) * 100);
   const reg = changes.filter((c) => c.cls !== 'associate');
   const byFy = new Map<string, DuesChange[]>();
   for (const c of reg) byFy.set(String(c.fy), [...(byFy.get(String(c.fy)) ?? []), c]);
@@ -318,14 +335,20 @@ export function duesAnalysis(text: string, opts: { currentDuesCents?: number | n
   const fieldMatches: number[] = [];
   for (const c of changes) if (!c.prior) fieldMatches.push(c.pct);
   for (const [fy, parts] of Array.from(byFy.entries())) {
-    const total = roundExact((parts.reduce((acc, c) => acc * Math.pow(1 + c.pct / 100, c.periods), 1) - 1) * 100);
+    const total = combine(parts);
     const own = parts.filter((c) => !c.prior);
-    if (own.length) fieldMatches.push(roundExact((own.reduce((acc, c) => acc * Math.pow(1 + c.pct / 100, c.periods), 1) - 1) * 100));
+    if (own.length) fieldMatches.push(combine(own));
     fieldMatches.push(total);
     if (regularPct == null || total > regularPct) { regularPct = total; regularFy = { fy: fy === 'null' ? null : Number(fy), parts }; }
   }
   if (changes.length && !reg.length) regularPct = 0; // only another class changes
-  return { changes, regularPct, regularFy, fieldMatches, unconvertible, internal, used };
+  // Round 10: the Associate class on its own timeline (its heaviest fiscal year), never added to Regular.
+  const asc = changes.filter((c) => c.cls === 'associate');
+  const ascFy = new Map<string, DuesChange[]>();
+  for (const c of asc) ascFy.set(String(c.fy), [...(ascFy.get(String(c.fy)) ?? []), c]);
+  let associatePct: number | null = null;
+  for (const parts of Array.from(ascFy.values())) { const t = combine(parts); if (associatePct == null || t > associatePct) associatePct = t; }
+  return { changes, regularPct, regularFy, fieldMatches, unconvertible, internal, used, base, associatePct };
 }
 
 /** Every percentage a dues change in the wording states (kept for callers that list them). */
@@ -340,7 +363,7 @@ export function duesTotalText(a: DuesAnalysis): string | null {
   const f = a.regularFy;
   if (!f || (f.parts.length < 2 && f.parts.every((p) => p.periods === 1))) return null;
   const parts = f.parts.map((p) => `${p.prior ? 'an earlier ' : ''}${p.raw}${p.periods > 1 ? ` ${p.periods === 4 ? 'each quarter' : 'each month'}` : ''}`);
-  return `The motion raises Regular dues more than once in ${f.fy ? `fiscal year ${f.fy}` : 'the same fiscal year'} (${joinOr(parts)}): ${fmtPct(a.regularPct!)} in total, compounded. A limit on dues increases “in any fiscal year” applies to that total.`;
+  return `The motion raises Regular dues more than once in ${f.fy ? `fiscal year ${f.fy}` : 'the same fiscal year'} (${joinOr(parts)}): ${fmtPct(a.regularPct!)} in total, ${a.base === 'opening' ? 'each a percent of the fiscal-year opening dues (added, not compounded)' : 'compounded'}. A limit on dues increases “in any fiscal year” applies to that total.`;
 }
 
 /* ---------------- money ---------------- */
@@ -486,9 +509,9 @@ export type Renewal = { phrase: string; cents: number | null; mandatory: boolean
 
 /* ---- Round 8: renewals and extensions, the unavoidable part of a commitment ---- */
 /** A clause that renews or extends the agreement for another term (not the motion's own "Renew the insurance for $18,000"). */
-const RENEW_CLAUSE = /\b(?:auto(?:matic(?:ally)?)?[- ]?renew\w*|evergreen|renew(?:s|ed|al)?\s+(?:(?:automatically|itself|each\s+year|annually)\s+)?(?:for|at|on)\s+(?:an?\s+|another|additional|further|second|the\s+same)|renewal\s+(?:term|period|year|option|options)|(?:automatically\s+)?(?:extends?|extended|continues?|continued|rolls?\s+over)\s+(?:for\s+)?(?:an?\s+|another|additional|further|second)|(?:another|additional|further|second)\s+(?:\w+[\s-]+){0,2}(?:term|year|month)s?\s+(?:renewal|extension))/i;
+const RENEW_CLAUSE = /\b(?:auto(?:matic(?:ally)?)?[- ]?renew\w*|evergreen|renew(?:s|ed|al)?\s+(?:(?:automatically|itself|each\s+year|annually)\s+)?(?:for|at|on)\s+(?:an?\s+|another|additional|further|second|the\s+same)|renewal\s+(?:term|period|year|option|options)|(?:automatically\s+)?(?:extends?|extended|continues?|continued|rolls?\s+over)\s+(?:for\s+)?(?:an?\s+|another|additional|further|second)|(?:another|additional|further|second)\s+(?:\w+[\s-]+){0,2}(?:term|year|month)s?\s+(?:renewal|extension)|(?:a|the)\s+(?:second|another|additional|further|follow[- ]on)\s+(?:season|year|term|session|period|contract\s+year)\b(?=[^.;]{0,60}\b(?:mandatory|required|compulsory|obligatory|binding|must|optional|may|option|at\s+the\s+club['’]s|half|same|price|\$)))/i;
 /** The club can't get out of the renewal. */
-const RENEW_MANDATORY = /\bwaiv\w*\s+(?:its|the|any|their|our)\s+(?:right|option)\s+to\s+(?:cancel|terminate)|\bno\s+(?:right|option)\s+(?:for\s+the\s+club\s+)?to\s+(?:cancel|terminate)|\b(?:may|can|could|shall|will)\s+not\s+(?:cancel|terminate)|\bcannot\s+(?:cancel|terminate)|\bnon-?cancel+able\b|\bnon-?terminable\b|\bnot\s+(?:cancel+able|terminable)\b|\bwithout\s+(?:a|any)\s+(?:club\s+)?(?:right|option)\s+to\s+(?:cancel|terminate)|\bmust\s+(?:renew|pay\s+for\s+the\s+renewal)\b|\b(?:binding|guaranteed|firm|committed)\s+(?:renewal|term|commitment)\b/i;
+const RENEW_MANDATORY = /\bwaiv\w*\s+(?:its|the|any|their|our)\s+(?:right|option)\s+to\s+(?:cancel|terminate)|\bno\s+(?:right|option)\s+(?:for\s+the\s+club\s+)?to\s+(?:cancel|terminate)|\b(?:may|can|could|shall|will)\s+not\s+(?:cancel|terminate)|\bcannot\s+(?:cancel|terminate)|\bnon-?cancel+able\b|\bnon-?terminable\b|\bnot\s+(?:cancel+able|terminable)\b|\bwithout\s+(?:a|any)\s+(?:club\s+)?(?:right|option)\s+to\s+(?:cancel|terminate)|\bmust\s+(?:renew|pay\s+for\s+the\s+renewal)\b|\b(?:binding|guaranteed|firm|committed)\s+(?:renewal|term|commitment)\b|\b(?:is|are)\s+(?:also\s+)?(?:mandatory|required|compulsory|obligatory|binding)\b|\bthe\s+club\s+must\s+(?:take|buy|pay\s+for|purchase)\b/i;
 /** The renewal is the club's choice: a new decision, an option, a right to cancel. */
 const RENEW_OPTIONAL = /\b(?:may|can)\s+(?:renew|extend)\b|\boption\s+to\s+(?:renew|extend)\b|\brenewal\s+options?\b|\bat\s+the\s+club['’]s\s+(?:option|discretion|election)\b|\brequires?\s+(?:a\s+)?(?:new|separate|further)\s+(?:decision|approval|vote|board\s+(?:action|vote))\b|\b(?:club|either\s+party|we)\s+(?:may|can)\s+(?:cancel|terminate|decline|opt\s+out)\b|\bunless\s+(?:the\s+club|either\s+party|we)\s+(?:cancels?|terminates?|gives?\s+notice|opts?\s+out)\b|\bcancel\w*\s+(?:at\s+any\s+time|without\s+penalty)\b|\b(?:retains?|keeps?|has|with)\s+(?:the\s+|a\s+)?right\s+to\s+(?:cancel|terminate)\b/i;
 const COUNT_WORD: Record<string, number> = { one: 1, a: 1, an: 1, another: 1, two: 2, three: 3, four: 4, five: 5 };
@@ -508,7 +531,8 @@ function renewalsIn(ss: string[], all: Money[]): { renewals: Renewal[]; money: S
     for (const x of own) money.add(x);
     const cnt = /\b(one|two|three|four|five|\d)\s+(?:more|additional|further|successive)\b/i.exec(s)?.[1]?.toLowerCase();
     const count = cnt ? COUNT_WORD[cnt] ?? Number(cnt) : 1;
-    const cents = own.length ? own[0].cents : /\b(?:same\s+(?:terms|price|rate|amount)|on\s+the\s+same\s+terms)\b/i.test(s) ? -1 : null;
+    // Round 10: "at half price" / "half the price" is half the initial price (sentinel -2).
+    const cents = own.length ? own[0].cents : /\b(?:same\s+(?:terms|price|rate|amount)|on\s+the\s+same\s+terms)\b/i.test(s) ? -1 : /\bhalf\s+(?:the\s+)?(?:price|rate|fee|cost)\b|\b(?:50|fifty)\s*(?:%|percent)\s+(?:of\s+the\s+)?(?:price|rate|fee|cost|initial)/i.test(s) ? -2 : null;
     const why = mandatory === true ? (RENEW_MANDATORY.exec(ctx)?.[0] ?? 'the club can’t cancel it') : mandatory === false ? (RENEW_OPTIONAL.exec(ctx)?.[0] ?? 'the club may cancel it') : 'the motion doesn’t say whether the club can cancel it';
     renewals.push({ phrase: s.replace(/[.!?;]+$/, '').trim(), cents, mandatory, count, why });
   });
@@ -517,7 +541,7 @@ function renewalsIn(ss: string[], all: Money[]): { renewals: Renewal[]; money: S
 
 /** Wording that leaves part of a commitment uncapped. */
 const OPEN_PARTS: RegExp[] = [
-  /\b(?:plus|together\s+with|in\s+addition\s+to|excluding|exclusive\s+of|not\s+including)\s+(?:the\s+)?(?:full\s+)?(?:reimburs\w*\s+(?:of|for)\s+)?(?:any\s+|all\s+)?(?:actual\s+)?(?:costs?\s+of\s+)?(?:materials?|expenses?|parts|supplies|travel|mileage|out[- ]of[- ]pocket(?:\s+(?:costs?|expenses?))?|disbursements?|reimbursables?|overages?|cost\s+overruns?|change\s+orders?|additional\s+(?:work|costs?|hours?|fees?)|extras?|incidentals?)\b/i,
+  /\b(?:plus|together\s+with|in\s+addition\s+to|excluding|exclusive\s+of|not\s+including)\s+(?:the\s+)?(?:full\s+)?(?:reimburs\w*\s+(?:of|for)\s+)?(?:any\s+|all\s+)?(?:actual\s+)?(?:costs?\s+of\s+)?(?:materials?|expenses?|parts|supplies|travel|mileage|out[- ]of[- ]pocket(?:\s+(?:costs?|expenses?))?|disbursements?|reimbursables?|overages?|cost\s+overruns?|change\s+orders?|additional\s+(?:work|costs?|hours?|fees?)|extras?|incidentals?)(?:\s+(?:and|&)\s+(?:accommodation|lodging|hotels?|meals|per\s+diems?|expenses?))?\b/i,
   /\breimburs\w*\s+(?:of\s+|for\s+)?(?:all\s+|any\s+)?(?:the\s+)?(?:actual\s+)?(?:materials?|expenses?|costs?|parts|supplies|travel)\b/i,
   /\btime[\s-]+(?:and|&)[\s-]+materials?\b|\bT\s?&\s?M\b/i,
   /\bcost[\s-]+plus\b/i,
@@ -847,8 +871,8 @@ export function commitment(text: string): Commitment {
     let sum = out.total ?? 0;
     const parts2: string[] = [];
     for (const r of ren.renewals) {
-      const each = r.cents === -1 ? out.initial : r.cents;
-      if (r.cents === -1) r.cents = each ?? null;
+      const each = r.cents === -1 ? out.initial : r.cents === -2 ? (out.initial != null ? Math.round(out.initial / 2) : null) : r.cents;
+      if (r.cents === -1 || r.cents === -2) r.cents = each ?? null;
       if (r.mandatory === true && each != null) { sum += each * r.count; parts2.push(`${r.count > 1 ? `${r.count} × ` : ''}${fmtUsd(each)} renewal the club can’t cancel`); }
       else if (r.mandatory === true || r.mandatory === null) {
         out.openEnded ??= r.phrase;
@@ -877,6 +901,12 @@ export function numberConflicts(x: { text: string; title?: string | null; dues_p
   const said = Array.from(new Set(dues.changes.filter((c) => !c.prior).map((c) => fmtPct(c.pct))));
   if (x.dues_pct != null && Number.isFinite(x.dues_pct) && dues.changes.length && !dues.fieldMatches.some((p) => samePct(p, x.dues_pct!))) {
     out.push({ key: 'dues_pct', kind: 'numbers', message: `The motion says ${joinOr(said)}. The dues field says ${fmtPct(x.dues_pct)}. Correct one before determining who can approve this motion.` });
+  } else if (x.dues_pct != null && Number.isFinite(x.dues_pct) && dues.associatePct != null && dues.changes.some((c) => c.cls !== 'associate')) {
+    // Round 10: two classes change and the one dues field holds a figure that is only the Associate change. The field
+    // and the text disagree about the class the §3.3 limit applies to: a dispute, never silently the Regular figure.
+    const regFigs = dues.changes.filter((c) => c.cls !== 'associate' && !c.prior).map((c) => c.pct);
+    const regMatch = regFigs.some((p) => samePct(p, x.dues_pct!)) || (dues.regularPct != null && samePct(dues.regularPct, x.dues_pct));
+    if (!regMatch) out.push({ key: 'dues_pct', kind: 'numbers', message: `The dues field says ${fmtPct(x.dues_pct)}, which is the Associate Membership change. The motion changes Regular Membership dues by ${dues.regularPct != null ? fmtPct(dues.regularPct) : 'a different figure'}, and each class has its own timeline. One field can’t stand for both classes: clear the field or correct it so it gives the Regular change before determining who can approve this motion.` });
   }
   // Balances on a loan or line ("$10,001 is already outstanding") are not the motion's amount: the borrowing
   // check reconciles them (borrowing.ts). A field that equals a balance doesn't agree with the motion's figure.
