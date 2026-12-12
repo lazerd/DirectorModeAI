@@ -188,7 +188,7 @@ export type StatuteFlag = {
    * board can only recommend; 'members_maybe' → counsel must confirm before the board acts. Absent → the
    * decider is unchanged (a note for counsel).
    */
-  decider?: 'members' | 'members_maybe';
+  decider?: 'members' | 'members_maybe' | 'review';
   /** The plain headline every screen leads with ("Member approval required"). */
   headline?: string;
   /** One or two sentences under the headline, with the citation. Same words in preflight, packet, Ask and MCP. */
@@ -231,10 +231,22 @@ export function statutoryFlags(motion: { category: string; title?: string | null
       });
     }
   }
-  if (motion.category === 'committee' && /\b(fill\w*\s+vacanc\w*|amend\w*[^.]{0,30}by-?laws?|director\w*[^.]{0,20}compensation|appoint\w*[^.]{0,30}committee)\b/i.test(text)) {
+  // §7212: what no committee may be given, whatever the resolution says, and who may sit on one with board authority.
+  // A delegation the statute forbids can't be adopted as written, so who decides isn't settled: Needs review.
+  const delegates = motion.category === 'committee' || /\b(?:delegat\w*|authoriz\w*|empower\w*|give|gives|grant\w*)\b[^.;]{0,80}\bcommittee\b|\bcommittee\b[^.;]{0,80}\b(?:may|shall|will|to)\s+(?:have\s+(?:the\s+)?(?:power|authority)|act|approve|sign|fill|set|fix|amend|appoint)\b/i.test(text);
+  const forbidden = /\b(fill\w*\s+(?:\w+\s+){0,2}vacanc\w*|amend\w*[^.]{0,30}by-?laws?|director\w*[^.]{0,20}compensation|compensation\s+(?:of|for)\s+directors|appoint\w*[^.]{0,30}committee)\b/i.exec(text);
+  const nonDirectors = /\bnon-?directors?\b|\b(?:members?|people|persons|residents?)\s+who\s+(?:are|is)\s+not\s+directors\b|\bnot\s+on\s+the\s+board\b/i.test(text)
+    && /\b(?:authority|power|approve|sign|contract\w*|spend|decide)\b/i.test(text) && !/\badvisory\b/i.test(text);
+  if (delegates && /\bcommittee\b/i.test(text) && (forbidden || nonDirectors)) {
     out.push({
       key: 'ca_7212', citation: 'California Corporations Code §7212', severity: 'review',
-      message: 'California Corporations Code §7212(a): a board committee can’t fill board vacancies, amend bylaws, fix directors’ compensation or appoint board committees, whatever the resolution says. Confirm the delegation with counsel.',
+      message: forbidden
+        ? 'California Corporations Code §7212(a): a board committee can’t fill board vacancies, amend bylaws, fix directors’ compensation or appoint board committees, whatever the resolution says. Confirm the delegation with counsel.'
+        : 'California Corporations Code §7212(b): a committee that exercises the board’s authority may include only directors. A committee with non-director members can only advise. Confirm the delegation with counsel.',
+      decider: 'review', headline: 'Needs review: delegation the statute forbids',
+      reason: forbidden
+        ? `The motion would give a committee a power §7212(a) keeps with the full board (“${forbidden[0]}”). The delegation can’t take effect as written. Correct it, or have counsel confirm, before relying on the voting rule.`
+        : 'The motion gives board authority to a committee that includes non-directors, which §7212(b) doesn’t allow. Make it advisory or directors-only, or have counsel confirm, before relying on the voting rule.',
     });
   }
   return out;

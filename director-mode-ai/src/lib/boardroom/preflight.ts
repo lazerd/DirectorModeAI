@@ -1,7 +1,7 @@
 import type { MemberVote, Method, Quorum, Threshold, ThresholdExplain } from './rules';
 import { statutoryFlags, type StatuteFlag } from './statutes';
-import { activeElementKeys, categoryElement, disputedElements, disputeMessage, ELEMENTS, pendingElements, resolveElements, resolveKind, type CategorySource, type ElementAnswer, type ElementState, type KindCheck } from './elements';
-import { duesPercents, numberConflicts, type Discrepancy } from './numbers';
+import { activeElementKeys, categoryElement, detectElementsDetailed, disputedElements, disputeMessage, ELEMENTS, governedTopics, labelDenial, membershipCounts, pendingElements, pendingOverrides, resolveElements, resolveKind, type CategorySource, type ElementAnswer, type ElementState, type KindCheck } from './elements';
+import { commitment, duesAnalysis, duesTotalText, fmtPct, fmtUsd, moneyInText, numberConflicts, unplacedFigures, type Discrepancy } from './numbers';
 import { borrowingCheck, type AiBorrowingNumbers, type BorrowingCheck, type BorrowingFacts, type OperatingLineException } from './borrowing';
 import { explainBoardThreshold, explainMemberVote, memberThresholdLabel, memberVoteFromParams, quorumRequired, requiredYes, thresholdLabel } from './rules';
 
@@ -48,6 +48,10 @@ export type RuleRow = {
     also_section_refs?: string[];
     /** An exception written into the rule itself: borrowing under an operating line of credit (borrowing.ts). */
     exception?: OperatingLineException;
+    /** Membership caps the bylaws set (Oak Valley §2.2): a total above one needs the members. */
+    caps?: { regular?: number | null; associate?: number | null };
+    /** Letters of the bylaws' list of amendments only the members can make (Oak Valley §12.3(a)–(e)). */
+    member_topics?: string[];
   };
   section_ref: string | null;
   quote: string | null;
@@ -239,6 +243,8 @@ export function sectionsText(refs: string[]): string {
 }
 /** Unresolved line shown while a suggested material element is unconfirmed (the panel lists them itself). */
 export const CONFIRM_ELEMENTS = 'Confirm these before authority is final';
+/** Wording that creates a committee ("Create an Executive Committee of three directors"). */
+const COMMITTEE_CREATE = /\b(?:creat\w*|establish\w*|form(?:s|ed|ing)?|constitut\w*|set(?:s|ting)?\s+up)\s+(?:an?\s+|the\s+)?(?:new\s+|standing\s+|ad\s+hoc\s+|special\s+)?(?:[\w’'-]+\s+){0,3}?committee\b/i;
 const NONE_T = { yes: 0, no: 0, abstain: 0, recuse: 0 };
 
 export function runPreflight(input0: PreflightInput, rules: RuleRow[]): Preflight {
@@ -281,19 +287,38 @@ export function runPreflight(input0: PreflightInput, rules: RuleRow[]): Prefligh
   // applies its own rules, so a compound motion ("a contract AND an assessment") is decided by the most
   // restrictive, and the answer is the same before and after "Classify with AI".
   const text = input.subject ?? '';
-  const elements = resolveElements({ category: input.category, text, answers: input.elements ?? null, ai: input.aiElements ?? null, directorNames: input.directorNames });
+  const caps = by.get('membership_caps')?.params.caps ?? null;
+  const elements = resolveElements({ category: input.category, text, answers: input.elements ?? null, ai: input.aiElements ?? null, directorNames: input.directorNames, caps });
   const active = activeElementKeys(elements);
   const pending = pendingElements(elements);
   const kinds: string[] = [input.category];
   for (const e of ELEMENTS) if (active.has(e.key) && e.implies && !kinds.includes(e.implies)) kinds.push(e.implies);
+  // Creating a committee is its own action with its own vote (e.g. a majority of the directors in office), whatever kind was picked.
+  if (COMMITTEE_CREATE.test(text) && !kinds.includes('committee')) kinds.push('committee');
+  // An element only the AI suggested, for wording that states another element outright and has nothing the
+  // suggestion could rest on (no money for a charge): asked, but it can't by itself put the decision with the members.
+  const chosenEl = categoryElement(input.category);
+  const chosenStrong = !!chosenEl && !!elements.find((e) => e.key === chosenEl)?.strong;
+  const noMoney = moneyInText(text).length === 0;
+  const aiOnly = new Set(elements.filter((e) => e.state === 'suggested' && e.sources.length === 1 && e.sources[0] === 'ai' && chosenStrong && e.key !== chosenEl && (e.key !== 'assessment' || noMoney)).map((e) => e.key as string));
+  const aiMaybe: string[] = [];
+  // Topics the bylaws reserve to the members whatever the motion calls itself (Oak Valley §12.3).
+  const topicRule = by.get('bylaw_member_topics');
+  const memberTopics = topicRule && active.has('bylaw_change') ? governedTopics(text).filter((t) => t.clause && (topicRule.params.member_topics ?? []).includes(t.clause)) : [];
   // The wording's numbers against the fields. A disagreement is never resolved by picking one: it is shown,
   // and while it stands the dues test uses the higher figure (most restrictive) and nothing is final.
   const numbers = numberConflicts({ text, dues_pct: input.dues_pct ?? null, amount_cents: input.amount_cents ?? null, ai: input.aiNumbers ?? null });
-  const textPcts = duesPercents(text);
-  const duesPct = input.dues_pct != null
-    ? (numbers.some((n) => n.key === 'dues_pct') ? Math.max(input.dues_pct, ...textPcts) : input.dues_pct)
-    : active.has('dues_increase') && textPcts.length ? Math.max(...textPcts) : null;
-  const discrepancies: Discrepancy[] = [...(kindCheck.conflict ? [{ key: 'kind', kind: 'kind' as const, message: kindCheck.conflict }] : []), ...numbers];
+  // Dues from the wording (numbers.ts duesAnalysis): every change, per class, summed over the fiscal year the
+  // cap applies to. The cap applies to Regular dues; a decrease is not an increase. The field is used only when
+  // the wording states no figure, and while the two disagree the higher one is tested (most restrictive).
+  const dues = duesAnalysis(text);
+  const duesAbove = dues.changes.some((c) => c.above && c.cls !== 'associate' && !c.prior && c.pct > 0);
+  const duesPct = dues.regularPct != null
+    ? (input.dues_pct != null && numbers.some((n) => n.key === 'dues_pct') ? Math.max(input.dues_pct, dues.regularPct) : dues.regularPct)
+    : input.dues_pct ?? null;
+  // Fail closed: a figure nothing could place keeps "Authority clear" off and is quoted back.
+  const unplaced = unplacedFigures(text);
+  const discrepancies: Discrepancy[] = [...(kindCheck.conflict ? [{ key: 'kind', kind: 'kind' as const, message: kindCheck.conflict }] : []), ...numbers, ...unplaced];
   let borrow: BorrowingCheck | null = null;
 
   // Then the SUBJECT against state law, before any of the bylaws' board thresholds: state law can take the
@@ -302,20 +327,27 @@ export function runPreflight(input0: PreflightInput, rules: RuleRow[]): Prefligh
   const statutory = statutoryFlags({ category: input.category, body: text }, { state: input.state ?? 'CA', entity_form: input.entity_form }, active);
   const membersBy = statutory.find((f) => f.decider === 'members') ?? null;
   const maybeMembers = membersBy ? null : statutory.find((f) => f.decider === 'members_maybe') ?? null;
+  // A delegation the statute forbids (§7212): who decides isn't settled until it is corrected or counsel confirms.
+  const reviewBy = statutory.find((f) => f.decider === 'review') ?? null;
 
   for (const kind of kinds) {
     switch (kind) {
       case 'dues_change': {
         const r = use('dues_increase_cap');
         const cap = r?.params.cap_pct;
+        const total = duesTotalText(dues);
+        if (total) steps.push(total);
         if (cap == null) unresolved.push('No dues-increase limit on file.');
         else if (duesPct == null) unresolved.push(`Enter the annual dues increase in percent. Above ${cap}% needs a member vote.`);
-        else if (duesPct > cap) {
+        else if (duesPct > cap || (duesAbove && duesPct >= cap)) {
+          // "above 5%" is more than the figure itself.
+          const pct = duesPct > cap ? fmtPct(duesPct) : `more than ${fmtPct(duesPct)}`;
+          const a = duesPct > cap ? `A ${pct} increase` : `An increase of ${pct}`;
           memberNeeds.push({
-            kind, rule: r!, what: `a dues increase above ${cap}%`, item: `the ${duesPct}% increase`,
-            reason: `A ${duesPct}% increase exceeds the ${cap}% the board may approve on its own`,
-            purpose: `The ${memberWho(r!)} decide whether to approve the ${duesPct}% increase. It exceeds the ${cap}% the board may approve alone.`,
-            boardPurpose: `The board votes whether to recommend the ${duesPct}% increase and put it to the members. This is a recommendation, not approval of the increase.`,
+            kind, rule: r!, what: `a dues increase above ${cap}%`, item: `the ${pct} increase`,
+            reason: `${a} exceeds the ${cap}% the board may approve on its own`,
+            purpose: `The ${memberWho(r!)} decide whether to approve the ${pct} increase. It exceeds the ${cap}% the board may approve alone.`,
+            boardPurpose: `The board votes whether to recommend the ${pct} increase and put it to the members. This is a recommendation, not approval of the increase.`,
           });
         }
         break;
@@ -333,12 +365,13 @@ export function runPreflight(input0: PreflightInput, rules: RuleRow[]): Prefligh
           if (borrow?.result === 'conflict') discrepancies.push({ key: 'borrowing', kind: 'numbers', message: borrow.conflicts.join(' ') });
           if (borrow?.result === 'check') discrepancies.push({ key: 'borrowing', kind: 'exception', message: borrow.message });
         }
+        if (r?.route === 'members' && aiOnly.has(kind)) { aiMaybe.push(kind); break; }
         if (r?.route === 'members') memberNeeds.push({ kind, rule: r, what, item, reason: `The bylaws reserve ${what} to the ${memberWho(r)}` });
         else if (!r) unresolved.push(`No rule on file for ${what}. Ask the secretary to check the bylaws.`);
         break;
       }
       case 'bylaw_amendment': {
-        if (membersBy) {
+        if (membersBy || memberTopics.length) {
           // The board can't adopt this amendment at any threshold, so its amendment provisions (and any
           // disagreement between them) don't decide it. The board's only vote is whether to recommend it to
           // the members: ordinary board action.
@@ -387,6 +420,7 @@ export function runPreflight(input0: PreflightInput, rules: RuleRow[]): Prefligh
         const r = use('discipline');
         restricted = true;
         needsReview = true;
+        if (r?.params.threshold) thresholds.push({ t: r.params.threshold, key: 'discipline' });
         const proc = disciplineProcedure(r);
         steps.push(
           `Your bylaws: give the member ${proc.noticeDays ?? '(not on file)'} days’ notice of the proposed action and the reasons.`,
@@ -424,9 +458,16 @@ export function runPreflight(input0: PreflightInput, rules: RuleRow[]): Prefligh
       case 'spend': {
         const d = use('delegated_spend');
         const limit = d?.params.limit_cents;
-        if (input.amount_cents == null) unresolved.push('Enter the amount.');
-        else if (limit != null && input.amount_cents <= limit) withinDelegated = limit;
+        // The limit is tested on everything the motion commits the club to: the contract total, monthly × term,
+        // each × count, a deposit's contract. A payment, a deposit or one piece of a split never stands for the whole.
+        const c = commitment(text);
+        const amt = input.amount_cents == null ? c.total : Math.max(input.amount_cents, c.total ?? 0);
+        if (amt == null) unresolved.push('Enter the amount.');
+        else if (c.split || c.recurring || c.unknownSplit) {
+          if (limit != null) steps.push(`The motion ${c.split ? `splits one project (“${c.split}”)` : c.recurring ? `commits to a recurring payment (“${c.recurring}”)` : 'splits one project'}${c.total != null && c.how ? `: ${c.how} = ${fmtUsd(c.total)}` : ''}. The ${fmtUsd(limit)} delegated limit applies to the whole, so the board decides.`);
+        } else if (limit != null && amt <= limit) withinDelegated = limit;
         else if (limit == null) unresolved.push('No delegated spending limit is on file, so every contract goes to the board.');
+        else if (input.amount_cents != null && amt > input.amount_cents && limit != null && input.amount_cents <= limit) steps.push(`The amount field is ${fmtUsd(input.amount_cents)}, but the motion commits ${fmtUsd(amt)}${c.how ? ` (${c.how})` : ''}. The ${fmtUsd(limit)} delegated limit applies to the whole, so the board decides.`);
         use('contracts');
         break;
       }
@@ -442,6 +483,23 @@ export function runPreflight(input0: PreflightInput, rules: RuleRow[]): Prefligh
     }
   }
 
+  // Raising a membership cap the bylaws set (Oak Valley §2.2, §12.3(b)): the members decide.
+  const capRule = by.get('membership_caps');
+  if (capRule && active.has('membership_count')) {
+    const over = membershipCounts(text, caps ?? {}).filter((c) => c.over);
+    if (over.length) {
+      use(capRule.key);
+      const o = over[0];
+      const cls = o.cls === 'associate' ? 'Associate' : 'Regular';
+      memberNeeds.push({ kind: 'membership_caps', rule: capRule, what: 'raising the number of memberships', item: `the increase to ${o.n} ${cls} Memberships`, reason: `${o.n} ${cls} Memberships is more than the ${o.cap} the bylaws allow, and only the ${memberWho(capRule)} can raise that limit` });
+    }
+  }
+  // Bylaw topics only the members can change (§12.3), however the motion is labeled.
+  if (topicRule && memberTopics.length) {
+    use(topicRule.key);
+    const labels = memberTopics.map((t) => t.label);
+    memberNeeds.push({ kind: 'bylaw_member_topics', rule: topicRule, what: `changes to ${joinAnd(labels)}`, item: `the change to ${joinAnd(labels)}`, reason: `The motion changes ${joinAnd(labels)}, which the bylaws govern (“${memberTopics[0].phrase}”). A change there is a bylaw amendment only the ${memberWho(topicRule)} can approve` });
+  }
   // What the subject test found changes the decider, not just the notes.
   for (const f of [...statutory].reverse()) counsel.unshift(f.message);
   if (membersBy) {
@@ -465,10 +523,29 @@ export function runPreflight(input0: PreflightInput, rules: RuleRow[]): Prefligh
     needsReview = true;
     unresolved.unshift(maybeMembers.reason ?? maybeMembers.message);
   }
+  if (reviewBy && !membersBy) {
+    needsReview = true;
+    unresolved.unshift(reviewBy.reason ?? reviewBy.message);
+  }
+  // Unanimous written consent on a director's own transaction: the interested director's consent is part of
+  // "unanimous", and California's exception for that is narrow (§7211(b), §7233). A person confirms it.
+  if (input.method === 'written_consent' && kinds.includes('self_dealing')) needsReview = true;
   if (pending.length) unresolved.splice(membersBy || maybeMembers ? 1 : 0, 0, `${CONFIRM_ELEMENTS}: ${pending.map((e) => e.label).join('; ')}.`);
 
   // A "no" against wording that states the element outright: still counted, and a discrepancy until resolved.
   for (const e of disputedElements(elements)) discrepancies.push({ key: `element:${e.key}`, kind: 'element', message: disputeMessage(e) });
+  // A "No" against explicit wording, with a reason: the proposer's override, shown, and not final until accepted.
+  for (const e of pendingOverrides(elements)) discrepancies.push({ key: `override:${e.key}`, kind: 'override', message: `Proposer override recorded: the motion says “${e.quote ?? (e.sentences[0] ?? '').replace(/[.!?;]+$/, '')},” and the proposer says it isn’t ${e.label} (“${e.reason}”). The secretary or president must accept the override before relying on the voting rule.` });
+  // A label denied while the substance is there ("This does not levy an assessment. Each membership pays $337."):
+  // the substance counts; the contradiction is shown.
+  {
+    const det = detectElementsDetailed(text, { directorNames: input.directorNames, caps });
+    for (const e of elements) {
+      if (e.state === 'rejected') continue;
+      const msg = labelDenial(text, e.key, det[e.key]);
+      if (msg) discrepancies.push({ key: `denial:${e.key}`, kind: 'element', message: msg });
+    }
+  }
   // An assessment is defined by purpose: say so, with this club's provision, when the charge goes by another name.
   const assessRule = by.get('assessment');
   const assessNum = assessRule?.section_ref ? /Section\s+([\dIVXLC]+(?:\.\d+)*)/i.exec(shortRef(assessRule.section_ref))?.[1] : null;
@@ -480,7 +557,7 @@ export function runPreflight(input0: PreflightInput, rules: RuleRow[]): Prefligh
   // when the spending is within its delegated limit and nothing else about the motion needs the board.
   let route: Route = 'board_meeting';
   if (membersBy || memberNeeds.length) route = 'multiple_steps';
-  else if (withinDelegated != null && kinds.length === 1) route = 'delegated';
+  else if (withinDelegated != null && kinds.length === 1 && !pending.length && !aiMaybe.length) route = 'delegated';
   if (route === 'delegated') steps.push(`Within the ${fmt$(withinDelegated!)} delegated limit, so management can approve it without a board vote.`);
   else if (withinDelegated != null) {
     const why = elements.filter((e) => active.has(e.key) && e.key !== categoryElement(input.category)).map((e) => e.label);
@@ -572,12 +649,15 @@ export function runPreflight(input0: PreflightInput, rules: RuleRow[]): Prefligh
     ? Array.from(groups.values()).map((g) => g.length === 1 && g[0].kind === 'dues_change' ? `${g[0].reason} (${sectionsText(ruleRefs(g[0].rule))})` : `The bylaws reserve ${joinAnd(g.map((n) => n.what))} to the ${memberWho(g[0].rule)} (${sectionsText(g.flatMap((n) => ruleRefs(n.rule)))})`).join('. ')
     : null;
   const numberConflict = discrepancies.find((d) => d.kind === 'numbers' || d.kind === 'kind') ?? null;
+  const unplacedFirst = discrepancies.find((d) => d.kind === 'unplaced') ?? null;
   const b = borrow as BorrowingCheck | null;
   const borrowOnly = !membersBy && memberNeeds.length > 0 && memberNeeds.every((n) => n.kind === 'borrowing');
-  const decision = decideAuthority({ route, membersBy, maybeMembers, memberReason, competing, method: input.method, provisional: pending.length > 0, numberConflict, borrow: b, borrowOnly });
+  const aiMaybeText = aiMaybe.length ? `Classify with AI suggested ${joinAnd(aiMaybe.map((k) => RESERVED[k as keyof typeof RESERVED]?.[0] ?? k))}, but nothing in the wording says so. Confirm or answer No before relying on the voting rule.` : null;
+  const decision = decideAuthority({ route, membersBy, maybeMembers, memberReason, competing, method: input.method, provisional: pending.length > 0, numberConflict, borrow: b, borrowOnly, reviewBy, unplaced: unplacedFirst, aiMaybe: aiMaybeText });
 
-  // Wording and fields disagree: who decides can't be determined, so no vote is stated as if it were settled.
-  if (numberConflict) {
+  // Wording and fields disagree, a figure couldn't be placed, or the statute forbids the delegation: who decides
+  // can't be determined, so no vote is stated as if it were settled.
+  if (numberConflict || decision.decider === 'review') {
     return {
       route: 'needs_review', steps: [], quorum: null, votes: [], threshold: null, thresholdRule: null, quorumRule: null,
       methodOk, unresolved, authorities: auth, status, counsel, competing, legalReview, restricted, statutory, decision, elements, discrepancies, borrowing: b, kind: kindCheck,
@@ -592,7 +672,7 @@ export function runPreflight(input0: PreflightInput, rules: RuleRow[]): Prefligh
 }
 
 /** The authority record from what runPreflight found. State law, then the bylaws' member reservations, then counsel's open question, then the bylaws' route. */
-function decideAuthority(x: { route: Route; membersBy: StatuteFlag | null; maybeMembers: StatuteFlag | null; memberReason: string | null; competing?: CompetingProvision[]; method: Method; provisional: boolean; numberConflict: Discrepancy | null; borrow: BorrowingCheck | null; borrowOnly: boolean }): AuthorityDecision {
+function decideAuthority(x: { route: Route; membersBy: StatuteFlag | null; maybeMembers: StatuteFlag | null; memberReason: string | null; competing?: CompetingProvision[]; method: Method; provisional: boolean; numberConflict: Discrepancy | null; borrow: BorrowingCheck | null; borrowOnly: boolean; reviewBy?: StatuteFlag | null; unplaced?: Discrepancy | null; aiMaybe?: string | null }): AuthorityDecision {
   const base = (d: Omit<AuthorityDecision, 'provisional'>): AuthorityDecision => ({ ...d, provisional: x.provisional });
   // The wording and the fields disagree: correct one first. Nothing else is decided on a number that may be wrong.
   if (x.numberConflict) return base({ decider: 'review', headline: x.numberConflict.kind === 'kind' ? KIND_HEADLINE : x.borrow?.result === 'conflict' && x.numberConflict.key === 'borrowing' ? x.borrow.headline : NUMBERS_HEADLINE, reason: x.numberConflict.message, boardRole: 'unsettled' });
@@ -603,6 +683,11 @@ function decideAuthority(x: { route: Route; membersBy: StatuteFlag | null; maybe
     return base({ decider: 'members', headline: 'Member approval required', reason: `${x.memberReason ?? 'The bylaws reserve this decision to the members'}. The board’s vote only recommends it to the members.`, boardRole: 'recommends' });
   }
   if (x.maybeMembers) return base({ decider: 'members_maybe', headline: x.maybeMembers.headline ?? 'Member approval may be required', reason: x.maybeMembers.reason ?? x.maybeMembers.message, boardRole: 'unsettled' });
+  if (x.aiMaybe) return base({ decider: 'members_maybe', headline: 'Member approval may be required', reason: x.aiMaybe, boardRole: 'unsettled' });
+  // The statute forbids the delegation as written (§7212).
+  if (x.reviewBy) return base({ decider: 'review', headline: x.reviewBy.headline ?? ROUTE_LABEL.needs_review, reason: x.reviewBy.reason ?? x.reviewBy.message, boardRole: 'unsettled' });
+  // Fail closed: a figure nothing could place. The board isn't shown as deciding on wording ClubMode can't read.
+  if (x.unplaced) return base({ decider: 'review', headline: UNPLACED_HEADLINE, reason: x.unplaced.message, boardRole: 'unsettled' });
   if (x.route === 'delegated') return base({ decider: 'management', headline: ROUTE_LABEL.delegated, reason: null, boardRole: 'none' });
   if (x.route === 'written_consent') return base({ decider: 'board_written_consent', headline: ROUTE_LABEL.written_consent, reason: null, boardRole: 'decides' });
   if (x.route === 'needs_review') return base({ decider: 'review', headline: ROUTE_LABEL.needs_review, reason: null, boardRole: 'unsettled' });
@@ -611,6 +696,8 @@ function decideAuthority(x: { route: Route; membersBy: StatuteFlag | null; maybe
 
 /** The headline while the motion's wording and its fields disagree. */
 export const NUMBERS_HEADLINE = 'Not settled: the motion and its fields disagree';
+/** The headline while a figure in the wording couldn't be placed. */
+export const UNPLACED_HEADLINE = 'Needs review: a figure in the motion ClubMode couldn’t place';
 /** The headline while the chosen kind of action and the motion's wording disagree. */
 export const KIND_HEADLINE = 'Not settled: the kind of action and the motion disagree';
 
@@ -865,6 +952,8 @@ export type DeadlineContext = {
   rules: RuleRow[];
   /** Upcoming meetings (any kind), so the deadline names a real date. */
   meetings: { kind: string; starts_at: string; title?: string | null }[];
+  /** Kinds of action the motion's elements imply (e.g. 'dues_change' for a dues change in a General-business motion). */
+  kinds?: string[];
   /** The preflight says the members must approve (a member vote step). */
   memberStep: boolean;
   /** The motion's own dues percentage, when it has one. */
@@ -884,8 +973,14 @@ const monthDay = (day: string) => new Date(`${day}T12:00:00Z`).toLocaleDateStrin
  * return period, or a members' meeting's notice period), counted from today unless a member process is
  * already underway (motion.params.member_process). Returns null when no deadline rule applies.
  */
+const NON_DUES_KINDS: ReadonlySet<string> = new Set(['spend', 'admission', 'discipline', 'committee', 'officers', 'vacancy', 'self_dealing', 'borrowing', 'real_property']);
 export function deadlineCheck(motion: { category: string; params?: Record<string, any> | null }, ctx: DeadlineContext): ReadinessItem | null {
-  const rule = ctx.rules.find((r) => r.params.deadline?.applies_to?.includes(motion.category));
+  // Keyed to what the motion does, not the kind picked: a dues change the wording states (an element, or a dues
+  // figure) carries the dues deadline whether the kind is Dues, Special assessment or General business.
+  const kinds = new Set<string>([motion.category, ...(ctx.kinds ?? [])]);
+  // A dues figure counts for kinds that can carry a dues change (not, say, a contract or an admission).
+  if ((ctx.duesPct != null || motion.params?.dues_pct != null) && !NON_DUES_KINDS.has(motion.category)) kinds.add('dues_change');
+  const rule = ctx.rules.find((r) => (r.params.deadline?.applies_to ?? []).some((k) => kinds.has(k)));
   if (!rule) return null;
   const d = rule.params.deadline!;
   const month = MONTHS[d.month - 1] ?? 'the required month';

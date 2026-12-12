@@ -122,12 +122,15 @@ describe('Issue 1: numeric borrowing facts stated in the wording', () => {
     expect(ai).toEqual({ amount_cents: 9000000, outstanding_cents: 1000100, after_cents: 10000100 });
     const p = pf('borrowing', title, words, { amount_cents: 9000000, borrowing: { outstanding_cents: 0 }, aiNumbers: ai, aiElements: ['borrowing'] });
     expect(p.status).toBe('discrepancy');
-    expect(p.discrepancies!.map((d) => d.message)).toContain('Classify with AI read in the motion that $10,001 is already outstanding. The borrowing field says $0. This changes who can approve the draw. Correct one before proceeding.');
+    // The shared parser (text.ts) now reads spelled-out figures itself, so the wording, not the classifier, reports it.
+    expect(p.discrepancies!.map((d) => d.message)).toContain('The motion says $10,001 is already outstanding. The borrowing field says $0. This changes who can approve the draw. Correct one before proceeding.');
     const agree = pf('borrowing', title, words, { amount_cents: 9000000, aiNumbers: ai, aiElements: ['borrowing'] });
     expect(decisionOf(agree).headline).toBe('Member approval required');
     // Dues and amount too, when the wording spells the figure out.
-    expect(numberConflicts({ text: 'Raise annual dues by six percent.', dues_pct: 4, ai: { dues_pct: 6 } })[0].message).toBe('Classify with AI read a 6% dues change in the motion. The dues field says 4%. Correct one before determining who can approve this motion.');
-    expect(numberConflicts({ text: 'Approve resurfacing for one hundred twenty-one thousand two hundred dollars.', amount_cents: 12000000, ai: { amount_cents: 12120000 } })[0].key).toBe('ai_amount');
+    // Spelled-out figures are read from the wording now; the classifier is only needed where the parser can't place a figure.
+    expect(numberConflicts({ text: 'Raise annual dues by six percent.', dues_pct: 4, ai: { dues_pct: 6 } })[0].message).toBe('The motion says 6%. The dues field says 4%. Correct one before determining who can approve this motion.');
+    expect(numberConflicts({ text: 'Approve resurfacing for one hundred twenty-one thousand two hundred dollars.', amount_cents: 12000000, ai: { amount_cents: 12120000 } })[0].key).toBe('amount');
+    expect(numberConflicts({ text: 'Approve the resurfacing plan as presented.', amount_cents: 12000000, ai: { amount_cents: 12120000 } })[0].key).toBe('ai_amount');
     // Where the wording states the figure, the wording decides and the classifier doesn't add noise.
     expect(numberConflicts({ text: 'Raise annual dues by 4%.', dues_pct: 4, ai: { dues_pct: 6 } })).toEqual([]);
     expect(cleanAiNumbers({ amount_cents: 'x', dues_pct: 5 })).toEqual({ dues_pct: 5 });

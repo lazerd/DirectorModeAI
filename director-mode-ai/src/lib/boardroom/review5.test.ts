@@ -47,10 +47,17 @@ describe('Problem 1: a mandatory charge called a fee is tested as an assessment'
     expect(no.status).toBe('discrepancy');
     expect(no.discrepancies![0].message).toBe('You selected No, but the motion says “charge every Regular Membership a $337 one-time court improvement fee.” Resolve this before relying on the voting rule: correct the wording, or record why it isn’t a member assessment.');
     expect(decisionOf(no).headline).toBe('Member approval required');
-    // With the exemption recorded, the 4% dues change is the board's.
-    const why = pf('dues_change', title, body, { ...fields, elements: { assessment: { answer: 'no', evidence: key, reason: 'It is a fee for a court-booking service members choose to use.' } } });
-    expect(why.status).toBe('eligible');
+    // With the exemption recorded, the 4% dues change is the board's, but the proposer's override of explicit
+    // wording isn't final until someone else (the secretary or president) accepts it.
+    const reason = 'It is a fee for a court-booking service members choose to use.';
+    const why = pf('dues_change', title, body, { ...fields, elements: { assessment: { answer: 'no', evidence: key, reason } } });
     expect(decisionOf(why).headline).toBe('Board vote at a meeting');
+    expect(why.status).toBe('discrepancy');
+    expect(why.discrepancies!.map((d) => d.kind)).toEqual(['override']);
+    expect(el(why, 'assessment')!.override).toBe(true);
+    const accepted = pf('dues_change', title, body, { ...fields, elements: { assessment: { answer: 'no', evidence: key, reason, accepted_by: 'Casey Brooks' } } });
+    expect(accepted.status).toBe('eligible');
+    expect(decisionOf(accepted).headline).toBe('Board vote at a meeting');
   });
   test('other names for the same thing', () => {
     for (const w of [

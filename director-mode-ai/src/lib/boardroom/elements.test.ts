@@ -84,6 +84,11 @@ const WORDINGS: Record<ElementKey, string[]> = {
     'Approve the lease; Director Kim has a financial interest in the lessor.',
     'Approve the contract despite the conflict of interest disclosed by Jordan Lee.',
   ],
+  discipline: [
+    'Suspend member John Doe for 60 days for conduct at the pool.',
+    'Expel the Smith household for repeated violations of the guest rules.',
+    'Terminate the Regular Membership of account 1234 for nonpayment.',
+  ],
 };
 
 describe('detection: many wordings suggest the same element', () => {

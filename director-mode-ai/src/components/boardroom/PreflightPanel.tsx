@@ -33,14 +33,15 @@ const PF_TONE: Record<string, string> = { eligible: 'green', additional_requirem
  * Who decides, from the one preflight record. `onAnswer` (propose form) or `motionId` + `canAnswer`
  * (saved motion) let the proposer confirm the material elements the answer rests on.
  */
-export default function PreflightPanel({ pf, onAnswer, motionId, canAnswer = false, borrowing, onBorrowing }: { pf: any; onAnswer?: ElementAnswerFn; motionId?: string; canAnswer?: boolean; borrowing?: BorrowingFacts; onBorrowing?: (f: BorrowingFacts) => void }) {
+export default function PreflightPanel({ pf, onAnswer, motionId, canAnswer = false, canAccept = false, borrowing, onBorrowing }: { pf: any; onAnswer?: ElementAnswerFn; motionId?: string; canAnswer?: boolean; canAccept?: boolean; borrowing?: BorrowingFacts; onBorrowing?: (f: BorrowingFacts) => void }) {
   // Who decides comes first, from the one authority record (the subject is tested before any threshold).
   const d = decisionOf(pf);
   const members = d.decider === 'members' || d.decider === 'members_maybe';
   // Where the wording, the fields, the answers and the rules disagree. Element disputes are shown with their question.
   const disc: { key: string; kind: string; message: string }[] = pf.discrepancies ?? [];
   const discMessages = new Set(disc.map((x) => x.message));
-  const topDisc = disc.filter((x) => x.kind !== 'element' && x.message !== d.reason);
+  // Element disputes and proposer overrides are shown with their question (ElementsConfirm).
+  const topDisc = disc.filter((x) => x.kind !== 'element' && x.kind !== 'override' && x.message !== d.reason);
   return (
     <div className="space-y-3 rounded-xl border border-[#E4DDD0] bg-[#FBF9F5] p-4 text-sm">
       <div className="flex items-center justify-between gap-2">
@@ -57,7 +58,7 @@ export default function PreflightPanel({ pf, onAnswer, motionId, canAnswer = fal
       {pf.kind?.reverted && pf.kind.message && <p role="status" className="rounded-md bg-[#FBF0D9] px-2.5 py-1.5 text-[13px] text-[#8A5A00]">{pf.kind.message}</p>}
       {d.provisional && <p className="text-[13px] text-[#8A5A00]">Not final: this counts the suggested elements below until they are confirmed.</p>}
       {pf.borrowing && <BorrowingQuestions check={pf.borrowing} value={borrowing} onChange={onBorrowing} motionId={motionId} editable={!!onBorrowing || canAnswer} />}
-      {(pf.elements?.length > 0 || ((!!onAnswer || canAnswer) && Array.isArray(pf.elements))) && <ElementsConfirm elements={pf.elements} onAnswer={onAnswer} motionId={motionId} editable={!!onAnswer || canAnswer} />}
+      {(pf.elements?.length > 0 || ((!!onAnswer || canAnswer) && Array.isArray(pf.elements))) && <ElementsConfirm elements={pf.elements} onAnswer={onAnswer} motionId={motionId} editable={!!onAnswer || canAnswer} canAccept={canAccept} />}
       {pf.restricted && <p className="rounded-md bg-[#FBF1EE] px-2.5 py-1.5 text-[13px] text-[#8E3A28]">Executive session, set automatically: directors only. Kept out of AI processing, member letters and ordinary packets.</p>}
       {pf.votes?.length > 0 ? <div className="space-y-2">{pf.votes.map((v: VoteStep, i: number) => <VoteStepBlock key={i} v={v} />)}</div> : (
         <>

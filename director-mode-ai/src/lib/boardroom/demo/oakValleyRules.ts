@@ -104,6 +104,20 @@ export const DEMO_RULES: RuleRow[] = [
     quote: '(d) sell, mortgage, lease for a term of more than five (5) years, or otherwise encumber any real property of the Corporation or any substantial improvement on it.',
   },
   {
+    // §2.2 caps, and §12.3(b): neither may be raised without the members.
+    key: 'membership_caps', label: 'Number of memberships', route: 'members', status: 'verified',
+    params: { caps: { regular: 360, associate: 40 }, member_threshold: 'a majority of the votes cast, with votes cast equal to at least 40% of the Regular Memberships', member_vote: AMEND_MEMBER_VOTE, also_section_refs: [`${A.amend} › Section 12.3 Amendments Requiring Member Approval`] },
+    section_ref: `${A.members} › Section 2.2 Number of Memberships`,
+    quote: 'The number of Regular Memberships shall not exceed three hundred sixty (360). The number of Associate Memberships shall not exceed forty (40) in any calendar year. Neither limit may be raised without the approval of the members under Section 12.3.',
+  },
+  {
+    // §12.3: bylaw topics only the members can change, whatever the motion calls itself ("policy", "interpretation").
+    key: 'bylaw_member_topics', label: 'Amendments requiring member approval', route: 'members', status: 'verified',
+    params: { member_topics: ['a', 'b', 'c', 'd', 'e'], member_threshold: 'a majority of the votes cast, with votes cast equal to at least 40% of the Regular Memberships', member_vote: AMEND_MEMBER_VOTE },
+    section_ref: `${A.amend} › Section 12.3 Amendments Requiring Member Approval`,
+    quote: 'The Board may not, without the approval of the members, adopt, amend or repeal any Bylaw that would:',
+  },
+  {
     key: 'bylaw_amendment_board', label: 'Bylaw amendment by the board', route: 'board_meeting', status: 'verified',
     params: { threshold: { kind: 'fraction_in_office', num: 2, den: 3 }, conflicts_with: 'bylaw_amendment_alt' },
     section_ref: `${A.general} › Section 13.2 Amendment of Bylaws`,

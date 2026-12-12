@@ -17,7 +17,7 @@ export default async function Governance({ searchParams }: { searchParams: { s?:
     db.from('br_rules').select('*').eq('org_id', s.org.id).order('key'),
     db.from('br_documents').select('id, kind, title, br_doc_versions(id, version_label, adopted_date, effective_from, effective_to)').eq('org_id', s.org.id),
     db.from('br_conflicts').select('person_id, year, disclosure, created_at, br_people(name)').eq('org_id', s.org.id).eq('year', new Date().getFullYear()),
-    db.from('br_audit').select('action, created_at, detail, br_people(name)').eq('org_id', s.org.id).order('created_at', { ascending: false }).limit(15),
+    db.from('br_audit').select('action, created_at, seq, detail, br_people(name)').eq('org_id', s.org.id).order('created_at', { ascending: false }).order('seq', { ascending: false, nullsFirst: false }).limit(15),
   ]);
   const q = (searchParams.q ?? '').toLowerCase().trim();
   const list = (sections ?? []).filter((x) => !q || `${x.ref} ${x.body}`.toLowerCase().includes(q));

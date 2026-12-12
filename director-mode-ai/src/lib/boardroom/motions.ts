@@ -417,7 +417,7 @@ export async function readinessFor(orgId: string, motion: { id?: string; title: 
     reserve: reserve ? { reserve_cents: Number(reserve.reserve_cents), committed_cents: Number(reserve.committed_cents), floor_cents: Number(reserve.floor_cents), onSchedule: await reserveScheduleFor(orgId, motion) } : null,
     people: { gm: nameFor('gm'), treasurer: nameFor('treasurer'), secretary: nameFor('secretary') },
     assignments,
-    schedule: { today, rules, meetings: (upcoming ?? []) as any[], memberStep: !!pf && ((pf.votes ?? []).some((v) => v.body === 'members') || decisionOf(pf).decider === 'members'), duesPct: motion.params?.dues_pct ?? null },
+    schedule: { today, rules, meetings: (upcoming ?? []) as any[], memberStep: !!pf && ((pf.votes ?? []).some((v) => v.body === 'members') || decisionOf(pf).decider === 'members'), duesPct: motion.params?.dues_pct ?? null, kinds: (pf?.elements ?? []).some((e) => e.key === 'dues_increase' && e.state !== 'rejected') ? ['dues_change'] : [] },
   });
   // A demo visitor's own sample paper never closes the shared assignment: other visitors still see it open.
   const visitorRows = ((papers as any[] | null) ?? []).some((p) => p.demo_visitor);

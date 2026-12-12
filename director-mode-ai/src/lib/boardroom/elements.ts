@@ -24,9 +24,13 @@
  * Pure: no database, no AI. Preflight, the propose form, the motion page and the tests share it.
  */
 
+import { DEBT_STRONG, DEBT_SUGGEST, debtIn } from './borrowing';
+import { duesAnalysis } from './numbers';
+import { figures, splitSentences, type Figure } from './text';
+
 export const ELEMENT_KEYS = [
   'new_membership_class', 'member_voting_rights', 'membership_count', 'bylaw_change',
-  'assessment', 'borrowing', 'real_property', 'dues_increase', 'director_interest',
+  'assessment', 'borrowing', 'real_property', 'dues_increase', 'director_interest', 'discipline',
 ] as const;
 export type ElementKey = (typeof ELEMENT_KEYS)[number];
 
@@ -50,6 +54,7 @@ export const ELEMENTS: ElementDef[] = [
   { key: 'real_property', question: 'Does it sell, mortgage, lease long-term or otherwise encumber club property?', label: 'selling or encumbering club property', implies: 'real_property' },
   { key: 'dues_increase', question: 'Does it change annual dues?', label: 'a dues change', implies: 'dues_change' },
   { key: 'director_interest', question: 'Does a director, or a director’s family or business, have a financial interest in it?', label: 'a director’s financial interest', implies: 'self_dealing' },
+  { key: 'discipline', question: 'Does it suspend, expel or terminate a member, or take away a member’s privileges as discipline?', label: 'discipline of a member', implies: 'discipline' },
 ];
 export const ELEMENT: Record<ElementKey, ElementDef> = Object.fromEntries(ELEMENTS.map((e) => [e.key, e])) as Record<ElementKey, ElementDef>;
 export const isElementKey = (k: unknown): k is ElementKey => typeof k === 'string' && (ELEMENT_KEYS as readonly string[]).includes(k);
@@ -57,7 +62,7 @@ export const isElementKey = (k: unknown): k is ElementKey => typeof k === 'strin
 /** The element the proposer's chosen kind of action already is. */
 const CATEGORY_ELEMENT: Record<string, ElementKey> = {
   bylaw_amendment: 'bylaw_change', assessment: 'assessment', borrowing: 'borrowing', real_property: 'real_property',
-  dues_change: 'dues_increase', self_dealing: 'director_interest',
+  dues_change: 'dues_increase', self_dealing: 'director_interest', discipline: 'discipline',
 };
 export const categoryElement = (category: string | null | undefined): ElementKey | null => CATEGORY_ELEMENT[String(category ?? '')] ?? null;
 
@@ -68,6 +73,8 @@ export const categoryElement = (category: string | null | undefined): ElementKey
  * `strong`: the wording states the element outright, so a plain "no" can't clear it (see resolveElements).
  */
 type P = { re: RegExp; unless?: RegExp; needs?: RegExp; textNeeds?: RegExp; strong?: boolean };
+/** A structural detector's finding: a span in one sentence. */
+type Hit = { i: number; start: number; end: number; strong: boolean };
 
 const MEMBERISH = /\b(members?|memberships?|households?|families|family|accounts?)\b/i;
 const NEW_WORD = /\b(new|another|additional|second|separate|creat\w*|add\w*|establish\w*|authoriz\w*|introduc\w*|launch\w*|offer\w*)\b/i;
@@ -76,12 +83,13 @@ const PUT_TO_MEMBERS = /\b(put|submit\w*|send\w*|refer\w*|recommend\w*|ballot|me
 
 const PATTERNS: Record<ElementKey, P[]> = {
   new_membership_class: [
-    { re: /\b(new|another|additional|second|separate|creat\w*|add\w*|establish\w*|authoriz\w*|introduc\w*|launch\w*|offer\w*)\b[^.?!]{0,60}\b(class|classes|category|categories|tier|tiers|type|types|kind|level)\b[^.?!]{0,40}\bmember/i },
-    { re: /\b(class|category|tier|type|kind|level)\s+of\s+(membership|members?)\b/i, needs: NEW_WORD },
-    { re: /\bmember(ship)?s?\s+(class|classes|category|categories|tier|tiers|type|types|level|levels)\b/i, needs: NEW_WORD },
+    { re: /\b(new|another|additional|second|separate|creat\w*|add\w*|establish\w*|authoriz\w*|introduc\w*|launch\w*|offer\w*)\b[^.?!]{0,60}\b(class|classes|category|categories|tier|tiers|type|types|kind|level)\b[^.?!]{0,40}\bmember/i, strong: true },
+    { re: /\b(class|category|tier|type|kind|level)\s+of\s+(membership|members?)\b/i, needs: NEW_WORD, strong: true },
+    { re: /\bmember(ship)?s?\s+(class|classes|category|categories|tier|tiers|type|types|level|levels)\b/i, needs: NEW_WORD, strong: true },
     { re: /\bnon-?voting\b[^.?!]{0,40}\bmember/i, needs: NEW_WORD },
     // "add Weekday Members", "create a Junior Membership": a named group of members, capitalized as a class.
-    { re: /\b(?:[Aa]dd(?:s|ed|ing)?|[Cc]reat(?:e|es|ed|ing)|[Ee]stablish(?:es|ed|ing)?|[Ii]ntroduc(?:e|es|ed|ing)|[Oo]ffer(?:s|ed|ing)?|[Ll]aunch(?:es|ed|ing)?|[Aa]uthoriz(?:e|es|ed|ing)|[Nn]ew)\s+(?:a\s+|an\s+|the\s+)?(?:new\s+)?(?!Regular\b)(?:[A-Z][\w’'-]+\s+){1,3}(?:Members|Memberships|Member|Membership)\b/,
+    // "Offer 20 Weekday Memberships", "Add up to 50 Junior Members": a count before the class name too.
+    { re: /\b(?:[Aa]dd(?:s|ed|ing)?|[Cc]reat(?:e|es|ed|ing)|[Ee]stablish(?:es|ed|ing)?|[Ii]ntroduc(?:e|es|ed|ing)|[Oo]ffer(?:s|ed|ing)?|[Ll]aunch(?:es|ed|ing)?|[Aa]uthoriz(?:e|es|ed|ing)|[Nn]ew|[Ss]ell(?:s|ing)?)\s+(?:a\s+|an\s+|the\s+)?(?:up\s+to\s+|as\s+many\s+as\s+)?(?:\d[\d,]*\s+|(?:one|two|three|four|five|six|seven|eight|nine|ten|twelve|fifteen|twenty|thirty|forty|fifty)\s+)?(?:new\s+)?(?!(?:Regular|Associate|Members?|Memberships?)\b)(?:[A-Z][\w’'-]+\s+){1,3}(?:Members|Memberships|Member|Membership)\b/, strong: true,
       unless: /\b(admit\w*|admission|applicants?|wait(ing)?[- ]?list)\b/i,
       textNeeds: /\b(vote|votes|voting|elect\w*|category|class|tier|privileges|rights|dues|initiation|household|equity)\b/i },
     // "Corporate Members may join, with one vote per company": a named group given membership.
@@ -92,19 +100,25 @@ const PATTERNS: Record<ElementKey, P[]> = {
     { re: /\b(this|that|the new|a new|each such|the proposed)\s+(class|category|tier)\b/i, textNeeds: MEMBERISH },
   ],
   member_voting_rights: [
-    { re: /\b(voting rights?|voting power|right to vote|vote by proxy|proxy voting|cumulative voting|votes? per (membership|member|household))\b/i },
+    { re: /\b(voting rights?|voting power|right to vote|vote by proxy|proxy voting|proxies|cumulative voting|votes? per (membership|member|household))\b/i, strong: true },
+    // "Let Associate Members vote in director elections", "allow members to cast two votes".
+    { re: /\b(?:let|lets|allow\w*|permit\w*|enabl\w*|entitl\w*|authoriz\w*|giv\w*)\s+(?:the\s+|all\s+|our\s+)?(?:[A-Z][\w’'-]+\s+)?(?:members?|memberships?|households?)\s+(?:to\s+)?(?:a\s+)?(?:vote|cast|elect)\b/i, strong: true },
+    { re: /\bcast\s+(?:one|two|three|four|five|\d+|multiple|several|additional|extra|more)\s+votes?\b/i, strong: true },
+    { re: /\bvote\s+in\s+(?:director|board|club)\s+elections?\b/i, needs: MEMBERISH, strong: true },
+    // Transfer: "allow members to sell their Regular Memberships to outside buyers".
+    { re: /\b(?:sell|transfer|assign|bequeath|gift)\w*\s+(?:their|a|the|his|her|its|one['’]s)\s+(?:own\s+)?(?:[\w-]+\s+)?memberships?\b/i, strong: true },
     { re: /\b(?:will|shall|would|to|may|each)\s+(?:each\s+)?(?:have|carry|get|receive|hold|be given|be entitled to|be granted)\s+(?:one|a|an|two|three|\d+|half a|no|full)\s+votes?\b/i },
     { re: /\b(?:has|have|carries|carry|gets|holds)\s+(?:one|a|an|two|three|\d+|half a|no|full)\s+votes?\b/i, needs: MEMBERISH },
-    { re: /\b(?:one|two|three|\d+|a|half a)\s+votes?\s+(?:per|for each|each)\b/i, needs: MEMBERISH },
+    { re: /\b(?:one|two|three|\d+|a|half a)\s+votes?\s+(?:per|for each|each)\b/i, needs: MEMBERISH, strong: true },
     { re: /\bmay\s+(?:also\s+)?(?:vote\b|elect(?:\s+the)?\s+directors|stand for election|serve as directors?)/i, needs: MEMBERISH },
     { re: /\b(remov|eliminat|reduc|limit|restrict|chang|end|suspend|strip|deny|denie|withdraw|take away|takes away|grant|extend|give|gives)\w*\b[^.]{0,40}\b(vote|votes|voting)\b/i, needs: MEMBERISH, unless: PUT_TO_MEMBERS },
     { re: /\b(dissolution|redemption)\b/i, needs: MEMBERISH },
     { re: /\btransfer\w*\s+(?:of\s+)?(?:a\s+|their\s+)?memberships?\b|\bmemberships?\s+(?:may|can|shall)\s+(?:not\s+)?be\s+(?:sold|transferred|assigned)/i },
   ],
   membership_count: [
-    { re: /\b(?:number of|cap on|limit on|maximum(?: number of)?|ceiling on)\s+(?:regular\s+|equity\s+|associate\s+|\w+\s+)?(?:members|memberships)\b/i },
-    { re: /\bmembership\s+(?:cap|limit|ceiling|roster size)\b/i },
-    { re: /\b(?:increas|rais|reduc|lower|expand|cap|limit)\w*\b[^.]{0,40}\b(?:to|from|at)\s+\d[\d,]*\s+(?:\w+\s+)?memberships?\b/i },
+    { re: /\b(?:number of|cap on|limit on|maximum(?: number of)?|ceiling on)\s+(?:regular\s+|equity\s+|associate\s+|\w+\s+)?(?:members|memberships)\b/i, strong: true },
+    { re: /\bmembership\s+(?:cap|limit|ceiling|roster size)\b/i, strong: true },
+    { re: /\b(?:increas|rais|reduc|lower|expand|cap|limit)\w*\b[^.]{0,40}\b(?:to|from|at)\s+\d[\d,]*\s+(?:\w+\s+)?memberships?\b/i, strong: true },
     { re: /\breclassif\w*\b/i },
     { re: /\b(?:convert|exchang|cancel)\w*\s+(?:the\s+|all\s+|existing\s+)?(?:\w+\s+)?memberships?\b/i },
   ],
@@ -126,49 +140,89 @@ const PATTERNS: Record<ElementKey, P[]> = {
     { re: /\$\s?[\d,]+(?:\.\d\d)?\s+(?:per|from each|from every|on each|on every|to each|each|a)\s+(?:regular\s+|equity\s+)?(?:member|membership|household|family)\b/i, unless: /\b(dues|initiation|guest|lesson|program|monthly minimum|food)\b/i, strong: true },
     { re: /\bsurcharge\b/i, needs: MEMBERISH, strong: true },
     { re: /\b(?:members?|memberships?|households?)\s+(?:will|shall|must|would)\s+(?:each\s+)?(?:pay|contribute)\b/i, unless: /\b(dues|guest|lesson|program)\b/i, strong: true },
+    // "No assessment other than the $337 court charge is authorized": the exception is authorized.
+    { re: /\bno\s+(?:other\s+|further\s+|special\s+)?(?:assessments?|charges?|levies|fees?|surcharges?)\s+(?:other\s+than|except(?:\s+for)?|besides|beyond|apart\s+from|save)\s+[^.;,]{2,60}/i },
   ],
+  // One vocabulary with the operating-line check (borrowing.ts): debt by what it does, not what it is called.
   borrowing: [
-    { re: /\bborrow(?:s|ed|ing)?\b/i, strong: true },
-    { re: /\bmortgag\w*\b/i, strong: true },
-    { re: /\bloans?\b/i, strong: true },
-    { re: /\b(?:lines? of credit|credit (?:line|facility)|revolving credit)\b/i, strong: true },
+    ...DEBT_STRONG.map((re): P => ({ re, strong: true })),
     { re: /\b(?:refinanc\w*|financ(?:e|ed|ing)\b)/i, unless: /\bfinance committee\b|\bfinance director\b|\bchief financ/i, strong: true },
-    { re: /\b(?:promissory note|debt|bonds? (?:issue|offering)|lease[- ]purchase|capital lease|equipment lease)\b/i, strong: true },
+    ...DEBT_SUGGEST.map((re): P => ({ re, unless: /\b(?:members?|memberships?|households?|applicants?)\b[^.;]{0,40}\b(?:may|can|will|shall|must|to)?\s*(?:choose\s+to\s+|elect\s+to\s+)?pay\b|\b(?:assessment|initiation\s+fee|dues)\b[^.;]{0,60}\b(?:installments?|payable)\b/i })),
   ],
+  // Conveyances and long leases are found structurally (realPropertyHits): what is conveyed, and for how long.
   real_property: [
-    { re: /\b(?:sell|sale\s+of|selling|sold|convey\w*|dispose\s+of|mortgag\w*|encumb\w*|pledg\w*)\b[^.]{0,80}\b(?:land|property|parcel|lot|acre\w*|real estate|clubhouse|building|premises|grounds|frontage|courts?|pool|parking|site)\b/i, strong: true },
-    { re: /\b(?:mortgage|encumbrance|deed of trust|easement|lien on)\b/i, strong: true },
-    { re: /\b(?:\d+|six|seven|eight|nine|ten|twelve|fifteen|twenty|twenty-five|thirty|fifty|ninety-nine)[- ]year\s+(?:ground\s+)?lease\b/i, strong: true },
-    { re: /\blease\w*\b[^.]{0,80}\b(?:land|parcel|lot|clubhouse|building|premises|grounds|courts?|pool|parking)\b[^.]{0,60}\b(?:\d+|six|seven|eight|nine|ten|fifteen|twenty|thirty)\s+years?\b/i, strong: true },
+    { re: /\b(?:mortgage|encumbrance|deed of trust|easement|lien on|right[- ]of[- ]way|rights[- ]of[- ]way|deed restriction|restrictive covenant|conservation easement|CC&Rs?)\b/i, strong: true },
   ],
   dues_increase: [
-    { re: /\bdues\b[^.]{0,50}\b(?:increas\w*|rais\w*|adjust\w*|chang\w*|go(?:es)?\s+up|reduc\w*|decreas\w*|cut|freez\w*)\b/i, strong: true },
+    { re: /\bdues\b[^.]{0,50}\b(?:increas\w*|rais\w*|adjust\w*|chang\w*|go(?:es)?\s+up|ris(?:e|es|ing)|climb\w*|reduc\w*|decreas\w*|cut|freez\w*)\b/i, strong: true },
     { re: /\b(?:increas\w*|rais\w*|adjust\w*|chang\w*|reduc\w*|decreas\w*|set|freez\w*)\b[^.]{0,40}\bdues\b/i, unless: /\b(no|not|without)\b[^.]{0,15}\bdues\b/i, strong: true },
   ],
   director_interest: [
     { re: /\b(?:conflicts?\s+of\s+interest|interested\s+directors?|self[- ]dealing|related[- ]party)\b/i },
-    { re: /\b(?:director|board member|trustee|president|vice president|treasurer|secretary)(?:['’]s)?\s+(?:own\w*\s+)?(?:company|firm|business|employer|spouse|husband|wife|partner|brother|sister|son|daughter|relative|family|in-law|father|mother)\b/i },
+    { re: /\b(?:director|board member|trustee|president|vice president|treasurer|secretary)(?:['’]s)?\s+(?:own\w*\s+)?(?:company|firm|business|employer|agency|practice|spouse|husband|wife|partner|brother|sister|son|daughter|relative|family|in-law|brother-in-law|sister-in-law|son-in-law|daughter-in-law|father|mother|nephew|niece|cousin|stepson|stepdaughter|grandson|granddaughter|child|children|household)\b/i },
     { re: /\b(?:owned|run|operated|managed|controlled)\s+by\s+(?:a\s+|the\s+|our\s+|one of our\s+)?(?:directors?|board members?|trustees?|president|vice president|treasurer|secretary)\b/i },
     { re: /\b(?:director|board member)s?\b[^.]{0,60}\b(?:has|have|holds|owns)\s+(?:an?\s+)?(?:financial\s+|ownership\s+|material\s+)?(?:interest|stake|share)\b/i },
+    { re: /\bwhere\s+(?:a\s+|the\s+|one\s+of\s+our\s+)?(?:director|board member|president|treasurer|secretary)\b[^.;]{0,40}\b(?:is|works|serves)\b/i, strong: true },
+  ],
+  // An individual member suspended, expelled, terminated or barred: "Suspend member John Doe", "Expel the Smith household",
+  // "Terminate the Regular Membership of account 1234". Names stay capitalized, so a rule about members in general doesn't match.
+  discipline: [
+    { re: /\b(?:[Ss]uspend\w*|[Ee]xpel\w*|[Tt]erminat\w*|[Bb]ar(?:s|red|ring)?|[Bb]an(?:s|ned|ning)?|[Rr]evok\w*|[Cc]ensur\w*|[Dd]isciplin\w*)\s+(?:the\s+)?(?:[Rr]egular\s+|[Aa]ssociate\s+)?[Mm]ember(?:ship)?s?\s+(?:of\s+(?:account\s+|member\s+|the\s+)?)?(?:#?\d+|[A-Z][\w.'’-]*(?:\s+[A-Z][\w.'’-]*){0,2})/, strong: true },
+    { re: /\b(?:[Ss]uspend\w*|[Ee]xpel\w*|[Tt]erminat\w*|[Bb]ar(?:s|red|ring)?|[Bb]an(?:s|ned|ning)?|[Rr]evok\w*|[Cc]ensur\w*|[Dd]isciplin\w*)\s+(?:the\s+)?[A-Z][\w'’-]+\s+(?:household|family|account)\b/, strong: true },
+    { re: /\b(?:[Ss]uspend\w*|[Ee]xpel\w*|[Tt]erminat\w*|[Rr]evok\w*)\s+(?:the\s+)?(?:membership|privileges)\s+of\s+(?:member\s+|account\s+|the\s+)?(?:#?\d+|[A-Z][\w.'’-]*)/, strong: true },
+    { re: /\b(?:suspension|expulsion|termination)\s+of\s+(?:member\s+|the\s+membership\s+of\s+)?[A-Z][\w.'’-]*(?:\s+[A-Z][\w.'’-]*){0,2}/, strong: true },
   ],
 };
 
-const sentences = (text: string) => text.split(/(?<=[.!?;])\s+|\n+/).map((s) => s.trim()).filter(Boolean);
+const sentences = splitSentences;
 
-/** Names of directors: "a contract with Riley Chen’s company" or "a firm owned by Riley Chen". */
+/**
+ * Directors named in the wording (the roster's names). Paying a director, buying from one, contracting with
+ * a director's firm or relative, or a firm carrying a director's name is a director's financial interest
+ * (the bylaws' self-dealing section; Corp. Code §7233). A name anywhere in a money motion is at least asked about.
+ */
+const FIRM = String.raw`(?:company|firm|business|employer|agency|practice|partnership|llc|inc|corporation|consult\w*|store|shop|studio|group|brokerage|dealership|landscaping|construction|services)`;
+const RELATIVE = String.raw`(?:spouse|husband|wife|partner|brother|sister|son|daughter|relative|family|in-law|brother-in-law|sister-in-law|son-in-law|daughter-in-law|father|mother|nephew|niece|cousin|child|children|household)`;
+const MONEY_MOTION = /[$]|\b(?:dollars?|usd|pay\w*|paid|buy\w*|purchas\w*|contract\w*|hire\w*|retain\w*|engag\w*|award\w*|compensat\w*|fee|invoice|lease\w*|rent\w*|sell\w*|sale|vendor|supplier|bid)\b/i;
 function namePatterns(names: string[]): P[] {
-  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return names.filter((n) => n.trim().length > 3).map((n) => {
-    const nm = esc(n.trim());
-    return { re: new RegExp(`\\b${nm}(?:['’]s)?\\s+(?:own\\w*\\s+)?(?:company|firm|business|employer|spouse|husband|wife|partner|brother|sister|son|daughter|relative|family)\\b|\\b(?:owned|run|operated|managed|controlled)\\s+by\\s+${nm}\\b|\\b${nm}\\b[^.]{0,40}\\b(?:has|holds|owns)\\s+(?:an?\\s+)?(?:financial\\s+|ownership\\s+)?(?:interest|stake|share)\\b`, 'i') };
-  });
+  const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const out: P[] = [];
+  for (const n of names.map((x) => x.trim()).filter((x) => x.length > 3)) {
+    const nm = esc(n);
+    const parts = n.split(/\s+/);
+    const sur = parts.length > 1 ? esc(parts[parts.length - 1]) : null;
+    out.push(
+      // Their firm, relative or interest; owned by them.
+      { re: new RegExp(String.raw`\b${nm}(?:['’]s)?\s+(?:own\w*\s+)?(?:[\w-]+\s+){0,2}?(?:${FIRM}|${RELATIVE})\b|\b(?:owned|run|operated|managed|controlled|founded)\s+by\s+(?:director\s+)?${nm}\b|\b${nm}\b[^.;]{0,40}\b(?:has|holds|owns)\s+(?:an?\s+)?(?:financial\s+|ownership\s+)?(?:interest|stake|share)\b`, 'i'), strong: true },
+      // Paid by, selling to, contracting with the club: "Pay Morgan Ellis $2,000", "contract with Riley Chen".
+      { re: new RegExp(String.raw`\b(?:pay|paying|compensat\w*|reimburs\w*|hire|hiring|retain\w*|engag\w*|award\w*[^.;]{0,60}\bto|contract\w*\s+with|buy\w*[^.;]{0,50}\bfrom|purchas\w*[^.;]{0,50}\bfrom|lease\w*[^.;]{0,40}\b(?:to|from)|rent\w*[^.;]{0,40}\b(?:to|from))\s+(?:director\s+|board\s+member\s+)?${nm}\b`, 'i'), strong: true },
+      // Anything of theirs in a money motion: "Buy Drew Patel’s used ball machine".
+      { re: new RegExp(String.raw`\b${nm}['’]s\b`, 'i'), needs: MONEY_MOTION, strong: true },
+      { re: new RegExp(String.raw`\b${nm}\s+(?:is|as|serves\s+as|works\s+as)\s+(?:a|an|the)?\s*(?:partner|principal|owner|co-owner|employee|officer|shareholder|member|consultant|agent)\b`, 'i'), strong: true },
+      // Their name in a firm's name: "Avery Stone Consulting".
+      { re: new RegExp(String.raw`\b${nm}\s+(?:&\s+|and\s+)?(?:Consulting|Associates|Partners|Group|Law|LLC|Inc|Co|Company|Agency|Landscaping|Construction|Services|Enterprises|Holdings|Realty|Insurance)\b`), strong: true },
+      // The name anywhere in a money motion: asked, not decided (a director signing as an officer is common).
+      { re: new RegExp(String.raw`\b${nm}\b`, 'i'), needs: MONEY_MOTION, unless: new RegExp(String.raw`\b(?:moved|seconded|proposed|presented|reported|recommended)\s+by\s+(?:director\s+)?${nm}\b|\b(?:president|treasurer|secretary|vice\s+president),?\s+${nm},?\s+to\s+(?:sign|execute)\b`, 'i') },
+    );
+    if (sur) out.push({ re: new RegExp(String.raw`\b${sur}\s+(?:&\s+|and\s+)(?:Associates|Partners|Sons|Daughters|Co)\b|\b${sur}\s+(?:Consulting|Law|Group|LLC|Agency|Landscaping|Construction|Holdings|Enterprises|Realty|Insurance)\b`) });
+  }
+  return out;
 }
 
 /* Negation: "No assessment or borrowing is authorized" mentions both and suggests neither. */
 const CLAUSE_BREAK = /[,;:(]|\b(?:but|however|while|whereas|then)\b/gi;
 const NEG_BEFORE = /\b(?:no|not|without|nor|never|neither|rather than|instead of|avoid\w*|excluding|in lieu of)\b(?:\s+\S+){0,4}\s*$/i;
 const NEG_AFTER = /^(?:\s+\S+){0,3}?\s+(?:is|are|will|shall|would|may|can)\s+(?:not|never)\s+(?:be\s+)?(?:authoriz|approv|permit|allow|levied|impos|requir|need|used|made|taken|sought|incurred)/i;
+/** "will not levy … without member approval", "not without member approval", "unless the members approve": a condition put to the members, not a negation. */
+const CONDITIONAL = /\bwithout\s+(?:the\s+)?(?:approval|consent|vote)\s+of\s+(?:the\s+)?(?:regular\s+)?members\b|\bwithout\s+(?:the\s+)?(?:members?['’]?|membership['’]?s?|regular\s+members['’]?)\s+(?:approval|vote|consent)\b|\bunless\s+(?:the\s+)?(?:regular\s+)?members\b|\buntil\s+(?:the\s+)?(?:regular\s+)?members\b|\bnot\s+without\b/i;
+/** A negation that runs over a list: "no assessment, loan or dues increase is needed" negates all three. */
+const NEG_LIST = /\b(?:no|not|without|neither|never)\s+(?:an?\s+|any\s+)?(?:[\w’'-]+\s+){0,2}?[\w’'-]+(?:\s*,\s*(?:an?\s+|any\s+)?(?:[\w’'-]+\s+){0,2}?[\w’'-]+)+,?\s+(?:or|nor|and)\s+(?:an?\s+|any\s+)?(?:[\w’'-]+\s+){0,2}[\w’'-]+/gi;
 function negated(s: string, start: number, end: number): boolean {
+  if (CONDITIONAL.test(s)) return false;
+  for (const m of Array.from(s.matchAll(NEG_LIST))) {
+    const a = m.index ?? 0;
+    if (start > a && end <= a + m[0].length) return true;
+  }
   let before = s.slice(0, start);
   let cut = 0;
   for (const m of Array.from(before.matchAll(CLAUSE_BREAK))) cut = (m.index ?? 0) + m[0].length;
@@ -176,6 +230,217 @@ function negated(s: string, start: number, end: number): boolean {
   if (NEG_BEFORE.test(before)) return true;
   const after = s.slice(end).split(/[,;:]|\bbut\b/i)[0];
   return NEG_AFTER.test(after);
+}
+
+/* ---------------- structural detectors ---------------- */
+
+/**
+ * A mandatory charge to members, by structure rather than by name (bylaws: "any charge to the members, other
+ * than dues, fees for services and charges for food and merchandise"): money (or a share of a cost) attached
+ * to members, memberships or households, billed/charged/debited/owed/paid/contributed or distributed to each,
+ * and not optional. A priced service ("per hour", a guest or locker fee) or a fine is not one. A disclaimer
+ * ("this does not levy an assessment") never cancels a real charge; only a negation of the charge itself does.
+ */
+const MEMBER_UNIT = /\b(?:members?|memberships?|households?|families|family|accounts?)\b/i;
+const DISTRIBUTIVE = /\b(?:each|every|all|apiece|per[\s-]+(?:regular\s+|equity\s+|associate\s+)?(?:member|membership|household|family|account))\b|-(?:household|member|membership)\b|\bamong\s+(?:the\s+|all\s+|our\s+)?(?:\d[\d,]*\s+|[a-z-]+\s+)?(?:\w+\s+)?(?:members|memberships|households)\b|\bnot\s+one\b[^.;]{0,40}\bexempt|\bwithout\s+exception\b|\bno\s+exemptions?\b/i;
+const CHARGE_VERB = /\b(?:bill(?:s|ed|ing)?|invoic(?:e|es|ed|ing)|charg(?:e|es|ed|ing)|debit(?:s|ed|ing)?|owe(?:s|d)?|pa(?:y|ys|id|ying)|contribut(?:e|es|ed|ing|ion)|collect(?:s|ed|ing)?|assess(?:es|ed|ing)?|lev(?:y|ies|ied|ying)|must\s+(?:buy|purchase)|required\s+to\s+(?:buy|purchase|pay)|line\s+item|statements?|billing|added\s+to|appl(?:y|ies)\s+to|impos\w*|recover\w*)\b/i;
+const COST_SHARE = /\b(?:their|its|each(?:\s+membership)?['’]s?|a|an)\s+(?:pro[- ]rata\s+|equal\s+|fair\s+|proportional\s+)?share\b|\b(?:shared|split|divided|spread|allocated|apportioned)\s+(?:equally\s+|evenly\s+|pro[- ]rata\s+)?(?:among|between|across|over)\b/i;
+const OPTIONAL = /\b(?:optional(?:ly)?|voluntar\w*|opt[- ]in|no\s+(?:member|one|household)\s+(?:is|will\s+be)\s+(?:required|obligated)|not\s+required|if\s+they\s+(?:wish|choose|want)|(?:members?|those|households?)\s+who\s+(?:wish|choose|want|elect)\s+to|may\s+choose\s+to\s+(?:buy|purchase|join|participate|sponsor|donate|give|contribute|sign\s+up)|donat\w*|sponsorships?)\b/i;
+const SERVICE = /\bper\s+(?:hour|lesson|visit|guest|round|session|night|class|court\s+hour|use|day|ride|cart|person|ticket|meal|event)\b|\b(?:guest|locker|cart|lesson|clinic|camp|program|rental|transfer|late)\s+(?:fees?|charges?|rates?)\b|\b(?:food|merchandise|beverages?)\s+(?:purchases?|charges?)\b/i;
+const FINE = /\b(?:fines?|penalt(?:y|ies)|late\s+(?:fee|charge))\b/i;
+const CONDUCT = /\b(?:members?|households?|those)\s+who\s+(?:do\s+not|don['’]t|fail\w*|neglect\w*|refus\w*|miss\w*|violat\w*|break\w*)\b|\bif\s+(?:a\s+)?(?:member|household)s?\s+(?:do(?:es)?\s+not|fails?)\b/i;
+const DESCRIPTIVE = /\b(?:about|approximately|roughly|around|equivalent\s+to|works\s+out\s+to|in\s+cost|on\s+average)\b/i;
+/** The initiation fee new members pay (set by the board) is not a charge to the members who already belong. */
+const NEW_MEMBERS_ONLY = (s: string) => /\binitiation\s+fees?\b/i.test(s) && !/\b(?:current|existing|all|every|each)\s+(?:\w+\s+)?members?\b/i.test(s);
+
+function memberChargeHits(ss: string[], duesUsed: Set<string>): Hit[] {
+  const out: Hit[] = [];
+  ss.forEach((s, i) => {
+    if (!MEMBER_UNIT.test(s) || OPTIONAL.test(s) || FINE.test(s) || NEW_MEMBERS_ONLY(s)) return;
+    // Money a dues change already accounts for ("raise monthly dues by $25") is dues, not a charge.
+    const money = figures(s).filter((f) => f.type === 'money' && !duesUsed.has(`${i}:${f.start}`));
+    const share = COST_SHARE.exec(s);
+    if (!money.length && !share) return;
+    if (money.length && SERVICE.test(s) && !/\b(?:mandatory|required)\b/i.test(s)) return;
+    const verb = CHARGE_VERB.exec(s);
+    const dist = DISTRIBUTIVE.exec(s);
+    if (!verb && !dist && !share) return;
+    // The amount charged is the one nearest the member word ("$121,200 … $337 on each membership" → $337).
+    const unitAt = MEMBER_UNIT.exec(s)!.index;
+    const near = money.slice().sort((a, b) => Math.abs(a.start - unitAt) - Math.abs(b.start - unitAt))[0];
+    const anchor = near ?? { start: share!.index, end: share!.index + share![0].length };
+    // A negation of the charge itself ("Members will not be billed $337"), judged at the verb and the amount.
+    if (verb && negated(s, verb.index, verb.index + verb[0].length) && money.every((m) => negated(s, m.start, m.end))) return;
+    if (!verb && money.length && money.every((m) => negated(s, m.start, m.end))) return;
+    const soft = CONDUCT.test(s) || /\bminimums?\b/i.test(s) || (!verb && DESCRIPTIVE.test(s));
+    const ends = [anchor.end, verb ? verb.index + verb[0].length : 0, dist ? dist.index + dist[0].length : 0, share ? share.index + share[0].length : 0];
+    const starts = [anchor.start, verb?.index ?? anchor.start, dist?.index ?? anchor.start, share?.index ?? anchor.start];
+    out.push({ i, start: Math.min(...starts), end: Math.max(...ends), strong: !soft });
+  });
+  return out;
+}
+
+/** Real property, and what makes a phrase about it something else ("pool heater", "Court 8 naming rights"). */
+const REAL_NOUN = /\b(?:land|lands|property|properties|parcels?|lots?|acres?|acreage|real\s+estate|clubhouse|buildings?|premises|grounds|frontage|courts?|pool|parking|site|roof|rooftop|strip|field|space|shop|snack\s+bar|facility|facilities)\b/gi;
+const REAL_HEAD = /^(?:land|lands|property|properties|parcels?|lots?|acres?|acreage|estate|clubhouse|buildings?|premises|grounds|frontage|courts?|pool|parking|site|roof|rooftop|strip|field|space|shop|bar|facility|facilities|area|house)$/i;
+const PHRASE_STOP = /^(?:to|for|from|with|along|at|on|in|and|or|as|under|by|of|that|which|who|into|onto|across|near|behind|beside|giving|including|plus|until|through|over|during|instead|now|next)$/i;
+const DETERMINER = /^(?:the|a|an|our|its|their|this|that|club['’]s|association['’]s)$/i;
+const PRONOUN = /^(?:it|them|this|that|same)$/i;
+const words = (x: string) => Array.from(x.matchAll(/[A-Za-z0-9][\w’'&]*(?:-[\w’'&]+)*\.?/g)).map((m) => ({ w: m[0].replace(/\.$/, ''), start: m.index ?? 0, end: (m.index ?? 0) + m[0].length, dot: m[0].endsWith('.') }));
+/** The thing a verb acts on: "the north parking lot" (head "lot"), skipping a recipient that comes first ("Sell to Acme Inc. the back lot"). */
+function objectOf(win: string): { head: string; end: number } | null {
+  let ws = words(win);
+  if (!ws.length) return null;
+  if (/^(?:of)$/i.test(ws[0].w)) ws = ws.slice(1);
+  if (/^to$/i.test(ws[0]?.w ?? '')) {
+    const k = ws.findIndex((x, j) => j > 0 && j <= 7 && DETERMINER.test(x.w));
+    if (k < 0) return null;
+    ws = ws.slice(k);
+  }
+  // The head is the last word before a preposition; numbers after a noun label it ("Courts 9–10", "Lot 4").
+  let head: string | null = null, end = 0;
+  for (let j = 0; j < ws.length && j < 8; j++) {
+    const x = ws[j];
+    if (j > 0 && /[,;.]/.test(win.slice(ws[j - 1].end, x.start))) break;
+    if (PHRASE_STOP.test(x.w)) break;
+    if (DETERMINER.test(x.w) && head == null) continue;
+    if (!(/^[\d-]+[a-z]?$/i.test(x.w) && head)) head = x.w;
+    end = x.end;
+    if (x.dot && !/^(?:inc|co|st|ltd|corp)$/i.test(x.w)) break;
+  }
+  return head ? { head, end } : null;
+}
+/** Anywhere in the window, a real-property noun phrase ("on the clubhouse roof"). */
+function realPhraseIn(win: string): boolean {
+  for (const m of Array.from(win.matchAll(REAL_NOUN))) {
+    const o = objectOf(win.slice(m.index ?? 0));
+    if (o && REAL_HEAD.test(o.head)) return true;
+  }
+  return false;
+}
+const CONVEY = /\b(?:sell|sells|selling|sold|sale\s+of|convey\w*|dispos\w*\s+of|donat\w*|transfer\w*|swap\w*|exchang\w*|trad(?:e|es|ed|ing)|deed(?:s|ed|ing)?|quitclaim\w*|mortgag\w*|encumb\w*|pledg\w*|hypothecat\w*)\b/gi;
+const LEASE = /\b(?:leas(?:e|es|ed|ing)|sublease\w*|licen[cs](?:e|es|ed|ing)|rent(?:s|ed|ing)?|right\s+to\s+(?:use|occupy|install)|rights?\s+to\s+(?:use|occupy|install)|use\s+(?:rights?|agreement)|occupancy\s+agreement|concession)\b/i;
+
+/**
+ * Selling, giving away, exchanging, mortgaging or otherwise encumbering real property, or leasing it (or licensing
+ * a use of it) for longer than five years (the bylaws' limits on the board; terms in years and months, renewal
+ * options included). A lease or sale of personal property, or of naming rights, is not.
+ */
+function realPropertyHits(ss: string[], maxMonths = 60): Hit[] {
+  const out: Hit[] = [];
+  ss.forEach((s, i) => {
+    for (const m of Array.from(s.matchAll(CONVEY))) {
+      const at = (m.index ?? 0) + m[0].length;
+      const obj = objectOf(s.slice(at, at + 120));
+      if (!obj || !REAL_HEAD.test(obj.head)) continue;
+      out.push({ i, start: m.index ?? 0, end: at + obj.end, strong: true });
+      break;
+    }
+    const lease = LEASE.exec(s);
+    if (!lease) return;
+    const durs = figures(s).filter((f) => f.type === 'duration' && /^(?:y|mo)/i.test(f.unit ?? ''));
+    if (!durs.length) return;
+    // Renewal options count toward the term: "five years with two five-year renewal options".
+    let renewal = 0;
+    const base: Figure[] = [];
+    for (const d of durs) {
+      if (/^\s*(?:renewal|extension|option)/i.test(s.slice(d.end, d.end + 25))) {
+        const cnt = /\b(\d+|one|two|three|four|five|an?)\s+(?:additional\s+|further\s+)?$/i.exec(s.slice(Math.max(0, d.start - 20), d.start))?.[1]?.toLowerCase();
+        const n = cnt == null ? 1 : ({ a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5 } as Record<string, number>)[cnt] ?? Number(cnt);
+        renewal += d.value * (Number.isFinite(n) ? n : 1);
+      } else base.push(d);
+    }
+    // "five years and one month": the parts add up.
+    let term = 0;
+    for (let k = 0; k < base.length; k++) {
+      let sum = base[k].value;
+      while (k + 1 < base.length && /^\s*(?:and|plus)\s*$/i.test(s.slice(base[k].end, base[k + 1].start))) { sum += base[k + 1].value; k++; }
+      term = Math.max(term, sum);
+    }
+    if (term + renewal <= maxMonths) return;
+    const after = s.slice(lease.index + lease[0].length);
+    const obj = objectOf(after);
+    const real = (obj && REAL_HEAD.test(obj.head)) || realPhraseIn(after) || realPhraseIn(s) || !obj || PRONOUN.test(obj.head);
+    if (!real) return; // "Lease two golf carts for 72 months"
+    const licence = /^(?:licen|right|use|occupancy|concession)/i.test(lease[0]);
+    out.push({ i, start: lease.index, end: Math.max(...durs.map((d) => d.end)), strong: term > maxMonths && !licence });
+  });
+  return out;
+}
+
+/** Membership caps the bylaws set (Oak Valley §2.2: 360 Regular, 40 Associate), when the club has them on file. */
+export type MembershipCaps = { regular?: number | null; associate?: number | null };
+export type MembershipCount = { cls: 'regular' | 'associate' | 'other'; n: number; kind: 'total' | 'add' | 'mention'; phrase: string; i: number; start: number; end: number; over: boolean; cap: number | null };
+const TOTAL_BEFORE = /\b(?:up\s+to|total\s+(?:of\s+)?|totall?ing|bringing\s+(?:the\s+)?(?:total|number|roster|count)\s+(?:of\s+\w+\s+)?to|to|cap\s+(?:of|at)|limit\s+(?:of|to|at)|maximum\s+of|at\s+most|no\s+more\s+than|allow\w*|permit\w*|authoriz\w*|as\s+many\s+as)\s*(?:a\s+)?$/i;
+const ADD_BEFORE = /\b(?:admit\w*|add\w*|accept\w*|elect\w*|another)\s+$/i;
+/**
+ * Counts of memberships the wording sets: "up to 50 Associate Memberships", "bringing the total to 372 Regular
+ * Memberships", "from 360 to 400", "Allow 45 Associate Memberships". A total above the bylaws' cap raises it.
+ */
+export function membershipCounts(text: string, caps: MembershipCaps = {}): MembershipCount[] {
+  const out: MembershipCount[] = [];
+  const capOf = (cls: string) => (cls === 'associate' ? caps.associate ?? null : cls === 'regular' ? caps.regular ?? null : null);
+  sentences(String(text ?? '')).forEach((s, i) => {
+    for (const f of figures(s)) {
+      if (f.type !== 'count' || !/^member/i.test(f.unit ?? '')) continue;
+      const adj = f.raw.split(/\s+/).slice(1, -1);
+      const named = adj.filter((w) => /^[A-Z]/.test(w) && !/^(?:New|Additional|More|Current|Existing|Regular|Associate|Equity)$/.test(w));
+      const cls = adj.some((w) => /^associate$/i.test(w)) ? 'associate' : adj.some((w) => /^(?:regular|equity)$/i.test(w)) ? 'regular' : named.length ? 'other' : 'regular';
+      const before = s.slice(Math.max(0, f.start - 60), f.start);
+      const add = ADD_BEFORE.test(before) || adj.some((w) => /^(?:new|additional|more)$/i.test(w));
+      const kind: MembershipCount['kind'] = !add && TOTAL_BEFORE.test(before) ? 'total' : add ? 'add' : 'mention';
+      const cap = capOf(cls);
+      out.push({ cls, n: f.value, kind, phrase: f.raw, i, start: f.start, end: f.end, over: kind === 'total' && cap != null && f.value > cap, cap });
+    }
+    // "the number of Regular Memberships from 360 to 400": the second figure is the new total.
+    const ft = /\b(?:number|cap|limit|count|maximum)\s+(?:of|on)\s+(?:(regular|associate|equity)\s+)?(?:members|memberships)\s+from\s+(\d[\d,]*)\s+to\s+(\d[\d,]*)/i.exec(s)
+      ?? /\bfrom\s+(\d[\d,]*)\s+to\s+(\d[\d,]*)\s+(?:(regular|associate|equity)\s+)?memberships?\b/i.exec(s);
+    if (ft) {
+      const nums = ft.slice(1).filter((x) => x && /^\d/.test(x)).map((x) => Number(x.replace(/,/g, '')));
+      const c = (ft.slice(1).find((x) => x && /^[a-z]/i.test(x)) ?? 'regular').toLowerCase();
+      const cls = c === 'associate' ? 'associate' : 'regular';
+      const n = nums[nums.length - 1];
+      const cap = capOf(cls);
+      const same = out.find((o) => o.i === i && o.n === n);
+      if (same) { same.kind = 'total'; same.over = cap != null && n > cap; }
+      else out.push({ cls, n, kind: 'total', phrase: ft[0], i, start: ft.index, end: ft.index + ft[0].length, over: cap != null && n > cap, cap });
+    }
+  });
+  return out;
+}
+
+/**
+ * Topics the bylaws themselves govern. A motion that sets a different value for one is a bylaw amendment
+ * whatever it is called ("Board policy: directors may serve three consecutive full terms"). `clause` is the
+ * letter of an Oak Valley-style §12.3 list ("amendments requiring member approval") the topic falls under.
+ */
+export type GovernedTopic = { topic: string; label: string; clause: 'a' | 'b' | 'c' | 'd' | 'e' | null; phrase: string; sentence: string };
+const NUMW = String.raw`(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty-eight|unlimited)`;
+const RULE_MARK = /\b(?:policy|henceforth|hereafter|going\s+forward|from\s+now\s+on|in\s+(?:the\s+)?future|interpretation|resolved\s+that|resolution|may|shall|will\s+be|no\s+longer|without\s+a\s+(?:board\s+)?vote)\b/i;
+const TOPICS: { topic: string; label: string; clause: GovernedTopic['clause']; re: RegExp; needsRule?: boolean }[] = [
+  { topic: 'board_size', label: 'the number of directors', clause: 'a', re: new RegExp(String.raw`\b(?:reduc|increas|expand|shrink|enlarg|chang|cut|grow|set)\w*\s+(?:the\s+)?(?:size\s+of\s+the\s+)?board\b[^.;]{0,40}\b${NUMW}\b|\bboard\s+(?:of\s+directors\s+)?(?:shall\s+|will\s+|to\s+)?(?:consist|be\s+composed|comprise)\w*\s+(?:of\s+)?${NUMW}\b|\bnumber\s+of\s+directors\b|\bfrom\s+${NUMW}\s+to\s+${NUMW}\s+directors\b`, 'i') },
+  { topic: 'director_terms', label: 'directors’ terms', clause: 'a', re: new RegExp(String.raw`\b(?:directors?|board\s+members?)\b[^.;]{0,40}\b(?:may|shall|can|will|to)\s+serve\s+(?:up\s+to\s+|no\s+more\s+than\s+|more\s+than\s+|a\s+maximum\s+of\s+)?${NUMW}\b[^.;]{0,30}\bterms?\b|\bterm\s+limits?\b[^.;]{0,30}\bdirectors?|\bdirectors?['’]?\s+term\s+limits?\b|\b(?:director|board)\s+terms?\b[^.;]{0,30}\b${NUMW}\s+years?\b|\bconsecutive\s+(?:full\s+)?terms?\b`, 'i') },
+  { topic: 'director_election', label: 'how directors are elected or removed', clause: 'a', re: /\b(?:elect\w*|remov\w*)\s+(?:of\s+)?(?:the\s+)?directors?\b[^.;]{0,50}\b(?:by\s+(?:the\s+)?(?:board|president|acclamation|plurality)|without\s+(?:a\s+)?(?:member|ballot))/i },
+  { topic: 'vacancies', label: 'how board vacancies are filled', clause: null, re: /\b(?:fill\w*|appoint\w*)\b[^.;]{0,50}\bvacanc\w*|\bvacanc\w*[^.;]{0,50}\b(?:filled|appointed)\s+by\b/i, needsRule: true },
+  { topic: 'board_quorum', label: 'the board’s quorum', clause: null, re: new RegExp(String.raw`\bquorum\b[^.;]{0,30}\b(?:is|shall\s+be|will\s+be|be\s+(?:set|reduced|changed|lowered|raised)\s+to|to)\s+(?:a\s+|one-|one\s+)?(?:${NUMW}|majority|third|half|quarter)\b`, 'i') },
+  { topic: 'board_notice', label: 'notice of board meetings', clause: null, re: new RegExp(String.raw`\bnotice\b[^.;]{0,60}\b(?:board|special|directors?)\b[^.;]{0,60}\b${NUMW}\s+(?:hours?|days?)\b|\b(?:board|special)\s+meetings?\b[^.;]{0,60}\bnotice\b[^.;]{0,40}\b${NUMW}\s+(?:hours?|days?)\b`, 'i'), needsRule: true },
+  { topic: 'member_notice', label: 'notice of members’ meetings', clause: null, re: new RegExp(String.raw`\bnotice\b[^.;]{0,60}\bmembers['’]?\s+meetings?\b[^.;]{0,60}\b${NUMW}\s+days?\b`, 'i'), needsRule: true },
+  { topic: 'discipline_procedure', label: 'the procedure for disciplining members', clause: 'e', re: new RegExp(String.raw`\b(?:discipline|disciplinary|suspensions?|expulsions?)\b[^.;]{0,60}\b(?:notices?|hearings?|responses?|appeals?)\b|\b(?:notices?|hearings?)\b[^.;]{0,60}\b(?:suspension|expulsion|discipline)\b|\b${NUMW}\s+days?\b[^.;]{0,30}\bbefore\s+(?:a|the|any)\s+(?:suspension|expulsion)\b`, 'i'), needsRule: true },
+  { topic: 'children_age', label: 'who shares a membership’s privileges', clause: null, re: new RegExp(String.raw`\bchild(?:ren)?['’]?s?\b[^.;]{0,50}\b(?:to\s+|until\s+|through\s+)?(?:age|under|aged)\s+(?:of\s+)?${NUMW}\b`, 'i') },
+  { topic: 'proxies', label: 'members’ voting by proxy', clause: 'd', re: /\bvot\w*\s+by\s+proxy|\bproxy\s+vot\w*|\bproxies\b/i },
+];
+export function governedTopics(text: string): GovernedTopic[] {
+  const out: GovernedTopic[] = [];
+  for (const s of sentences(String(text ?? ''))) {
+    for (const t of TOPICS) {
+      const m = t.re.exec(s);
+      if (!m) continue;
+      if (t.needsRule && !RULE_MARK.test(s)) continue;
+      if (negated(s, m.index, m.index + m[0].length)) continue;
+      if (!out.some((o) => o.topic === t.topic)) out.push({ topic: t.topic, label: t.label, clause: t.clause, phrase: trimEnd(m[0]), sentence: s });
+    }
+  }
+  return out;
 }
 
 /** What suggested one element: the phrases, the complete sentences they sit in, and whether any is stated outright. */
@@ -191,12 +456,23 @@ export type Detection = {
 const emptyDetection = (): Detection => ({ phrases: [], sentences: [], strong: false, quote: null });
 const trimEnd = (x: string) => x.trim().replace(/[.!?;:,]+$/, '');
 
+export type DetectOptions = { directorNames?: string[]; caps?: MembershipCaps | null; maxLeaseMonths?: number | null };
+
 /** Every element with what suggested it. Deterministic. */
-export function detectElementsDetailed(text: string, opts: { directorNames?: string[] } = {}): Record<ElementKey, Detection> {
+export function detectElementsDetailed(text: string, opts: DetectOptions = {}): Record<ElementKey, Detection> {
   const out = Object.fromEntries(ELEMENT_KEYS.map((k) => [k, emptyDetection()])) as Record<ElementKey, Detection>;
   const t = String(text ?? '');
   if (!t.trim()) return out;
   const ss = sentences(t);
+  const duesUsed = duesAnalysis(t).used;
+  const caps = opts.caps ?? {};
+  const structural: Partial<Record<ElementKey, Hit[]>> = {
+    assessment: memberChargeHits(ss, duesUsed),
+    real_property: realPropertyHits(ss, opts.maxLeaseMonths ?? 60),
+    // A total the wording sets for a class with a cap on file counts only above the cap; with no cap on file it is asked about.
+    membership_count: membershipCounts(t, caps).filter((c) => c.kind === 'total' && c.cls !== 'other' && (c.cap == null || c.over)).map((c) => ({ i: c.i, start: c.start, end: c.end, strong: c.over })),
+    bylaw_change: governedTopics(t).map((g) => { const i = ss.indexOf(g.sentence); const at = Math.max(0, g.sentence.indexOf(g.phrase)); return { i, start: at, end: at + g.phrase.length, strong: true }; }).filter((h) => h.i >= 0),
+  };
   for (const key of ELEMENT_KEYS) {
     const pats = key === 'director_interest' ? [...PATTERNS[key], ...namePatterns(opts.directorNames ?? [])] : PATTERNS[key];
     const found = new Set<string>();
@@ -204,6 +480,16 @@ export function detectElementsDetailed(text: string, opts: { directorNames?: str
     // Per sentence, the span covered by strong matches: the quote.
     const spans = new Map<number, [number, number]>();
     let strong = false;
+    const take = (s: string, i: number, start: number, end: number, isStrong: boolean, quoteIfNone = false) => {
+      found.add(s.slice(start, end).trim().replace(/\s+/g, ' '));
+      if (!sents.includes(s)) sents.push(s);
+      if (isStrong) {
+        strong = true;
+        const cur = spans.get(i);
+        if (cur && quoteIfNone) return;
+        spans.set(i, cur ? [Math.min(cur[0], start), Math.max(cur[1], end)] : [start, end]);
+      }
+    };
     for (const p of pats) {
       if (p.textNeeds && !p.textNeeds.test(t)) continue;
       const g = new RegExp(p.re.source, p.re.flags.includes('g') ? p.re.flags : `${p.re.flags}g`);
@@ -213,16 +499,16 @@ export function detectElementsDetailed(text: string, opts: { directorNames?: str
         for (const m of Array.from(s.matchAll(g))) {
           const start = m.index ?? 0, end = start + m[0].length;
           if (negated(s, start, end)) continue;
-          found.add(m[0].trim().replace(/\s+/g, ' '));
-          if (!sents.includes(s)) sents.push(s);
-          if (p.strong) {
-            strong = true;
-            const cur = spans.get(i);
-            spans.set(i, cur ? [Math.min(cur[0], start), Math.max(cur[1], end)] : [start, end]);
-          }
+          take(s, i, start, end, !!p.strong);
           break;
         }
       });
+    }
+    for (const h of structural[key] ?? []) {
+      const s = ss[h.i];
+      if (!s) continue;
+      if (key !== 'assessment' && negated(s, h.start, h.end)) continue;
+      take(s, h.i, h.start, h.end, h.strong, true);
     }
     let quote: string | null = null;
     const first = Array.from(spans.keys()).sort((a, b) => a - b)[0];
@@ -237,19 +523,31 @@ export function detectElementsDetailed(text: string, opts: { directorNames?: str
 }
 
 /** Phrases in the wording that suggest each element (empty when none). Deterministic. */
-export function detectElements(text: string, opts: { directorNames?: string[] } = {}): Record<ElementKey, string[]> {
+export function detectElements(text: string, opts: DetectOptions = {}): Record<ElementKey, string[]> {
   const d = detectElementsDetailed(text, opts);
   return Object.fromEntries(ELEMENT_KEYS.map((k) => [k, d[k].phrases])) as Record<ElementKey, string[]>;
 }
 
-/** A dues percentage named in the wording ("increase dues by 6%"), if any. */
+/** Wording that reads as disciplining a member: the motion is restricted (executive session, kept out of AI) whatever kind was picked. */
+export const disciplineInText = (text: string) => detectElementsDetailed(String(text ?? '')).discipline.phrases.length > 0;
+
+/** A dues percentage named in the wording ("increase dues by 6%"), if any: the first change it states. */
 export function duesPctFromText(text: string): number | null {
-  for (const s of sentences(String(text ?? ''))) {
-    if (!/\bdues\b/i.test(s)) continue;
-    const m = /(\d+(?:\.\d+)?)\s*(?:%|percent\b)/i.exec(s);
-    if (m) return Number(m[1]);
-  }
-  return null;
+  const c = duesAnalysis(String(text ?? '')).changes.find((x) => !x.prior);
+  return c ? c.pct : null;
+}
+
+/**
+ * The wording denies a label ("this motion does not levy an assessment") while charging members anyway:
+ * the contradiction, stated in full. The charge still counts; the denial never cancels it.
+ */
+export function labelDenial(text: string, key: ElementKey, det: Detection): string | null {
+  if (!det.phrases.length || !det.strong) return null;
+  const neg = negatedMention(text, key);
+  if (!neg) return null;
+  const q = det.quote;
+  if (!q || neg.includes(q)) return null;
+  return `The motion says “${trimEnd(neg)},” but it also says “${q}.” What a charge does decides what it is, not its name. Confirm what this is before relying on the voting rule.`;
 }
 
 /** The motion's wording as one string, the same way everywhere (preflight subject, answer basis). */
@@ -265,6 +563,8 @@ export type ElementAnswer = {
   reason?: string | null;
   /** The wording when it was answered: a "yes" given with nothing in the wording lapses when this changes substantially. */
   basis?: string | null;
+  /** Who accepted a proposer's "No" against explicit wording (the secretary or president, not the proposer). */
+  accepted_by?: string | null;
 };
 export type ElementSource = 'kind' | 'wording' | 'ai' | 'proposer';
 export type ElementState = {
@@ -294,10 +594,31 @@ export type ElementState = {
   lapsed?: boolean;
   /** Extra guidance for the question (e.g. an assessment is defined by purpose, not by name). */
   note?: string | null;
+  /** A "No" against wording that states it outright, with a reason: recorded as the proposer's override. */
+  override?: boolean;
+  /** Who accepted the override; until then authority is not clear. */
+  accepted_by?: string | null;
 };
 
 /** A "no" against explicit wording holds only with a reason at least this long. */
 export const MIN_REASON = 12;
+/** And with at least this many real words. */
+export const MIN_REASON_WORDS = 5;
+
+/**
+ * Why a reason for overriding explicit wording doesn't count, or null when it does: at least five real words
+ * (letters, not repeated, not filler), so "............" or "no no no no no" never clears "Levy a $337 assessment".
+ */
+export function reasonProblem(reason: string | null | undefined): string | null {
+  const r = String(reason ?? '').trim();
+  if (r.length < MIN_REASON) return 'Give a reason of at least a short sentence.';
+  const ws = (r.toLowerCase().match(/[a-z][a-z’'-]*/g) ?? []).filter((w) => w.length >= 2 && !/^(?:x+|a+|z+|asdf\w*|qwer\w*|test|testing|lorem|ipsum|blah|etc|na|tbd|idk)$/.test(w));
+  const distinct = new Set(ws);
+  if (ws.length < MIN_REASON_WORDS || distinct.size < Math.min(MIN_REASON_WORDS, 4)) return `Give a reason in at least ${MIN_REASON_WORDS} real words.`;
+  const letters = (r.match(/[a-z]/gi) ?? []).length;
+  if (letters < r.replace(/\s/g, '').length * 0.6) return 'The reason should be written in words.';
+  return null;
+}
 
 /** The fingerprint of what suggested an element. An answer stays valid only while this holds. */
 export const evidenceKey = (phrases: string[], ai: boolean) => [...phrases.map((p) => p.toLowerCase()).sort(), ...(ai ? ['ai'] : [])].join(' | ');
@@ -341,13 +662,15 @@ export type ElementInput = {
   /** Elements the AI classifier suggested for THIS wording (callers drop stale ones with wordingKey). */
   ai?: string[] | null;
   directorNames?: string[];
+  /** The bylaws' membership caps, when on file. */
+  caps?: MembershipCaps | null;
 };
 
 /** Assessment evidence that never uses the words "assessment" or "levy": a mandatory charge called something else. */
 const NAMED_ASSESSMENT = /\b(assess\w*|lev(?:y|ies|ied|ying))\b/i;
 
 export function resolveElements(x: ElementInput): ElementState[] {
-  const detected = detectElementsDetailed(x.text, { directorNames: x.directorNames });
+  const detected = detectElementsDetailed(x.text, { directorNames: x.directorNames, caps: x.caps });
   const ai = new Set((x.ai ?? []).filter(isElementKey));
   const implied = categoryElement(x.category);
   const out: ElementState[] = [];
@@ -376,9 +699,10 @@ export function resolveElements(x: ElementInput): ElementState[] {
       if ((ans.evidence ?? '') === key) {
         if (!suggested) continue;
         const reason = String(ans.reason ?? '').trim();
-        // A "no" against wording that states the element outright needs a recorded reason; until then it still counts.
-        if (det.strong && reason.length < MIN_REASON) { out.push({ ...base, state: 'disputed', sources: [...sources, 'proposer'], reason: reason || null }); continue; }
-        out.push({ ...base, state: 'rejected', sources: [...sources, 'proposer'], reason: reason || null });
+        // A "no" against wording that states the element outright needs a real reason; until then it still counts.
+        if (det.strong && reasonProblem(reason)) { out.push({ ...base, state: 'disputed', sources: [...sources, 'proposer'], reason: reason || null }); continue; }
+        // With one, it is the proposer's override: recorded and shown, and authority isn't clear until someone else accepts it.
+        out.push({ ...base, state: 'rejected', sources: [...sources, 'proposer'], reason: reason || null, ...(det.strong ? { override: true, accepted_by: ans.accepted_by ?? null } : {}) });
         continue;
       }
       lapsed = suggested;
@@ -391,6 +715,8 @@ export function resolveElements(x: ElementInput): ElementState[] {
 export const activeElementKeys = (els: ElementState[]) => new Set(els.filter((e) => e.state !== 'rejected').map((e) => e.key));
 export const pendingElements = (els: ElementState[]) => els.filter((e) => e.state === 'suggested');
 export const disputedElements = (els: ElementState[]) => els.filter((e) => e.state === 'disputed');
+/** Proposer overrides of explicit wording that nobody else has accepted yet. */
+export const pendingOverrides = (els: ElementState[]) => els.filter((e) => e.override && !e.accepted_by);
 
 /** The discrepancy shown when the proposer said no to something the wording states outright. */
 export function disputeMessage(e: Pick<ElementState, 'quote' | 'label' | 'sentences'>): string {
@@ -412,6 +738,7 @@ export function cleanAnswers(raw: unknown): Record<string, ElementAnswer> {
       evidence: o.evidence != null ? String(o.evidence).slice(0, 2000) : a === 'no' ? '' : null,
       ...(o.reason != null && String(o.reason).trim() ? { reason: String(o.reason).trim().slice(0, 1000) } : {}),
       ...(o.basis != null ? { basis: String(o.basis).slice(0, 5000) } : {}),
+      ...(o.accepted_by != null && String(o.accepted_by).trim() ? { accepted_by: String(o.accepted_by).trim().slice(0, 100) } : {}),
     };
   }
   return out;

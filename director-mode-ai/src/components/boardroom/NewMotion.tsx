@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react';
 import { act, Button, Card, ErrorLine, Field, inputCls } from './ui';
 import { CATEGORIES, mustBeRestricted } from '@/lib/boardroom/preflight';
 import PreflightPanel from './PreflightPanel';
-import { motionSubject, wordingKey, type CategorySource, type ElementAnswer } from '@/lib/boardroom/elements';
+import { disciplineInText, motionSubject, wordingKey, type CategorySource, type ElementAnswer } from '@/lib/boardroom/elements';
 import type { BorrowingFacts } from '@/lib/boardroom/borrowing';
 
 const METHODS = [
@@ -47,7 +47,8 @@ export default function NewMotion({ meetings, canRestricted }: { meetings: { id:
   const [error, setError] = useState<string | null>(null);
   const set = (k: string, v: any) => setF((x) => ({ ...x, [k]: v }));
   // Discipline is restricted the moment it's chosen, before any narrative is typed: checked and locked.
-  const locked = mustBeRestricted(f.category);
+  // Discipline by kind, or by wording ("Suspend member John Doe" under General business): restricted, no AI.
+  const locked = mustBeRestricted(f.category) || disciplineInText(`${f.title}. ${f.body}`);
   const setCategory = (c: string) => { setCatSource({ by: 'user', category: c }); setKindNote(null); setF((x) => ({ ...x, category: c, restricted: mustBeRestricted(c) ? true : x.restricted })); };
 
   useEffect(() => {

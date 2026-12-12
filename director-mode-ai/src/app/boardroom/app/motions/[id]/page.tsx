@@ -234,7 +234,7 @@ export default async function MotionPage({ params }: { params: { id: string } })
             {perPresent && <p className="mt-3 text-[13px] text-[#6B675F]">Abstentions count against it.</p>}
             <Disclosure className="mt-3 border-t border-[#EFE9DE] pt-1" open={authorityNeedsLook} summary={authorityNeedsLook ? 'Review governing provisions' : 'View governing provisions'}>
               {authority.reason && <p className="mb-3 text-sm text-[#55534E]">{authority.reason}</p>}
-              <PreflightPanel pf={pf} motionId={live ? m.id : undefined} canAnswer={live && (s.can.manage || m.created_by === s.person.id)} />
+              <PreflightPanel pf={pf} motionId={live ? m.id : undefined} canAnswer={live && (s.can.manage || m.created_by === s.person.id)} canAccept={live && s.can.manage && m.created_by !== s.person.id && m.params?.elements_confirmed_by !== s.person.id} />
             </Disclosure>
           </Card>
           {m.result && (

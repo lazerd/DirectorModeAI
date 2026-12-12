@@ -7,7 +7,7 @@ import { rosterNames } from '@/lib/boardroom/knowledge';
 import { aiSafeText } from '@/lib/boardroom/boundary';
 import { castVote, closeMotion, closeReadinessAssignments, nudgeNonVoters, preflightFor, recordLegalReview, recordRoomVote } from '@/lib/boardroom/motions';
 import { mustBeRestricted } from '@/lib/boardroom/preflight';
-import { cleanAi, cleanAnswers, cleanCategorySource, isElementKey, motionSubject, wordingKey } from '@/lib/boardroom/elements';
+import { cleanAi, cleanAnswers, cleanCategorySource, disciplineInText, isElementKey, motionSubject, reasonProblem, wordingKey } from '@/lib/boardroom/elements';
 import { cleanAiNumbers } from '@/lib/boardroom/numbers';
 import { cleanBorrowing } from '@/lib/boardroom/borrowing';
 import { meetingStarted } from '@/lib/boardroom/voting';
@@ -65,7 +65,11 @@ const OPS: Record<string, Handler> = {
   },
 
   /* ---------- motions ---------- */
-  async motion_suggest(s, b) { return suggestCategory(String(b.title ?? ''), String(b.body ?? '')); },
+  async motion_suggest(s, b) {
+    // Wording that disciplines a member stays out of AI processing (boundary.ts), whatever kind is picked.
+    if (disciplineInText(motionSubject(b.title, b.body))) throw new Error('This motion reads as disciplining a member, so it is kept out of AI processing. Choose the kind of action yourself.');
+    return suggestCategory(String(b.title ?? ''), String(b.body ?? ''));
+  },
   async motion_preflight(s, b) {
     return preflightFor(s.org.id, { category: b.category, amount_cents: cents(b.amount), params: { dues_pct: b.dues_pct === '' || b.dues_pct == null ? null : Number(b.dues_pct), ...elementParams(b) }, method: b.method, title: b.title ?? null, body: b.body ?? null });
   },
@@ -79,12 +83,35 @@ const OPS: Record<string, Handler> = {
     const elements = { ...cleanAnswers(m.params?.elements) };
     // Each answer is tied to the wording it was given for: the phrases that suggested it and the text itself.
     const reason = b.answer === 'no' && b.reason != null && String(b.reason).trim() ? String(b.reason).trim().slice(0, 1000) : null;
+    if (reason && reasonProblem(reason)) throw new Error(reasonProblem(reason)!);
+    // A new answer starts over: any earlier acceptance of an override was for the earlier answer (accepted_by is not carried).
     if (b.answer === 'clear') delete elements[b.key];
     else elements[b.key] = { answer: b.answer, evidence: String(b.evidence ?? ''), basis: motionSubject(m.title, m.body), ...(reason ? { reason } : {}) };
     const params = { ...(m.params ?? {}), elements, elements_confirmed_by: s.person.id || null };
     const pf = await preflightFor(s.org.id, { ...m, params });
     await db.from('br_motions').update({ params, preflight: pf }).eq('id', m.id);
     await audit(s, 'motion_element_answered', m.id, { element: b.key, answer: b.answer, ...(reason ? { reason } : {}) });
+    return { ok: true };
+  },
+  /**
+   * The secretary or president accepts a proposer's "No" against explicit wording (an override). Someone other
+   * than the proposer, so one person can't both write "levy an assessment" and answer it away.
+   */
+  async motion_override_accept(s, b) {
+    const db = getSupabaseAdmin();
+    const { data: m } = await db.from('br_motions').select('*').eq('id', b.id).eq('org_id', s.org.id).single();
+    need(!!m && s.can.manage, 'Only the president or the secretary can accept an override.');
+    need(m.created_by !== s.person.id && m.params?.elements_confirmed_by !== s.person.id, 'The person who answered can’t also accept the override. Ask the other officer (president or secretary).');
+    if (!['draft', 'open'].includes(m.status)) throw new Error('Only draft or open motions can be changed.');
+    if (!isElementKey(b.key)) throw new Error('Unknown question.');
+    const elements = { ...cleanAnswers(m.params?.elements) };
+    const a = elements[b.key];
+    if (!a || a.answer !== 'no' || !a.reason) throw new Error('There is no override to accept.');
+    elements[b.key] = { ...a, accepted_by: s.person.name || s.person.id || 'officer' };
+    const params = { ...(m.params ?? {}), elements };
+    const pf = await preflightFor(s.org.id, { ...m, params });
+    await db.from('br_motions').update({ params, preflight: pf }).eq('id', m.id);
+    await audit(s, 'motion_override_accepted', m.id, { element: b.key, reason: a.reason });
     return { ok: true };
   },
   /** The proposer answers the borrowing questions (operating-line exception) on a draft or open motion. */
@@ -104,7 +131,8 @@ const OPS: Record<string, Handler> = {
     const db = getSupabaseAdmin();
     if (b.method !== 'written_consent' && !b.meeting_id) throw new Error(outsideMeetingMsg(s));
     // Member discipline is always executive session: restricted on the server, whatever the form sent.
-    const forced = mustBeRestricted(b.category);
+    // Discipline by its wording too ("Suspend member John Doe" filed as General business).
+    const forced = mustBeRestricted(b.category) || disciplineInText(motionSubject(b.title, b.body));
     if (forced) need(s.can.restricted, 'Member discipline is handled in executive session. Ask the president or secretary to propose it.');
     const params = { dues_pct: b.dues_pct === '' || b.dues_pct == null ? null : Number(b.dues_pct), rationale: b.rationale || null, ...elementParams(b), ...(b.elements ? { elements_confirmed_by: s.person.id || null } : {}), ...(forced ? { discipline: true, no_ai: true } : {}) };
     const pf = await preflightFor(s.org.id, { category: b.category, amount_cents: cents(b.amount), params, method: b.method, title: b.title ?? null, body: b.body ?? null });
@@ -134,7 +162,9 @@ const OPS: Record<string, Handler> = {
       params = { ...(m.params ?? {}), category_source: { by: m.params?.category_source?.prev_by ?? 'user', category } };
       pf = await preflightFor(s.org.id, { category, amount_cents: cents(b.amount), params, method: m.method, title: b.title ?? null, body: b.body ?? null });
     }
-    await db.from('br_motions').update({ title: b.title, body: b.body, amount_cents: cents(b.amount), version, preflight: pf, category, params }).eq('id', m.id);
+    // Amended wording that now disciplines a member makes the motion restricted (never the reverse here).
+    const nowRestricted = m.restricted || pf.restricted || disciplineInText(motionSubject(b.title, b.body));
+    await db.from('br_motions').update({ title: b.title, body: b.body, amount_cents: cents(b.amount), version, preflight: pf, category, params, ...(nowRestricted && !m.restricted ? { restricted: true } : {}) }).eq('id', m.id);
     await audit(s, 'motion_amended', m.id, { version, note: 'Earlier votes stay as history; directors vote again on the new text.' });
     return { version };
   },

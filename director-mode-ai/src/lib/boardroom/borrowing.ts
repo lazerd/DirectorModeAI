@@ -1,5 +1,6 @@
 import type { RuleRow } from './preflight';
 import { fmtUsd, moneyInText } from './numbers';
+import { splitSentences } from './text';
 
 /**
  * Borrowing and the bylaws' exception for it. Oak Valley §6.2(c): the board may not "borrow money, except
@@ -57,7 +58,39 @@ export function operatingLineException(rule: RuleRow | null | undefined): Operat
   return { kind: 'operating_line', cap_cents: Number(m[2].replace(/,/g, '')) * 100, purpose: m[1].trim() };
 }
 
-const sentences = (text: string) => String(text ?? '').split(/(?<=[.!?;])\s+|\n+/).map((s) => s.trim()).filter(Boolean);
+const sentences = splitSentences;
+
+/**
+ * Wording that creates debt the club must repay, by what it does rather than what it is called: ONE list,
+ * shared by the material element (elements.ts) and the exception check below, so a capital lease is
+ * "outside the exception" and never "check".
+ *  - DEBT_STRONG states borrowing outright (a plain "no" can't clear it);
+ *  - DEBT_SUGGEST is paying a vendor over time, which may be borrowing: asked, not decided.
+ */
+export const DEBT_STRONG: RegExp[] = [
+  /\bborrow(?:s|ed|ing)?\b/i,
+  /\bmortgag\w*\b/i,
+  /\bloans?\b/i,
+  /\b(?:lines? of credit|credit (?:line|facility|agreement)|revolving credit|facility agreement|loan agreement|credit arrangement)\b/i,
+  /\b(?:promissory notes?|notes? payable|debentures?|debt|bonds? (?:issue|offering)|(?:member|revenue|club|capital|municipal) bonds?|lease[- ]purchase|capital lease|equipment lease|sale[- ]and[- ]leaseback)\b/i,
+  /\b(?:issu|sell|offer|float)\w*\s+(?:\$[\d,.]+\s*(?:k|m|million|thousand)?\s+(?:of\s+|in\s+)?)?(?:[\w-]+\s+){0,2}?bonds?\b/i,
+  /\badvances?\b[^.;]{0,60}\b(?:repay\w*|repaid|interest)\b|\brepay\w*\b[^.;]{0,40}\badvances?\b/i,
+  /\bat\s+\d+(?:\.\d+)?\s*%\s*(?:annual\s+|simple\s+|fixed\s+)?(?:interest|apr)\b|\binterest\s+(?:rate\s+)?(?:of|at)\s+\d|\bwith\s+interest\b/i,
+  /\bguarant(?:ee|y|ees|eed|ies|eeing)\b[^.;]{0,60}\b(?:loan|debt|note|line|obligation|borrowing|lease)\b/i,
+];
+/** Paying a vendor over time: "in 36 equal monthly installments", "a 0% 24-month payment plan", "the rest deferred to 2028". Not when members are the ones paying. */
+export const DEBT_SUGGEST: RegExp[] = [
+  /\b(?:in|over|across)\s+(?:\d+|two|three|four|five|six|eight|ten|twelve|eighteen|twenty-four|thirty-six|forty-eight|sixty)\s+(?:equal\s+)?(?:monthly\s+|quarterly\s+|annual\s+)?(?:installments?|payments?)\b/i,
+  /\bpayment\s+plan\b|\bdeferred\s+payments?\b|\bvendor\s+(?:credit|terms)\b|\bseller\s+(?:carry|financ\w*|credit)\b/i,
+  /\bdefer(?:red|ring|s)?\b[^.;]{0,40}\b(?:to|until|into|till)\s+(?:(?:19|20)\d\d|next\s+(?:year|fiscal\s+year)|a\s+later)\b/i,
+  /\b(?:pay|paid|payable|repay\w*)\b[^.;]{0,60}\bover\s+(?:the\s+next\s+)?(?:\d+|two|three|four|five|six|ten|twelve)\s+(?:months|years)\b/i,
+];
+/** A sentence where members are the ones paying in installments (an assessment's terms, an initiation fee), not the club. */
+const MEMBERS_PAY = /\b(?:members?|memberships?|households?|applicants?)\b[^.;]{0,40}\b(?:may|can|will|shall|must|to)?\s*(?:choose\s+to\s+|elect\s+to\s+)?pay\b|\b(?:assessment|initiation\s+fee|dues)\b[^.;]{0,60}\b(?:installments?|payable)\b/i;
+/** Borrowing stated outright, or vendor credit asked about, in one sentence. */
+export const debtIn = (s: string): 'strong' | 'suggest' | null => DEBT_STRONG.some((r) => r.test(s) && !/\bfinance committee\b/i.test(s.match(r)?.[0] ?? '')) ? 'strong'
+  : !MEMBERS_PAY.test(s) && DEBT_SUGGEST.some((r) => r.test(s)) ? 'suggest' : null;
+
 const LINE = /\b(?:lines?\s+of\s+credit|credit\s+line|credit\s+facility|revolving\s+(?:credit|line)|operating\s+line)\b/i;
 const EXISTING_LINE = /\b(?:existing|current|our|the\s+club['’]s|its)\s+(?:\w+\s+){0,2}?(?:lines?\s+of\s+credit|credit\s+line|credit\s+facility|revolving\s+(?:credit|line)|operating\s+line)\b|\b(?:draw\w*|advance\w*)\b[^.;]{0,40}\bon\s+the\s+(?:\w+\s+){0,2}?(?:lines?\s+of\s+credit|operating\s+line|credit\s+line)\b/i;
 const NEW_DEBT = /\b(?:new|open\w*|establish\w*|obtain\w*|arrang\w*|apply\s+for)\s+(?:an?\s+)?(?:\w+\s+){0,2}?(?:lines?\s+of\s+credit|credit\s+line|credit\s+facility)\b|\b(?:loans?|mortgag\w*|promissory\s+note|notes?\s+payable|bonds?|lease[- ]purchase|equipment\s+(?:financ\w*|lease)|refinanc\w*|financed\s+by|term\s+loan)\b/i;
@@ -68,13 +101,21 @@ const ZERO_BALANCE = /\b(?:with\s+)?no\s+(?:other|existing|outstanding|current|p
 const BALANCE_WORDS = /\b(?:outstanding|balances?|ow(?:e|es|ed|ing)|drawn|undrawn)\b/i;
 /** Balances that aren't on a loan or line: the reserve, a fund, a bank account. */
 const OTHER_BALANCE = /\b(?:reserves?|fund|cash|bank|checking|savings|operating\s+account|account|dues|member(?:ship)?['’]?s?)\s+balances?\b|\bbalances?\s+(?:in|of)\s+(?:the\s+)?(?:\w+\s+)?(?:reserves?|fund|bank|account)\b/i;
-const BORROW_WORDS = /\b(?:borrow\w*|loans?|draw\w*|financ\w*|mortgag\w*|credit|debt|notes?)\b/i;
-const isBorrowSentence = (s: string) => LINE.test(s) || BORROW_WORDS.test(s) || BALANCE_WORDS.test(s);
+const BORROW_WORDS = /\b(?:borrow\w*|loans?|draw\w*|financ\w*|mortgag\w*|credit|debt|notes?|lease[- ]purchase|bonds?|advances?)\b/i;
+const BALANCE_VERB = /\b(?:the\s+line|facility)\b[^.;]{0,30}\b(?:carries|carrying|holds|shows|sits|stands|is\s+at|has)\b/i;
+const isBorrowSentence = (s: string) => LINE.test(s) || BORROW_WORDS.test(s) || BALANCE_WORDS.test(s) || BALANCE_VERB.test(s) || debtIn(s) != null;
+const DRAW_VERB = /\b(?:draw\w*|advance\w*|borrow\w*|take\s+down|disburse\w*)\b/i;
+const MORE_DRAWS = /\b(?:another|a\s+second|second|additional|further|more|then|and\s+(?:a\s+further\s+)?\$)/i;
 
 export type TextBorrowing = {
   facts: BorrowingFacts;
   said: Partial<Record<BorrowingQuestion, string>>;
+  /** The draw: every draw the wording names, summed ("$60,000 now and another $45,000 in March" is $105,000 outstanding by March). */
   amount_cents: number | null;
+  /** The separate draws, when there are several. */
+  draws: number[];
+  /** Amounts in a sentence about the line that are neither a draw nor a recognized balance: unreconciled, so a $0 answer can't stand. */
+  unplaced: string[];
   /** Every figure the wording gives for each balance: two different ones is a conflict in the wording itself. */
   all: { outstanding_cents: number[]; after_cents: number[] };
 };
@@ -88,15 +129,18 @@ export function borrowingFactsFromText(text: string): TextBorrowing {
   const said: Partial<Record<BorrowingQuestion, string>> = {};
   const all = { outstanding_cents: [] as number[], after_cents: [] as number[] };
   let amount: number | null = null;
+  const draws: { cents: number; s: string }[] = [];
+  const unplaced: string[] = [];
   const strip = (x: string) => x.replace(/[.!?;]+$/, '');
   const add = (k: 'outstanding_cents' | 'after_cents', v: number, s: string) => {
     if (!all[k].includes(v)) all[k].push(v);
     if (facts[k] == null) { facts[k] = v; said[k] = strip(s); }
   };
   for (const s of sentences(text).filter(isBorrowSentence)) {
+    const newDebt = NEW_DEBT.test(s) || (debtIn(s) != null && !LINE.test(s));
     if (facts.existing_line == null) {
-      if (EXISTING_LINE.test(s) && !NEW_DEBT.test(s)) { facts.existing_line = 'yes'; said.existing_line = strip(s); }
-      else if (NEW_DEBT.test(s)) { facts.existing_line = 'no'; said.existing_line = strip(s); }
+      if (EXISTING_LINE.test(s) && !newDebt) { facts.existing_line = 'yes'; said.existing_line = strip(s); }
+      else if (newDebt) { facts.existing_line = 'no'; said.existing_line = strip(s); }
     }
     if (facts.ordinary == null) {
       const o = ORDINARY.test(s), c = CAPITAL.test(s);
@@ -107,10 +151,14 @@ export function borrowingFactsFromText(text: string): TextBorrowing {
     for (const m of moneyInText(s)) {
       if (m.role === 'outstanding') add('outstanding_cents', m.cents, s);
       else if (m.role === 'after') add('after_cents', m.cents, s);
-      else if (amount == null && !m.perUnit && (LINE.test(s) || BORROW_WORDS.test(s))) amount = m.cents;
+      else if (!m.perUnit && (DRAW_VERB.test(s) || ((LINE.test(s) || BORROW_WORDS.test(s)) && !BALANCE_VERB.test(s)))) draws.push({ cents: m.cents, s });
+      else if (!m.perUnit && (BALANCE_VERB.test(s) || BALANCE_WORDS.test(s)) && !OTHER_BALANCE.test(s)) unplaced.push(`${m.raw} (“${strip(s)}”)`);
     }
   }
-  return { facts, said, amount_cents: amount, all };
+  // Several draws named ("now and another … in March", "a second draw of"): all of them count toward what is outstanding at any time.
+  const several = draws.length > 1 && draws.some((d) => DRAW_VERB.test(d.s) && MORE_DRAWS.test(d.s));
+  amount = draws.length ? (several ? draws.reduce((a, d) => a + d.cents, 0) : draws[0].cents) : null;
+  return { facts, said, amount_cents: amount, draws: several ? draws.map((d) => d.cents) : [], all, unplaced };
 }
 
 /** Normalize the borrowing answers sent from a form or stored on a motion. */
@@ -157,8 +205,12 @@ export function borrowingCheck(input: { text: string; amount_cents?: number | nu
   const fromText = borrowingFactsFromText(input.text);
   const ans = cleanBorrowing(input.facts);
   const ai = cleanBorrowing(input.ai);
-  const amount = input.amount_cents ?? fromText.amount_cents ?? null;
+  // The draw: the field, unless the wording names several draws that add up to more (the field is one of them).
+  const amount = input.amount_cents != null && fromText.draws.length > 1 && fromText.draws.includes(input.amount_cents) ? Math.max(input.amount_cents, fromText.amount_cents ?? 0)
+    : input.amount_cents ?? fromText.amount_cents ?? null;
   const conflicts: string[] = [];
+  const notes: string[] = [];
+  if (fromText.draws.length > 1) notes.push(`The motion names ${fromText.draws.length} draws (${joinAnd(fromText.draws.map(fmtUsd))}); together they are ${fmtUsd(fromText.draws.reduce((a, b) => a + b, 0))} outstanding at once.`);
   const merge = <T extends YesNo>(k: 'existing_line' | 'ordinary', show: (v: T) => string): Fact<T> => {
     const w = (fromText.facts as any)[k] as T | null | undefined;
     const a = (ans as any)[k] as T | null | undefined;
@@ -214,7 +266,13 @@ export function borrowingCheck(input: { text: string; amount_cents?: number | nu
     if (a != null) return { value: a, from: 'answer' };
     return { value: null, from: null };
   };
-  const outstanding = mergeNum('outstanding_cents');
+  let outstanding = mergeNum('outstanding_cents');
+  // A figure about the line the wording gives that is neither the draw nor a balance ClubMode recognizes: it may be the balance,
+  // so an answer of what's outstanding can't be relied on against it, and without one the balance is unknown.
+  if (fromText.unplaced.length && outstanding.from !== 'wording') {
+    if (ans.outstanding_cents != null) conflicts.push(end(`The motion mentions ${joinAnd(fromText.unplaced)}, which ClubMode couldn’t place as the draw or a balance. The borrowing field says ${ans.outstanding_cents === 0 ? 'nothing' : fmtUsd(ans.outstanding_cents)} is already outstanding. Correct the wording or the field before proceeding.`));
+    outstanding = { value: null, from: null };
+  }
   let after = mergeNum('after_cents');
   if (after.value == null && after.from == null && outstanding.value != null && amount != null) after = { value: outstanding.value + amount, from: 'computed' };
   else if (after.value != null && outstanding.value != null && amount != null && after.value !== outstanding.value + amount) {
@@ -229,6 +287,7 @@ export function borrowingCheck(input: { text: string; amount_cents?: number | nu
   if (ordinary.value === 'no') reasons.push(`it is ${yesNoText.ordinary.no}`);
   const isOver = after.value != null ? after.value > ex.cap_cents : amount != null && amount > ex.cap_cents;
   if (isOver) reasons.push(after.value != null ? `it would leave ${fmtUsd(after.value)} outstanding, above the ${cap} limit` : `the ${fmtUsd(amount!)} alone is above the ${cap} limit`);
+  if (isOver && notes.length) reasons.push(notes[0].replace(/\.$/, '').replace(/^The motion names/, 'the motion names'));
   const missing: BorrowingQuestion[] = [];
   if (existing.value == null) missing.push('existing_line');
   if (ordinary.value == null) missing.push('ordinary');
