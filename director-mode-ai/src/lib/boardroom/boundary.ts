@@ -403,12 +403,43 @@ const RESTRICTED_ASK = /\b(executive|closed)[\s-]+session\b|\bin camera\b|\bconf
 /** The question itself is about executive-session or confidential material. */
 export const asksAboutRestricted = (q: string) => RESTRICTED_ASK.test(q);
 
-/** The question lines up with a restricted record (used only for people allowed to view those records). */
+/**
+ * Words that appear in almost any board record or any sum ("member", "days", "after", "total"): they
+ * can add to a match but never make one on their own. Compared as 6-letter stems, like the terms.
+ */
+const GENERIC_STEMS = new Set('member board direct days day after before under notice writte respon matter rules regula decisi vote votes approv club date month year years total much many each per plus minus times divide percen cost costs amount dollar paid pay pays left remain split share fracti half third quarte number count sum'.split(' ').map((w) => w.slice(0, 6)));
+
+/**
+ * A self-contained calculation: every figure it needs is in the question ("What is 8 of 10 as a
+ * percentage?", "$270,000 minus $121,200?"). Nothing in the club's records, restricted or not, bears on it.
+ */
+export function selfContainedArithmetic(q: string): boolean {
+  const nums = q.match(/\d[\d,]*(?:\.\d+)?/g) ?? [];
+  if (nums.length < 2) return false;
+  const math = /[+\-−×*÷/=%]|\b(?:plus|minus|times|multipl\w*|divid\w*|sum|total|add(?:ed)?|subtract\w*|percent(?:age)?|average|difference|how much is|what is|what's|calculate|compute|left over|remain\w*)\b/i;
+  if (!math.test(q)) return false;
+  // Whatever is left after the numbers and the generic words must be (almost) nothing.
+  const subject = terms(q).filter((w) => !/^\d/.test(w) && !GENERIC_STEMS.has(w.slice(0, 6)));
+  return subject.length <= 1;
+}
+
+/**
+ * The question lines up with a restricted record (used only for people allowed to view those records).
+ * Round 7: the note appears only when a restricted record actually matched. Numbers never count toward
+ * a match ("30 days" is not a match for a 30-day suspension), generic words count only alongside a
+ * subject word, and a self-contained calculation never gets the note.
+ */
 export function touchesRestricted(q: string, restricted: DecisionRow[]): boolean {
-  // Loose on purpose (word stems: "suspend" finds "suspension"): a false alarm only adds a note.
-  const ts = terms(q).map((w) => w.slice(0, 6));
-  if (!ts.length) return false;
-  return restricted.some((d) => d.restricted && score(`${d.title} ${d.resolution} ${(d.tags ?? []).join(' ')}`, ts) >= 2);
+  if (selfContainedArithmetic(q)) return false;
+  // Loose on stems ("suspend" finds "suspension"), strict on what counts as a subject.
+  const ts = terms(q).filter((w) => !/^\d/.test(w)).map((w) => w.slice(0, 6));
+  const subject = ts.filter((w) => !GENERIC_STEMS.has(w));
+  if (!subject.length) return false;
+  return restricted.some((d) => {
+    if (!d.restricted) return false;
+    const text = `${d.title} ${d.resolution} ${(d.tags ?? []).join(' ')}`;
+    return score(text, subject) >= 1 && score(text, ts) >= 2;
+  });
 }
 
 export const RESTRICTED_REPLY = {

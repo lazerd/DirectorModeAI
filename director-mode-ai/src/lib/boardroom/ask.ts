@@ -1,4 +1,5 @@
 import 'server-only';
+import { historicalNote } from './provenance';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { claude } from './ai';
 import { allSections, rosterNames, searchMinutes, searchSections } from './knowledge';
@@ -90,10 +91,11 @@ Format (directors read this in a meeting; short wins):
 Reply with JSON only:
 {"headline": "...", "why": "...", "next_step": "...", "detail": "", "conflict": "", "rule_resolved": true, "status": "supported|partial|not_found|review_required", "citations": [{"source_id": "S1", "quote": "exact words"}]}`;
 
-const decisionLabel = (d: DecisionRow) => `Decision of ${fmtDay(d.decided_on)}: ${d.title}`;
+// A decision with no motion, minutes or source excerpt attached says so in its label and text, so the answer can't present it as documented.
+const decisionLabel = (d: DecisionRow) => `Decision of ${fmtDay(d.decided_on)}: ${d.title}${historicalNote(d) ? ` (${historicalNote(d)})` : ''}`;
 const decisionText = (d: DecisionRow) => {
   const vote = plainTally(d.tally);
-  return `Decision (${fmtDay(d.decided_on)}, status: ${d.status}): ${d.title}. Resolution: ${d.resolution}${d.rationale ? ` Rationale: ${d.rationale}` : ''}${vote ? ` Vote: ${vote}.` : ''}${d.amount_cents ? ` Amount: $${(d.amount_cents / 100).toLocaleString('en-US')}` : ''}`;
+  return `Decision (${fmtDay(d.decided_on)}, status: ${d.status}${historicalNote(d) ? `; ${historicalNote(d)}: no motion, minutes or source excerpt is on file for it` : ''}): ${d.title}. Resolution: ${d.resolution}${d.rationale ? ` Rationale: ${d.rationale}` : ''}${vote ? ` Vote: ${vote}.` : ''}${d.amount_cents ? ` Amount: $${(d.amount_cents / 100).toLocaleString('en-US')}` : ''}`;
 };
 
 /**
@@ -108,7 +110,7 @@ export async function gatherSources(s: Session, question: string, opts: { channe
   const db = getSupabaseAdmin();
 
   const [{ data: decRows }, { data: restrictedRows }, mins, { data: mt }, { data: motionRows }, people] = await Promise.all([
-    db.from('br_decisions').select('id, org_id, title, resolution, rationale, decided_on, status, review_status, restricted, tally, amount_cents, tags, superseded_by')
+    db.from('br_decisions').select('id, org_id, title, resolution, rationale, decided_on, status, review_status, restricted, tally, amount_cents, tags, superseded_by, motion_id, minutes_id, source_excerpt')
       .eq('org_id', orgId).eq('review_status', 'approved').eq('restricted', false).order('decided_on', { ascending: false }).limit(300),
     // Only for someone who may read restricted records themselves: lets the answer say "some records are restricted"
     // without the AI ever seeing them. Titles never leave this function.

@@ -25,8 +25,8 @@ const SETUP: Record<Host, string[]> = {
     'Switch on ClubMode Boardroom in a chat and ask about your club.',
   ],
   chatgpt: [
-    'In ChatGPT on a computer, add a custom MCP server (on plans that allow it).',
-    'Paste your club’s Boardroom address and choose OAuth sign-in.',
+    'In ChatGPT on a computer, open Plugins, click +, then Add custom MCP server (on plans that offer it).',
+    'Paste your club’s Boardroom address, choose OAuth sign-in, then install the plugin.',
     'Sign in with the email your board has on file. We email a 6-digit code to that address.',
     'Type @ in a chat, pick ClubMode Boardroom and ask about your club.',
   ],

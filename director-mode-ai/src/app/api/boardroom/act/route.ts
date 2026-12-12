@@ -8,7 +8,9 @@ import { aiSafeText } from '@/lib/boardroom/boundary';
 import { castVote, closeMotion, closeReadinessAssignments, nudgeNonVoters, preflightFor, recordLegalReview, recordRoomVote } from '@/lib/boardroom/motions';
 import { mustBeRestricted } from '@/lib/boardroom/preflight';
 import { cleanAi, cleanAnswers, cleanCategorySource, disciplineInText, isElementKey, motionSubject, reasonProblem, wordingKey } from '@/lib/boardroom/elements';
-import { cleanAiNumbers } from '@/lib/boardroom/numbers';
+import { cleanAiNumbers, cleanFigureConfirmations, figureProposals } from '@/lib/boardroom/numbers';
+import { gateTransition } from '@/lib/boardroom/gate';
+import type { Preflight } from '@/lib/boardroom/preflight';
 import { cleanBorrowing } from '@/lib/boardroom/borrowing';
 import { meetingStarted } from '@/lib/boardroom/voting';
 import { committeeRecommendation, draftMinutes, extractDecisions, extractRules, memberCommunication, onboardingBrief, suggestCategory } from '@/lib/boardroom/generate';
@@ -42,6 +44,31 @@ const cents = (v: unknown) => (v === '' || v == null ? null : Math.round(Number(
 /** Material-element answers and the AI's suggestions from the propose form. The AI's are kept only with the wording they were made for. */
 const elementParams = (b: any) => ({ elements: cleanAnswers(b.elements), borrowing: cleanBorrowing(b.borrowing), ...(cleanCategorySource(b.category_source) ? { category_source: cleanCategorySource(b.category_source) } : {}), ...(b.ai_for && b.ai_for === wordingKey(b.title, b.body) ? { ai_elements: cleanAi(b.ai_elements), ai_for: b.ai_for, ...(cleanAiNumbers(b.ai_numbers) ? { ai_numbers: cleanAiNumbers(b.ai_numbers) } : {}) } : {}) });
 
+/**
+ * Confirmations of the parser's proposed readings (numbers.ts figureProposals), kept only for a proposal the
+ * server finds in this exact wording. Who and when come from the session and the clock, never the browser.
+ */
+const figureParams = (s: Session, b: any) => {
+  const subject = motionSubject(b.title, b.body);
+  const keys = new Set(figureProposals(subject).map((p) => p.key));
+  const at = new Date().toISOString();
+  const out: Record<string, { basis: string; by: string | null; by_id: string | null; at: string }> = {};
+  for (const [k, v] of Object.entries(cleanFigureConfirmations(b.figures) ?? {})) if (keys.has(k) && v.basis === subject) out[k] = { basis: subject, by: s.person.name || null, by_id: s.person.id || null, at };
+  return Object.keys(out).length ? { figures: out } : {};
+};
+
+/**
+ * Store a recomputed preflight on a draft or open motion. An open motion whose interpretation is no longer
+ * resolved goes back to draft (voting paused) until it is resolved and reopened (gate.ts 'amend').
+ */
+async function storeGated(s: Session, m: any, patch: Record<string, unknown>, pf: Preflight) {
+  const g = gateTransition('amend', pf, { status: m.status, restricted: (patch.restricted as boolean | undefined) ?? m.restricted });
+  const paused = g.outcome === 'pause';
+  await getSupabaseAdmin().from('br_motions').update({ ...patch, preflight: pf, ...(paused ? { status: 'draft', opens_at: null, closes_at: null } : {}) }).eq('id', m.id);
+  if (paused) await audit(s, 'motion_voting_paused', m.id, { reason: 'unresolved facts', blockers: g.blockers });
+  return { paused, blockers: g.blockers };
+}
+
 type Handler = (s: Session, b: any) => Promise<unknown>;
 
 const OPS: Record<string, Handler> = {
@@ -71,7 +98,7 @@ const OPS: Record<string, Handler> = {
     return suggestCategory(String(b.title ?? ''), String(b.body ?? ''));
   },
   async motion_preflight(s, b) {
-    return preflightFor(s.org.id, { category: b.category, amount_cents: cents(b.amount), params: { dues_pct: b.dues_pct === '' || b.dues_pct == null ? null : Number(b.dues_pct), ...elementParams(b) }, method: b.method, title: b.title ?? null, body: b.body ?? null });
+    return preflightFor(s.org.id, { category: b.category, amount_cents: cents(b.amount), params: { dues_pct: b.dues_pct === '' || b.dues_pct == null ? null : Number(b.dues_pct), ...elementParams(b), ...figureParams(s, b) }, method: b.method, title: b.title ?? null, body: b.body ?? null });
   },
   /** The proposer answers one material-element question on a draft or open motion; authority is recomputed. */
   async motion_elements(s, b) {
@@ -89,9 +116,9 @@ const OPS: Record<string, Handler> = {
     else elements[b.key] = { answer: b.answer, evidence: String(b.evidence ?? ''), basis: motionSubject(m.title, m.body), ...(reason ? { reason } : {}) };
     const params = { ...(m.params ?? {}), elements, elements_confirmed_by: s.person.id || null };
     const pf = await preflightFor(s.org.id, { ...m, params });
-    await db.from('br_motions').update({ params, preflight: pf }).eq('id', m.id);
+    const g = await storeGated(s, m, { params }, pf);
     await audit(s, 'motion_element_answered', m.id, { element: b.key, answer: b.answer, ...(reason ? { reason } : {}) });
-    return { ok: true };
+    return { ok: true, ...g };
   },
   /**
    * The secretary or president accepts a proposer's "No" against explicit wording (an override). Someone other
@@ -110,9 +137,31 @@ const OPS: Record<string, Handler> = {
     elements[b.key] = { ...a, accepted_by: s.person.name || s.person.id || 'officer' };
     const params = { ...(m.params ?? {}), elements };
     const pf = await preflightFor(s.org.id, { ...m, params });
-    await db.from('br_motions').update({ params, preflight: pf }).eq('id', m.id);
+    const g = await storeGated(s, m, { params }, pf);
     await audit(s, 'motion_override_accepted', m.id, { element: b.key, reason: a.reason });
-    return { ok: true };
+    return { ok: true, ...g };
+  },
+  /**
+   * Confirm (or withdraw) the parser's proposed reading of figures on a draft or open motion: "Total: 4 × $2,000 =
+   * $8,000". Recorded with who and when, for the exact wording; a later edit to the wording lapses it.
+   */
+  async motion_figure_confirm(s, b) {
+    const db = getSupabaseAdmin();
+    const { data: m } = await db.from('br_motions').select('*').eq('id', b.id).eq('org_id', s.org.id).single();
+    need(!!m && (s.can.manage || m.created_by === s.person.id), 'Only the proposer, the president or the secretary can confirm these figures.');
+    if (m.restricted && !s.can.restricted) throw new Error('Not available.');
+    if (!['draft', 'open'].includes(m.status)) throw new Error('Only draft or open motions can be changed.');
+    const subject = motionSubject(m.title, m.body);
+    const proposal = figureProposals(subject).find((p) => p.key === b.key);
+    if (!proposal) throw new Error('That reading no longer matches the motion’s wording. Check the figures again.');
+    const figures = { ...(cleanFigureConfirmations(m.params?.figures) ?? {}) };
+    if (b.answer === 'clear') delete figures[proposal.key];
+    else figures[proposal.key] = { basis: subject, by: s.person.name || null, by_id: s.person.id || null, at: new Date().toISOString() };
+    const params = { ...(m.params ?? {}), figures };
+    const pf = await preflightFor(s.org.id, { ...m, params });
+    const g = await storeGated(s, m, { params }, pf);
+    await audit(s, b.answer === 'clear' ? 'motion_figures_withdrawn' : 'motion_figures_confirmed', m.id, { reading: proposal.message, phrase: proposal.phrase });
+    return { ok: true, ...g };
   },
   /** The proposer answers the borrowing questions (operating-line exception) on a draft or open motion. */
   async motion_borrowing(s, b) {
@@ -122,9 +171,9 @@ const OPS: Record<string, Handler> = {
     if (!['draft', 'open'].includes(m.status)) throw new Error('Only draft or open motions can be changed.');
     const params = { ...(m.params ?? {}), borrowing: cleanBorrowing(b.borrowing) };
     const pf = await preflightFor(s.org.id, { ...m, params });
-    await db.from('br_motions').update({ params, preflight: pf }).eq('id', m.id);
+    const g = await storeGated(s, m, { params }, pf);
     await audit(s, 'motion_borrowing_answered', m.id, { borrowing: params.borrowing });
-    return { ok: true };
+    return { ok: true, ...g };
   },
   async motion_create(s, b) {
     need(s.can.vote || s.can.manage || s.can.gm, 'Only directors, the secretary or the GM can propose motions.');
@@ -134,17 +183,22 @@ const OPS: Record<string, Handler> = {
     // Discipline by its wording too ("Suspend member John Doe" filed as General business).
     const forced = mustBeRestricted(b.category) || disciplineInText(motionSubject(b.title, b.body));
     if (forced) need(s.can.restricted, 'Member discipline is handled in executive session. Ask the president or secretary to propose it.');
-    const params = { dues_pct: b.dues_pct === '' || b.dues_pct == null ? null : Number(b.dues_pct), rationale: b.rationale || null, ...elementParams(b), ...(b.elements ? { elements_confirmed_by: s.person.id || null } : {}), ...(forced ? { discipline: true, no_ai: true } : {}) };
+    const params = { dues_pct: b.dues_pct === '' || b.dues_pct == null ? null : Number(b.dues_pct), rationale: b.rationale || null, ...elementParams(b), ...figureParams(s, b), ...(b.elements ? { elements_confirmed_by: s.person.id || null } : {}), ...(forced ? { discipline: true, no_ai: true } : {}) };
+    // Authority is recomputed here from the wording and fields as saved: any preflight or status the browser sent is ignored.
     const pf = await preflightFor(s.org.id, { category: b.category, amount_cents: cents(b.amount), params, method: b.method, title: b.title ?? null, body: b.body ?? null });
+    const restrictedNow = forced || !!pf.restricted || (!!b.restricted && s.can.restricted);
+    if (pf.restricted && !forced) need(s.can.restricted, 'Member discipline is handled in executive session. Ask the president or secretary to propose it.');
+    const g = gateTransition('save', pf, { status: 'draft', restricted: restrictedNow });
     const { data, error } = await db.from('br_motions').insert({
       org_id: s.org.id, meeting_id: b.meeting_id || null, title: String(b.title).slice(0, 200), body: String(b.body).slice(0, 5000),
       category: b.category, amount_cents: cents(b.amount), method: b.method, status: 'draft', preflight: pf, params,
-      restricted: forced || (!!b.restricted && s.can.restricted), created_by: s.person.id || null, moved_by: s.person.id || null,
+      restricted: restrictedNow, created_by: s.person.id || null, moved_by: s.person.id || null,
     }).select('id').single();
     if (error) throw error;
     await db.from('br_motion_versions').insert({ motion_id: data.id, version: 1, title: b.title, body: b.body, amount_cents: cents(b.amount), created_by: s.person.id || null });
-    await audit(s, 'motion_created', data.id, { title: b.title });
-    return { id: data.id };
+    await audit(s, 'motion_created', data.id, { title: b.title, ...(params.figures ? { figures_confirmed: Object.keys(params.figures) } : {}) });
+    // Saved as a draft either way; unresolved facts keep it from going further (gate.ts 'save').
+    return { id: data.id, ...(g.blockers.length ? { blockers: g.blockers } : {}) };
   },
   async motion_amend(s, b) {
     const db = getSupabaseAdmin();
@@ -164,18 +218,22 @@ const OPS: Record<string, Handler> = {
     }
     // Amended wording that now disciplines a member makes the motion restricted (never the reverse here).
     const nowRestricted = m.restricted || pf.restricted || disciplineInText(motionSubject(b.title, b.body));
-    await db.from('br_motions').update({ title: b.title, body: b.body, amount_cents: cents(b.amount), version, preflight: pf, category, params, ...(nowRestricted && !m.restricted ? { restricted: true } : {}) }).eq('id', m.id);
+    // An open motion whose new wording leaves anything unresolved goes back to draft: voting can't continue on it.
+    const g = await storeGated(s, m, { title: b.title, body: b.body, amount_cents: cents(b.amount), version, category, params, ...(nowRestricted && !m.restricted ? { restricted: true } : {}) }, pf);
     await audit(s, 'motion_amended', m.id, { version, note: 'Earlier votes stay as history; directors vote again on the new text.' });
-    return { version };
+    return { version, ...g };
   },
   async motion_open(s, b) {
     need(s.can.manage, 'The president or secretary opens voting.');
     const db = getSupabaseAdmin();
     const { data: m } = await db.from('br_motions').select('*').eq('id', b.id).eq('org_id', s.org.id).single();
     if (m.status !== 'draft') throw new Error('Already opened.');
+    // Recomputed from the motion as stored: every unresolved fact (Needs review, an unaccepted override, a
+    // discrepancy, an uncapped commitment, an unconfirmed figure, discipline not restricted) keeps voting closed.
     const pf = await preflightFor(s.org.id, m);
+    const g = gateTransition('open', pf, m);
+    if (!g.ok) throw new Error(g.message!);
     if (pf.route === 'delegated') throw new Error('This is within management’s delegated authority; no board vote is needed.');
-    if (pf.discrepancies?.length) throw new Error(`Resolve this before opening voting: ${pf.discrepancies.map((d) => d.message).join(' ')}`);
     if (!pf.methodOk) throw new Error(pf.unresolved.join(' '));
     const closes = b.closes_at ? new Date(b.closes_at).toISOString() : new Date(Date.now() + 5 * 86400000).toISOString();
     await db.from('br_motions').update({ status: 'open', preflight: pf, opens_at: new Date().toISOString(), closes_at: closes }).eq('id', m.id);

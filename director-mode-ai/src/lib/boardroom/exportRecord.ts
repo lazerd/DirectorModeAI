@@ -11,9 +11,15 @@
  *  - The roster is historical: everyone who has ever held a role is in people and roles, with every expired
  *    term, so a successor can establish who served on any past date. Former directors are flagged
  *    (former: true, access: 'none'): being in the record grants nothing.
+ *  - Money is never a bare number: every amount is stored in US cents in a field named *_cents, and each
+ *    has a *_dollars twin (decimal US dollars). Treasurer's Brief metrics, stored as { value, budget, prior }
+ *    in cents, are exported as value_cents / value_dollars and so on.
+ *  - Every decision says where it comes from (provenance): its motion, its minutes, a source excerpt, or
+ *    "Historical entry — original record not attached".
  */
+import { decisionProvenance } from './provenance';
 
-export const EXPORT_SCHEMA_VERSION = '2026-12-11.3';
+export const EXPORT_SCHEMA_VERSION = '2026-12-12.1';
 
 export type RawVote = {
   motion_id: string; motion_version: number; person_id: string; choice: string | null; cast_at?: string | null;
@@ -175,4 +181,60 @@ export function servedOn(ex: { people: ExportPerson[]; roles: ExportRole[] }, da
     .filter((r) => (!opts.role || r.role === opts.role) && heldOn(r, date) && name.has(r.person_id))
     .map((r) => ({ person_id: r.person_id, name: name.get(r.person_id)!, role: r.role }))
     .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/* ---------------- money units and provenance ---------------- */
+
+export const MONEY_NOTE = 'Money: every amount is in US cents in a field whose name ends in _cents (20800000 in a _cents field is $208,000.00), and each such field has a twin ending in _dollars with the same amount in decimal US dollars (208000). Treasurer\'s Brief metrics with unit USD or USD_per_unit use value_cents / budget_cents / prior_cents with matching _dollars fields; percentages, ratios and days are plain numbers.';
+
+const dollars = (c: number) => Math.round(c) / 100;
+
+/** Every numeric *_cents field, at any depth, gets a *_dollars twin. Nothing is removed or renamed. */
+export function withDollars<T>(value: T): T {
+  if (Array.isArray(value)) return value.map((x) => withDollars(x)) as T;
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = withDollars(v);
+      if (/_cents$/.test(k) && typeof v === 'number' && Number.isFinite(v)) {
+        const twin = k.replace(/_cents$/, '_dollars');
+        if (!(twin in (value as Record<string, unknown>))) out[twin] = dollars(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
+const MONEY_UNITS = new Set(['USD', 'USD_per_unit']);
+/** One brief metric: money fields renamed to *_cents with *_dollars twins; other units unchanged. */
+function metricForExport(m: any): any {
+  if (!m || typeof m !== 'object' || !MONEY_UNITS.has(m.unit)) return m;
+  const { value, budget, prior, ...rest } = m;
+  const pair = (k: string, v: unknown) => (v === undefined ? {} : { [`${k}_cents`]: v, [`${k}_dollars`]: typeof v === 'number' ? dollars(v) : null });
+  return { ...rest, ...pair('value', value), ...pair('budget', budget), ...pair('prior', prior) };
+}
+
+/**
+ * A Treasurer's Brief as exported: money metrics carry explicit units, and each insight's value says what
+ * it is (value_cents + value_dollars for money; value_unit otherwise), from the metric it reports on.
+ */
+export function briefForExport(row: any): any {
+  if (!row || typeof row !== 'object') return row;
+  const metrics = row.metrics && typeof row.metrics === 'object' ? row.metrics : {};
+  const list = Array.isArray(metrics) ? metrics : Object.values(metrics);
+  const unitOf = new Map<string, string>(list.filter((m: any) => m?.id).map((m: any) => [m.id, m.unit]));
+  const outMetrics = Array.isArray(metrics) ? metrics.map(metricForExport) : Object.fromEntries(Object.entries(metrics).map(([k, m]) => [k, metricForExport(m)]));
+  const insights = Array.isArray(row.insights) ? row.insights.map((i: any) => {
+    if (!i || typeof i !== 'object' || !('value' in i)) return i;
+    const unit = unitOf.get(i.metric_id) ?? (i.metric_id === 'reserve_projection' ? 'year' : null);
+    if (unit && MONEY_UNITS.has(unit)) { const { value, ...rest } = i; return { ...rest, value_cents: value, value_dollars: typeof value === 'number' ? dollars(value) : null }; }
+    return { ...i, value_unit: unit ?? 'see metric' };
+  }) : row.insights;
+  return { ...row, metrics: outMetrics, insights };
+}
+
+/** Each decision with where it comes from. */
+export function decisionsForExport<D extends { motion_id?: string | null; minutes_id?: string | null; source_excerpt?: string | null }>(ds: D[]): (D & { provenance: string; provenance_label: string; original_record_attached: boolean })[] {
+  return ds.map((d) => { const p = decisionProvenance(d); return { ...d, provenance: p.kind, provenance_label: p.label, original_record_attached: !p.historical }; });
 }

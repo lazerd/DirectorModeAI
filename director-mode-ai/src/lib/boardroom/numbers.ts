@@ -8,7 +8,7 @@
  * balance on a loan, a charge to members. A figure in a governed context that gets no role is reported
  * back (unplacedFigures) and keeps "Authority clear" off: fail closed, not "nothing found, so nothing there".
  */
-import { figures, splitSentences, type Figure } from './text';
+import { figures, numberWordRuns, splitSentences, type Figure } from './text';
 
 /** A disagreement between the sources authority rests on. Any one keeps "Authority clear" off. */
 export type Discrepancy = {
@@ -21,6 +21,10 @@ export type Discrepancy = {
    */
   kind: 'numbers' | 'element' | 'exception' | 'kind' | 'unplaced' | 'override';
   message: string;
+  /** unplaced: the phrase as written, so a confirmed proposal can resolve it. */
+  phrase?: string;
+  /** A proposed reading of this figure, for one-click confirmation (figureProposals). */
+  proposal?: FigureProposal;
 };
 
 const sentences = splitSentences;
@@ -448,6 +452,8 @@ const ADDITIVE = new Set([0, 1, 5, 6]);
 const SPEND_CTX = /\b(?:contract\w*|agreement|hire|hiring|engag\w*|retain\w*|purchas\w*|repair\w*|vendor|contractor|consultant|proposal|quote|bid|award\w*|approve|authoriz\w*|replace\w*|install\w*|services?|work)\b/i;
 const MEMBER_PRICE = /\b(?:fees?|rates?|prices?|charges?)\b[^.;]{0,60}\b(?:members?|guests?|players?|households?)\b|\b(?:members?|guests?|players?)\b[^.;]{0,40}\b(?:pay|be\s+charged)\b/i;
 const CAP_BEFORE = /\b(?:not\s+to\s+exceed|NTE|capped\s+at|(?:a\s+|with\s+a\s+)?cap\s+of|up\s+to|(?:a\s+)?maximum\s+of|max(?:imum)?\.?|no\s+more\s+than|limited\s+to|(?:a\s+)?ceiling\s+of|at\s+most|not\s+more\s+than)\s*(?:a\s+total\s+of\s+|an\s+additional\s+|a\s+further\s+)?$/i;
+/** A cap named after its amount: "$6,000 total cap", "$9,000 not-to-exceed", "$6,000 maximum". */
+const CAP_AFTER = /^\s*(?:(?:total|overall|all[- ]in|inclusive|aggregate|combined|hard)\s+){0,2}(?:cap|ceiling|maximum|max|limit|not[- ]to[- ]exceed(?:\s+(?:amount|price|figure|total))?)\b/i;
 const CAP_TOTAL = /\b(?:total|in\s+all|all[- ]in|overall|altogether|in\s+aggregate|inclusive|combined|grand\s+total)\b/i;
 
 function openPart(ss: string[]): { phrase: string; i: number; at: number; additive: boolean } | null {
@@ -483,7 +489,8 @@ export function commitment(text: string): Commitment {
     for (const m of all) {
       const i = ss.indexOf(m.sentence);
       if (i < open.i || m.start == null) continue;
-      if (!CAP_BEFORE.test(m.sentence.slice(Math.max(0, m.start - 40), m.start))) continue;
+      const capAfter = CAP_AFTER.test(m.sentence.slice(m.end ?? m.start, (m.end ?? m.start) + 30));
+      if (!CAP_BEFORE.test(m.sentence.slice(Math.max(0, m.start - 40), m.start)) && !capAfter) continue;
       cap = m;
       // A cap before the open part ("up to $6,000 for repairs as needed"), a cap called a total, or a cap on
       // an hourly / time-and-materials engagement caps everything; a cap on an add-on is added to the price.
@@ -592,6 +599,8 @@ export function numberConflicts(x: { text: string; title?: string | null; dues_p
 
 /* ---------------- fail closed: what nothing could place ---------------- */
 
+/** A written quantity right before a unit word: digits, number words, fractions, decimals, or a vague amount. */
+const QUANTITY = /\d|[½¼¾]|\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion|half|quarter|third|point|several|few|couple|dozen|many|some|single|double|triple|extra)\b/i;
 /** A percentage of a loan ("at 6% interest", "a 0% payment plan"), placed by the borrowing check. */
 const FINANCE_PCT = /\b(?:interest|apr|financ\w*|payment\s+plan|loan|rate\s+of\s+interest|per\s+annum)\b/i;
 
@@ -611,7 +620,7 @@ export function unplacedFigures(text: string): Discrepancy[] {
   const add = (key: string, phrase: string, why: string) => {
     if (seen.has(phrase)) return;
     seen.add(phrase);
-    out.push({ key, kind: 'unplaced', message: `Needs review: the motion says “${phrase}”, and ${why} Correct the wording or have the secretary review it before relying on who decides.` });
+    out.push({ key, kind: 'unplaced', phrase, message: `Needs review: the motion says “${phrase}”, and ${why} Correct the wording or have the secretary review it before relying on who decides.` });
   };
   splitSentences(text).forEach((s, si) => {
     const figs = figures(s);
@@ -629,6 +638,10 @@ export function unplacedFigures(text: string): Discrepancy[] {
       const at = m.index ?? 0;
       if (figs.some((f) => at >= f.start && at < f.end + 1)) continue;
       const lead = /([\w,.$-]+(?:\s+[\w,.$-]+){0,3})\s*$/.exec(s.slice(0, at))?.[1] ?? '';
+      // Only where a quantity is written next to the unit ("five-ish percent", "several thousand dollars"):
+      // a title like "Dues in dollars" or "stated in percent" names a unit, not a figure.
+      const near = /([\w,.$½¼¾-]+(?:\s+[\w,.$½¼¾-]+)?)\s*$/.exec(s.slice(0, at))?.[1] ?? '';
+      if (!QUANTITY.test(near)) continue;
       add('unplaced_words', `${lead} ${m[0]}`.trim(), 'ClubMode couldn’t read the figure.');
     }
   });
@@ -657,3 +670,90 @@ export const aiNumbersFromSuggest = (r: { amount_dollars?: number | null; dues_p
   outstanding_cents: r.outstanding_dollars == null ? null : Math.round(Number(r.outstanding_dollars) * 100),
   after_cents: r.after_dollars == null ? null : Math.round(Number(r.after_dollars) * 100),
 });
+
+/* ---------------- proposals: what the parser can read, offered for one-click confirmation ---------------- */
+
+/**
+ * Where the parser stops short of placing a figure but can still read a definite interpretation, it proposes
+ * it instead of a dead-end "Needs review": "Four pool lane reels at $2,000 each" → 4 × $2,000 = $8,000;
+ * "$2,500 at fiscal-year start, $2,575 in January and $2,650 in July" → starting $2,500, final $2,650, 6%.
+ * A proposal is never applied on its own: until a person confirms it (recorded, with who and when, for the
+ * exact wording) the figures it covers stay unplaced and authority stays "Needs review". Once confirmed, it
+ * feeds the same tests as any other figure (the delegated limit, the dues cap).
+ */
+export type FigureProposal = {
+  /** Stable for this wording: the kind and the phrase it reads. */
+  key: string;
+  kind: 'each_total' | 'dues_series';
+  /** The wording it reads, as written. */
+  phrase: string;
+  /** The unplaced phrases (unplacedFigures) it resolves once confirmed. */
+  covers: string[];
+  /** "Total: 4 × $2,000 = $8,000. Confirm." */
+  message: string;
+  total_cents?: number;
+  count?: number;
+  each_cents?: number;
+  start_cents?: number;
+  final_cents?: number;
+  dues_pct?: number;
+};
+
+/** Marks the first figure of a dues series as the level the year starts from. */
+const START_MARK = /\b(?:start\w*|beginning|begin\w*|current(?:ly)?|now|today|existing|base|was|were|opening|from)\b/i;
+
+export function figureProposals(text: string): FigureProposal[] {
+  const out: FigureProposal[] = [];
+  const c = commitment(text);
+  // "N <things> at $X each": the count the commitment reader couldn't attach (it only knows contracts, phases, courts…).
+  if (c.unknownSplit && /\beach$/i.test(c.unknownSplit)) {
+    for (const s of splitSentences(text)) {
+      const each = figures(s).find((f) => f.type === 'money' && /^\s*(?:each|apiece)\b/i.test(s.slice(f.end)) && `${f.raw} each` === c.unknownSplit);
+      if (!each) continue;
+      const figs = figures(s);
+      const inFig = (pos: number) => figs.some((f) => pos >= f.start && pos < f.end);
+      const counts = [
+        ...numberWordRuns(s).filter((r) => !inFig(r.start)).map((r) => ({ value: r.value, start: r.start, end: r.end, raw: r.raw })),
+        ...Array.from(s.matchAll(/(?<![\w$.,])(\d{1,4})(?![\w.,%])/g)).filter((m) => !inFig(m.index!) && !/^(?:19|20)\d\d$/.test(m[1])).map((m) => ({ value: Number(m[1]), start: m.index!, end: m.index! + m[1].length, raw: m[1] })),
+      ].filter((r) => r.end <= each.start && Number.isInteger(r.value) && r.value > 1 && r.value <= 1000)
+        // A noun follows the count ("four pool lane reels"), not a unit or a date.
+        .filter((r) => /^\s+[a-z]/i.test(s.slice(r.end)) && !/^\s*(?:percent|per\s+cent|dollars?|years?|months?|weeks?|days?|hours?|times?)\b/i.test(s.slice(r.end)));
+      const n = counts.sort((a, b) => b.end - a.end)[0];
+      if (!n) break;
+      const phrase = s.slice(n.start, each.end + (/^\s*(?:each|apiece)\b/i.exec(s.slice(each.end))?.[0].length ?? 0)).trim();
+      const total = n.value * each.value;
+      out.push({ key: `each_total:${phrase}`, kind: 'each_total', phrase, covers: [c.unknownSplit], message: `Total: ${n.value} × ${fmtUsd(each.value)} = ${fmtUsd(total)}. Confirm.`, total_cents: total, count: n.value, each_cents: each.value });
+      break;
+    }
+  }
+  // A dues history in dollars: the level the year starts at, then each later level. The cumulative change is final ÷ start.
+  const dues = duesAnalysis(text);
+  if (dues.unconvertible.length >= 2) {
+    for (const s of splitSentences(text)) {
+      if (!/\bdues\b/i.test(s)) continue;
+      if (/\bassociate\b/i.test(s) && !/\b(?:regular|equity)\b/i.test(s)) continue; // the cap applies to Regular dues
+      const ms = figures(s).filter((f) => f.type === 'money' && dues.unconvertible.includes(f.raw));
+      if (ms.length < 2) continue;
+      const first = ms[0], last = ms[ms.length - 1];
+      const around = `${s.slice(Math.max(0, first.start - 30), first.start)} ${s.slice(first.end, first.end + 30)}`;
+      if (!START_MARK.test(around) || first.value <= 0) continue;
+      const pct = round4((last.value / first.value - 1) * 100);
+      const phrase = s.slice(first.start, last.end + (/^\s*(?:in|on|at|effective)\s+[A-Z][a-z]+(?:\s+\d{1,2})?/.exec(s.slice(last.end))?.[0].length ?? 0)).trim();
+      out.push({ key: `dues_series:${phrase}`, kind: 'dues_series', phrase, covers: ms.map((m) => m.raw), message: `Starting dues ${fmtUsd(first.value)}, final ${fmtUsd(last.value)}, cumulative annual increase ${fmtPct(pct)}. Confirm these figures.`, start_cents: first.value, final_cents: last.value, dues_pct: pct });
+      break;
+    }
+  }
+  return out;
+}
+
+/** A recorded confirmation of a proposal: for the exact wording it was made on, by whom, when. */
+export type FigureConfirmation = { basis: string; by?: string | null; by_id?: string | null; at?: string | null };
+export function cleanFigureConfirmations(raw: unknown): Record<string, FigureConfirmation> | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const out: Record<string, FigureConfirmation> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, any>)) {
+    if (!/^(?:each_total|dues_series):/.test(k) || !v || typeof v !== 'object' || typeof v.basis !== 'string') continue;
+    out[k.slice(0, 500)] = { basis: String(v.basis).slice(0, 6000), by: v.by ? String(v.by).slice(0, 200) : null, by_id: v.by_id ? String(v.by_id).slice(0, 80) : null, at: v.at ? String(v.at).slice(0, 40) : null };
+  }
+  return Object.keys(out).length ? out : null;
+}

@@ -4,7 +4,7 @@ import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { SAMPLE_LABEL } from '@/lib/boardroom/demo/sample';
 import { overlayAssignments, visibleToVisitor } from '@/lib/boardroom/demo/visible';
 import { groupInForce, replacedChain, type Dec } from '@/lib/boardroom/inForce';
-import { annotatePeople, buildManifest, classifyVotes, EXPORT_SCHEMA_VERSION, motionRecords, redactSampleAudit, rosterHistory, samplePeopleToKeep } from '@/lib/boardroom/exportRecord';
+import { annotatePeople, briefForExport, buildManifest, classifyVotes, decisionsForExport, EXPORT_SCHEMA_VERSION, MONEY_NOTE, motionRecords, redactSampleAudit, rosterHistory, samplePeopleToKeep, withDollars } from '@/lib/boardroom/exportRecord';
 
 /**
  * "Your board's records are yours. Export anytime." Everything the club has put into Boardroom, as one
@@ -43,13 +43,14 @@ const GUIDE: Record<string, string> = {
   votes: 'One row per director per motion version. record_kind says what it is: binding_vote (confirmed at the meeting), written_consent (signed; signed_text is the exact text consented to), or advance_indication (a non-binding preference before the meeting, never counted). binding_vote holds the vote that counts; advance_indication holds the preference; choice is filled only for binding votes and consents.',
   motion_records: 'Derived, for successors: each decided motion with the final text it was decided on, the result, and every confirmed vote or signed consent (with the exact text signed). Advance indications are never in the tally; two counts describe them on the final version: outstanding_unconfirmed_indications (a preference given before the meeting by a director who never cast a confirmed vote) and historical_indications_superseded_by_confirmed_votes (a preference given before the meeting by a director who then cast a confirmed vote, which replaced it). Indications on earlier versions are in votes only.',
   ballots: 'Secret-ballot choices, deliberately not linked to voters.', ballot_turnout: 'Who returned a secret ballot (not how they voted).',
-  recusals: 'Directors who stepped aside from a vote.', decisions: 'The decision log. superseded_by points to the decision that replaced it.',
+  recusals: 'Directors who stepped aside from a vote.', decisions: 'The decision log. superseded_by points to the decision that replaced it. provenance says where each entry comes from: motion (decided on a motion recorded in Boardroom), minutes (recorded in approved minutes; minutes_id), source_excerpt (a quoted source), or historical_unattached ("Historical entry — original record not attached": entered without its motion, minutes or a source excerpt; missing paperwork does not by itself make a decision invalid). original_record_attached is false for those.',
   decisions_in_force: 'Derived: the decisions in force today by topic, with the chain each one replaced.',
   action_items: 'Assignments from decisions, with owners, due dates and status.', conflicts: 'Annual conflict-of-interest disclosures.',
   polls: 'Temperature checks (non-binding).', poll_answers: 'Temperature-check answers.', poll_turnout: 'Who answered a temperature check.',
-  fin_periods: 'Financial reporting periods.', fin_lines: 'Financial statement lines for each period.', briefs: 'Treasurer’s Briefs.',
+  fin_periods: 'Financial reporting periods.', fin_lines: 'Financial statement lines for each period, in US cents (actual_cents, budget_cents, prior_cents) with matching _dollars fields.', briefs: 'Treasurer’s Briefs. Money metrics (unit USD or USD_per_unit) give value_cents, budget_cents and prior_cents with matching value_dollars, budget_dollars and prior_dollars; insights about money give value_cents and value_dollars, others value_unit.',
   components: 'Reserve study components.', reserve_settings: 'Reserve balance, floor and contribution settings.', objectives: 'Strategic plan objectives.',
   attachments: 'Board packet papers (bids, recommendations, funding plans).',
+  money: MONEY_NOTE,
   audit: 'Audit trail of changes made in Boardroom: who did what, when. Ordered by created_at, then seq: seq is a sequence number assigned as each entry is written, so entries with the same timestamp keep the order they happened in. On a sample board, guest visitors are shown as "demo visitor (removed)" and their emails are removed.',
 };
 
@@ -128,6 +129,10 @@ export async function GET(req: Request) {
     in_force: g.items.map(({ d }) => ({ id: d.id, title: d.title, decided_on: d.decided_on, resolution: d.resolution, replaced: replacedChain(d, decs).map((r) => ({ id: r.id, title: r.title, decided_on: r.decided_on })) })),
     turned_down: g.declined.map((d) => ({ id: d.id, title: d.title, decided_on: d.decided_on })),
   }));
+  // Where each decision comes from, and money with explicit units (cents fields get a dollars twin; brief metrics renamed).
+  out.decisions = decisionsForExport(((out.decisions as any[]) ?? []));
+  out.briefs = ((out.briefs as any[]) ?? []).map(briefForExport);
+  for (const k of Object.keys(out)) if (Array.isArray(out[k])) out[k] = withDollars(out[k]);
   out.guide = GUIDE;
   const generatedAt = String(out.exported_at);
   const manifest = buildManifest(out, GUIDE, {
@@ -135,6 +140,8 @@ export async function GET(req: Request) {
     notes: [
       `Schema version ${EXPORT_SCHEMA_VERSION}. Every collection is listed with its row count; an *_error key means that collection could not be read.`,
       'Secret ballots are stored without any link between voters (ballot_turnout) and choices (ballots).',
+      MONEY_NOTE,
+      'Every decision has a provenance field; entries without a linked motion, minutes or source excerpt say "Historical entry — original record not attached".',
       'The roster is historical: people and roles include former directors and every expired term (former: true, access: none), and board_roster_history lists every term in date order, so the file alone establishes who served at any past meeting.',
       ...(s.can.restricted ? [] : ['Executive-session items and anything attached to them are left out for this account.']),
       ...(s.org.is_demo ? ['Sample board: fictional club. Its former directors are included; guest visitor accounts are left out of people and roles, and removed from the audit trail.'] : []),

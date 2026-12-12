@@ -10,6 +10,8 @@ import { aiSafeDecision, aiSafeText, aiViewer, connectorMode, CONNECTOR_MODES, d
 import { orgRules, preflightFor, tallyFor } from './motions';
 import { authorityText, CATEGORIES, votesText } from './preflight';
 import { capitalSnapshot } from './brief';
+import { decisionProvenance } from './provenance';
+import { gateTransition } from './gate';
 import { DUE_LABEL, dueStatus, fundingScenario, guessQuoteComponent, isOverdue, knownPaymentMonths, planText, projectTiming, projectTimingText, remainingLife, reservePlan, timingSummary, timingSummaryText } from './reserve';
 import { DATA_NOTES, filingUrl, peerStats, type BenchRow } from './benchmarks';
 
@@ -154,9 +156,12 @@ export function buildBoardroomServer(email: string): McpServer {
   }, async (a) => guard(async () => {
     const s = await sess(a.club);
     const pf = await preflightFor(s.org.id, { category: a.category, amount_cents: a.amount_dollars != null ? Math.round(a.amount_dollars * 100) : null, params: { dues_pct: a.dues_increase_pct ?? null }, method: a.method ?? 'roll_call', body: a.motion_text ?? null });
-    const cov: Coverage = pf.status === 'eligible' ? 'supported' : pf.status === 'additional_requirements' ? 'partial' : 'review_required';
+    // The same gate the website applies before any vote: unresolved facts mean the answer isn't settled, whatever it says.
+    const g = gateTransition('connector', pf, { restricted: false });
+    const cov: Coverage = g.blockers.length ? 'review_required' : pf.status === 'eligible' ? 'supported' : pf.status === 'additional_requirements' ? 'partial' : 'review_required';
     // The same words the motion page and packet use: who votes, quorum, denominator, abstentions, votes needed.
-    return ok(`Who decides: ${authorityText(pf)}${pf.votes?.length ? `\n${votesText(pf)}` : pf.threshold ? ` ${pf.threshold}` : ''}`, env(pf, cov, pf.unresolved ?? []));
+    const head = `Who decides: ${authorityText(pf)}${pf.votes?.length ? `\n${votesText(pf)}` : pf.threshold ? ` ${pf.threshold}` : ''}`;
+    return ok(g.blockers.length ? `NOT SETTLED. Resolve before relying on this: ${g.blockers.join(' ')}\n${head}` : head, env({ ...pf, ready_to_rely_on: g.ok, unresolved_facts: g.blockers }, cov, [...g.blockers, ...(pf.unresolved ?? []).filter((x) => !g.blockers.includes(x))]));
   }));
 
   server.registerTool('search_decisions', {
@@ -168,7 +173,7 @@ export function buildBoardroomServer(email: string): McpServer {
     const v = aiViewer(s, 'connector');
     const names = await rosterNames(s.org.id);
     const ds = (await searchDecisions(s.org.id, a.query ?? '', { restricted: false, from: a.from, to: a.to, limit: 20 })).filter((d) => decisionForAi({ ...d, org_id: s.org.id }, v)).map((d) => aiSafeDecision(d, names));
-    return ok(`${ds.length} decision(s).`, env(ds.map((d) => ({ id: d.id, date: d.decided_on, title: d.title, resolution: d.resolution, why: d.rationale, status: d.status, vote: plainTally(d.tally) || null, amount_dollars: d.amount_cents != null ? d.amount_cents / 100 : null, superseded_by: d.superseded_by, url: link(`/boardroom/app/decisions#${d.id}`) })), ds.length ? 'supported' : 'no_authorized_match'));
+    return ok(`${ds.length} decision(s).`, env(ds.map((d) => ({ id: d.id, date: d.decided_on, title: d.title, resolution: d.resolution, why: d.rationale, status: d.status, provenance: decisionProvenance(d).label, vote: plainTally(d.tally) || null, amount_dollars: d.amount_cents != null ? d.amount_cents / 100 : null, superseded_by: d.superseded_by, url: link(`/boardroom/app/decisions#${d.id}`) })), ds.length ? 'supported' : 'no_authorized_match'));
   }));
 
   server.registerTool('get_decision', {
@@ -185,7 +190,8 @@ export function buildBoardroomServer(email: string): McpServer {
     const names = await rosterNames(s.org.id);
     const safe = aiSafeDecision(decision, names);
     const titles = (xs: any[]) => xs.map((x) => ({ ...x, title: aiSafeText(x.title, names) }));
-    return ok(safe.title, env({ decision: { ...safe, vote: plainTally(tally) || null }, later: titles(d.later), earlier: titles(d.earlier) }));
+    const pv = decisionProvenance(decision);
+    return ok(safe.title, env({ decision: { ...safe, vote: plainTally(tally) || null, provenance: pv.label }, later: titles(d.later), earlier: titles(d.earlier) }, 'supported', pv.historical ? [`${pv.label}: no motion, minutes or source excerpt is on file for this decision. Say so if you cite it.`] : []));
   }));
 
   server.registerTool('search_minutes', {
@@ -218,14 +224,16 @@ export function buildBoardroomServer(email: string): McpServer {
     inputSchema: { club },
   }, async (a) => guard(async () => {
     const s = await sess(a.club);
-    const { data } = await getSupabaseAdmin().from('br_motions').select('id, title, body, method, version, amount_cents, closes_at, category, meeting_id').eq('org_id', s.org.id).eq('status', 'open').eq('restricted', false).order('closes_at');
+    const { data } = await getSupabaseAdmin().from('br_motions').select('id, title, body, method, version, amount_cents, closes_at, category, meeting_id, params, restricted, status').eq('org_id', s.org.id).eq('status', 'open').eq('restricted', false).order('closes_at');
     const [voters, names] = await Promise.all([votingDirectors(s.org.id), rosterNames(s.org.id)]);
     const out = await Promise.all((data ?? []).map(async (m) => {
       const t = await tallyFor(m.id, m.version, m.method);
       // Before a meeting motion is recorded, responses are advance indications, never votes.
       const advance = m.method !== 'written_consent' && !!m.meeting_id;
       const mine = t.voted.has(s.person.id);
-      return { title: m.title, motion: aiSafeText(m.body, names), method: m.method, amount_dollars: m.amount_cents != null ? m.amount_cents / 100 : null, closes_at: m.closes_at, directors: voters.length,
+      // Recomputed now, server-side: anything unresolved is reported, never presented as settled.
+      const g = gateTransition('connector', await preflightFor(s.org.id, m), m);
+      return { title: m.title, unresolved_before_decision: g.blockers, motion: aiSafeText(m.body, names), method: m.method, amount_dollars: m.amount_cents != null ? m.amount_cents / 100 : null, closes_at: m.closes_at, directors: voters.length,
         ...(advance ? { decided_at: 'the board meeting (not yet voted)', advance_indications_not_votes: t.voted.size, you_gave_an_advance_indication: mine } : { voted: t.voted.size, you_have_voted: mine }),
         vote_here: link(`/boardroom/app/motions/${m.id}`) };
     }));

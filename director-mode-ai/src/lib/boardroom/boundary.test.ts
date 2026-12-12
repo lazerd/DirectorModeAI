@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import {
   aiViewer, answerReferencesRestricted, asksAboutRestricted, capabilities, channelOpen, connectorMode, decisionForAi, EXEC_REDACTED,
-  financeForAi, humanCanViewDecision, pickBoard, plainSectionLabel, plainTally, redactForAi, retrieveForAi, scrubInternal,
+  financeForAi, humanCanViewDecision, pickBoard, plainSectionLabel, plainTally, redactForAi, retrieveForAi, scrubInternal, selfContainedArithmetic,
   type AiChannel, type ConnectorMode, type DecisionRow, type Snapshot,
 } from './boundary';
 
@@ -166,6 +166,15 @@ describe.each(['native', 'connector'] as const)('retrieval for %s AI', (channel)
     expect(notice('cmte@x.org')).toBe(false);
     expect(notice('other@y.org')).toBe(false);
   });
+
+  test('round 7: no restricted note on a self-contained question that no restricted record bears on', () => {
+    const notice = (q: string) => retrieveForAi(snap, viewerFor('pres@x.org', channel, 'governance_finance')!.v, q).notice;
+    // Arithmetic and date sums: every figure is in the question. "30 days" and "member" alone are not a match.
+    for (const q of ['What is $270,000 minus $121,200?', 'If 8 of 10 directors vote yes, what percentage is that?', 'What date is 30 days after March 10?', 'If each member pays $283 and there are 360 members, what is the total?']) expect(notice(q)).toBe(false);
+    // A question that actually lines up with the restricted record still gets the note.
+    expect(notice('When did the board suspend a member?')).toBe(true);
+    expect(notice('Has any member been disciplined?')).toBe(true);
+  });
 });
 
 describe('the club decides what personal AI may read', () => {
@@ -229,5 +238,18 @@ describe('plain language in answers', () => {
   });
   test('section labels read as plain headings', () => {
     expect(plainSectionLabel('Bylaws', 'Board of Directors › Quorum')).toBe('Bylaws, Board of Directors, Quorum');
+  });
+});
+
+describe('selfContainedArithmetic', () => {
+  test('calculations with their figures in the question', () => {
+    expect(selfContainedArithmetic('What is $270,000 minus $121,200?')).toBe(true);
+    expect(selfContainedArithmetic('360 × 283 = ?')).toBe(true);
+    expect(selfContainedArithmetic('If 8 of 10 directors vote yes, what percentage is that?')).toBe(true);
+  });
+  test('questions about the club are not', () => {
+    expect(selfContainedArithmetic('What did the board decide about the courts?')).toBe(false);
+    expect(selfContainedArithmetic('Was the member suspended for 30 days in 2026?')).toBe(false);
+    expect(selfContainedArithmetic('What is 5?')).toBe(false);
   });
 });

@@ -88,7 +88,9 @@ export function wordsToNumber(phrase: string): number | null {
 }
 
 /** Runs of number words in a sentence, with their spans ("Twenty thousand", "five", "ninety-five thousand"). */
-export function numberWordRuns(s: string): { value: number; start: number; end: number; raw: string }[] {
+export function numberWordRuns(s0: string): { value: number; start: number; end: number; raw: string }[] {
+  // "five-point-five" reads as "five point five" (same length, so every span still points into the original).
+  const s = s0.replace(HYPHEN_POINT, (m) => m.replace(/-/g, ' '));
   const out: { value: number; start: number; end: number; raw: string }[] = [];
   const re = /[A-Za-z]+(?:-[A-Za-z]+)*/g;
   let run: { start: number; end: number; words: string[] } | null = null;
@@ -155,6 +157,7 @@ export function numberWordRuns(s: string): { value: number; start: number; end: 
   return merged.sort((a, b) => a.start - b.start);
 }
 
+const HYPHEN_POINT = /\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)-point(?:-(?:zero|oh|one|two|three|four|five|six|seven|eight|nine))+\b/gi;
 const DIGIT_WORD: Record<string, number> = { zero: 0, oh: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9 };
 const DIGIT_WORDS = String.raw`(?:zero|oh|one|two|three|four|five|six|seven|eight|nine|\d+)`;
 const POINT_AFTER = new RegExp(String.raw`^\s+point((?:\s+${DIGIT_WORDS}\b)+)(?:\s+(thousand|million|billion)\b)?`, 'i');

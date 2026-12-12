@@ -13,6 +13,7 @@ import { Badge, fmtDate, fmtDateTime, linkCls, usd } from '@/components/boardroo
 import { AttachPaper, PrintButton, RemovePaper } from '@/components/boardroom/PacketClient';
 import { ReadinessPanel } from '@/components/boardroom/PreflightPanel';
 import { visibleToVisitor } from '@/lib/boardroom/demo/visible';
+import { historicalNote } from '@/lib/boardroom/provenance';
 
 export const dynamic = 'force-dynamic';
 
@@ -352,6 +353,7 @@ export default async function Packet({ params }: { params: { id: string } }) {
                             <p className="text-sm text-[#6B675F]">{fmtDate(d.decided_on, 'long')}, {d.status}{d.tally ? `, ${tallyText(d.tally)}` : ''}</p>
                             <p className="mt-1 text-[15px]">{d.resolution}</p>
                             {src && <p className="mt-2 text-sm text-[#55534E]">From {mins ? `the ${mins.title.replace(/^Regular Board Meeting, /, '')} minutes` : 'the minutes'}: <span className="font-br-serif italic">“{src}”</span></p>}
+                            {historicalNote(d) && <p className="mt-2 text-[13px] font-semibold text-[#8A5A00]">{historicalNote(d)}</p>}
                           </li>
                         );
                       })}

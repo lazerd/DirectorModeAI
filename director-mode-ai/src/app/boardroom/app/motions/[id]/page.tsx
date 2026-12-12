@@ -6,7 +6,7 @@ import { evaluateMotion, readinessFor } from '@/lib/boardroom/motions';
 import { authoritySummary, CATEGORIES, decisionOf } from '@/lib/boardroom/preflight';
 import { canSeeNamedChoices, isMeetingMotion, legalReviewMissing, showsResult, stageNotice, voteStage, voteVisibility } from '@/lib/boardroom/voting';
 import { Badge, Card, Disclosure, FactTable, PageHead, STATUS_TONE, SummaryStrip, consentCount, fmtDate, fmtDateTime, forDecision, label, linkCls, sentence, usd } from '@/components/boardroom/kit';
-import { quorumRequired, requiredYes, thresholdLabel } from '@/lib/boardroom/rules';
+import { quorumRequired, requiredYes, thresholdLabel, yesVotesText } from '@/lib/boardroom/rules';
 import PreflightPanel, { PF_STATUS_LABEL, ReadinessPanel } from '@/components/boardroom/PreflightPanel';
 import MotionControls from '@/components/boardroom/MotionControls';
 import RoomVote from '@/components/boardroom/RoomVote';
@@ -176,7 +176,7 @@ export default async function MotionPage({ params }: { params: { id: string } })
                 </div>
                 <div className="mt-4 rounded-lg border border-[#EFE9DE] p-3 text-[15px] sm:p-4">
                   {consent ? <p>{consentCount(ev.tally.yes, ev.voters.length)}. It takes all {ev.voters.length}{s.org.state === 'CA' ? ' (Corp. Code §7211(b))' : ''}.</p>
-                    : <p><b>{ev.result.requiredYes}</b> yes vote{ev.result.requiredYes === 1 ? '' : 's'} needed{pf.threshold ? `: ${pf.threshold}` : ''}.</p>}
+                    : <p><b>{ev.result.requiredYes}</b>{yesVotesText(ev.threshold, ev.result.requiredYes).replace(/^\d+/, '')} needed{pf.threshold ? `: ${pf.threshold}` : ''}.</p>}
                   {presentShown != null && !consent && <p className="mt-1 text-[#55534E]">{presentShown} of {live ? ev.voters.length : m.result?.inOffice ?? ev.voters.length} directors present for the vote{presentAtStartShown != null && presentAtStartShown > presentShown ? ` (${presentAtStartShown - presentShown} left during the meeting)` : ''}{ev.result.quorum.required ? `; quorum is ${ev.result.quorum.required}` : ''}.</p>}
                   <p className="mt-2 flex flex-wrap items-center gap-2">{live ? 'Result so far' : 'Result'}: <Badge tone={STATUS_TONE[outcome] ?? 'amber'}>{OUTCOME_LABEL[outcome] ?? label(outcome)}</Badge></p>
                   {ev.result.notes.map((n, i) => <p key={i} className="mt-2 text-[13px] text-[#7A4F00]">{n}</p>)}
@@ -225,7 +225,7 @@ export default async function MotionPage({ params }: { params: { id: string } })
               { label: 'Decision maker', value: authority.decider, tone: unsettled ? 'red' : undefined },
               ...(qNeed ? [{ label: 'Quorum', value: `${qNeed} of ${inOffice}` }] : authority.quorum ? [{ label: 'Quorum', value: authority.quorum }] : []),
               ...(tr ? [{ label: authority.votes.some((v) => v.body === 'members') || authority.boardRole === 'recommends' ? 'Board vote (to recommend)' : 'Approval', value: sentence(thresholdLabel(tr)) }] : authority.votesNeeded ? [{ label: 'Approval', value: authority.votesNeeded }] : []),
-              ...(yesAll != null ? [{ label: perPresent ? `If all ${inOffice} attend` : 'Votes needed', value: `${yesAll} yes ${yesAll === 1 ? 'vote' : 'votes'}` }] : []),
+              ...(yesAll != null ? [{ label: perPresent ? `If all ${inOffice} attend` : 'Votes needed', value: yesVotesText(tr, yesAll) }] : []),
               ...(tr?.kind === 'unanimous_in_office' ? [{ label: 'Votes needed', value: `All ${inOffice} consent in writing` }] : []),
               ...(yesBare != null ? [{ label: `If ${numberWord(qNeed!)} attend`, value: `${yesBare} yes ${yesBare === 1 ? 'vote' : 'votes'}` }] : []),
               ...authority.votes.filter((v) => v.body === 'members').map((v) => ({ label: 'Then the members decide', value: v.rule })),

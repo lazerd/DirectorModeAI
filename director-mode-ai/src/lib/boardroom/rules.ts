@@ -195,10 +195,21 @@ export const thresholdDenominator = (t: Threshold) => DENOMINATOR[t.kind];
 
 const NONE: Tally = { yes: 0, no: 0, abstain: 0, recuse: 0 };
 
+/**
+ * "5 yes votes", or, where interested directors' votes don't count (a director's own transaction, §6.15-style),
+ * "5 yes votes from directors without a material financial interest": the votes that count are named, so the
+ * number can't be read as 5 of whoever happens to vote.
+ */
+export function yesVotesText(t: Threshold | null | undefined, n: number): string {
+  const base = `${n} yes ${n === 1 ? 'vote' : 'votes'}`;
+  return t?.kind === 'majority_in_office_excluding_interested' ? `${base} from directors without a material financial interest` : base;
+}
+
 export function explainBoardThreshold(t: Threshold, q: Quorum | null, inOffice: number, authorized = inOffice): ThresholdExplain {
   const den = DENOMINATOR[t.kind];
   const qn = q ? quorumRequired(q, inOffice, authorized) : null;
-  const eligible = `The voting directors in office (${inOffice}).${t.kind === 'majority_in_office_excluding_interested' ? ' Interested directors don’t vote.' : ''}`;
+  const interested = t.kind === 'majority_in_office_excluding_interested';
+  const eligible = `The voting directors in office (${inOffice}).${interested ? ' Directors with a material financial interest in the transaction don’t vote, and their votes never count toward approval.' : ''}`;
   const quorum = den === 'unanimous' ? 'No meeting, so no quorum: every director in office must consent in writing.'
     : qn ? `${qn} of ${inOffice} directors present.` : 'No quorum rule on file.';
   let counts: string, abstentions: string, needed: string;
@@ -210,9 +221,9 @@ export function explainBoardThreshold(t: Threshold, q: Quorum | null, inOffice: 
     needed = `${all} yes if all ${inOffice} attend${bare != null && qn !== inOffice ? `; ${bare} if only the quorum of ${qn} is present` : ''}.`;
   } else if (den === 'in_office' || den === 'authorized') {
     const n = requiredYes(t, inOffice, null, NONE, authorized);
-    counts = den === 'in_office' ? `Counted against the entire board (all ${inOffice} directors in office), present or not.` : `Counted against the authorized number of directors (${authorized}), including vacancies.`;
+    counts = den === 'in_office' ? `Counted against the entire board (all ${inOffice} directors in office), present or not${interested ? ': interested directors stay in that count of the board, but their votes never count as yes votes' : ''}.` : `Counted against the authorized number of directors (${authorized}), including vacancies.`;
     abstentions = 'Abstentions, absences and vacancies all count the same as a no.';
-    needed = `${n} yes, however many attend.`;
+    needed = interested ? `${yesVotesText(t, n)} (a majority of all ${inOffice} directors in office), however many attend.` : `${n} yes, however many attend.`;
   } else if (den === 'unanimous') {
     counts = `Counted against every director in office (${inOffice}).`;
     abstentions = 'Anything short of every director consenting, including silence, means it does not pass.';

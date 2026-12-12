@@ -3,6 +3,7 @@ import { Badge, STATUS_TONE, label } from './kit';
 import { CONFIRM_ELEMENTS, decisionOf, readinessLine, shortRef, type AuthoritySummary, type Readiness, type ReadinessItem, type VoteStep } from '@/lib/boardroom/preflight';
 import ElementsConfirm, { type ElementAnswerFn } from './ElementsConfirm';
 import BorrowingQuestions from './BorrowingQuestions';
+import FigureConfirm, { type FigureAnswerFn } from './FigureConfirm';
 import type { BorrowingFacts } from '@/lib/boardroom/borrowing';
 
 /** One vote, in full and in the same words everywhere: who votes, quorum, denominator, abstentions, votes needed. */
@@ -33,7 +34,7 @@ const PF_TONE: Record<string, string> = { eligible: 'green', additional_requirem
  * Who decides, from the one preflight record. `onAnswer` (propose form) or `motionId` + `canAnswer`
  * (saved motion) let the proposer confirm the material elements the answer rests on.
  */
-export default function PreflightPanel({ pf, onAnswer, motionId, canAnswer = false, canAccept = false, borrowing, onBorrowing }: { pf: any; onAnswer?: ElementAnswerFn; motionId?: string; canAnswer?: boolean; canAccept?: boolean; borrowing?: BorrowingFacts; onBorrowing?: (f: BorrowingFacts) => void }) {
+export default function PreflightPanel({ pf, onAnswer, onFigure, motionId, canAnswer = false, canAccept = false, borrowing, onBorrowing }: { pf: any; onAnswer?: ElementAnswerFn; onFigure?: FigureAnswerFn; motionId?: string; canAnswer?: boolean; canAccept?: boolean; borrowing?: BorrowingFacts; onBorrowing?: (f: BorrowingFacts) => void }) {
   // Who decides comes first, from the one authority record (the subject is tested before any threshold).
   const d = decisionOf(pf);
   const members = d.decider === 'members' || d.decider === 'members_maybe';
@@ -41,7 +42,8 @@ export default function PreflightPanel({ pf, onAnswer, motionId, canAnswer = fal
   const disc: { key: string; kind: string; message: string }[] = pf.discrepancies ?? [];
   const discMessages = new Set(disc.map((x) => x.message));
   // Element disputes and proposer overrides are shown with their question (ElementsConfirm).
-  const topDisc = disc.filter((x) => x.kind !== 'element' && x.kind !== 'override' && x.message !== d.reason);
+  // A figure the parser proposes a reading for is shown with its Confirm button (FigureConfirm), not as a dead end.
+  const topDisc = disc.filter((x: any) => x.kind !== 'element' && x.kind !== 'override' && !x.proposal && x.message !== d.reason);
   return (
     <div className="space-y-3 rounded-xl border border-[#E4DDD0] bg-[#FBF9F5] p-4 text-sm">
       <div className="flex items-center justify-between gap-2">
@@ -55,6 +57,7 @@ export default function PreflightPanel({ pf, onAnswer, motionId, canAnswer = fal
           <ul className="mt-1 space-y-1 text-[13px] text-[#8E3A28]">{topDisc.map((x, i) => <li key={i}>{x.message}</li>)}</ul>
         </div>
       )}
+      {pf.proposals?.length > 0 && <FigureConfirm proposals={pf.proposals} onAnswer={onFigure} motionId={motionId} editable={!!onFigure || canAnswer} />}
       {pf.kind?.reverted && pf.kind.message && <p role="status" className="rounded-md bg-[#FBF0D9] px-2.5 py-1.5 text-[13px] text-[#8A5A00]">{pf.kind.message}</p>}
       {d.provisional && <p className="text-[13px] text-[#8A5A00]">Not final: this counts the suggested elements below until they are confirmed.</p>}
       {pf.borrowing && <BorrowingQuestions check={pf.borrowing} value={borrowing} onChange={onBorrowing} motionId={motionId} editable={!!onBorrowing || canAnswer} />}

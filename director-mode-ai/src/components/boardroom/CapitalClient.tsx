@@ -2,7 +2,7 @@
 
 import { useState, type ReactNode } from 'react';
 import { MONTHS, assessmentOnlySummary, assessmentTiming, monthlyProjection, type MonthlyCheck, type MonthTiming, type PlanOption, type ReservePlan, type YearMonth, type YearRow } from '@/lib/boardroom/reserve';
-import { axisUsd, capitalSummary, fundingComparison, horizons, monthLow, niceTicks, type ComparisonRow } from '@/lib/boardroom/reserveView';
+import { axisUsd, capitalSummary, FUNDING_TO_CONFIRM, fundingComparison, horizons, monthLow, niceTicks, type ComparisonRow } from '@/lib/boardroom/reserveView';
 import { Badge, Button, Disclosure, ErrorLine, Field, T, inputCls, usd, useAct } from './ui';
 
 const d = (c: number | null | undefined) => (c == null ? '' : String(c / 100));
@@ -442,7 +442,7 @@ function Options({ plan, monthly, timing, approval, scenario }: { plan: ReserveP
       <Head n={3} title="What keeps every year-end at or above the floor?" right={<span className="text-[13px] text-[#6B675F]">{scenario}</span>} />
       <div className="space-y-4 p-4 sm:p-6">
         <p className="text-sm text-[#55534E]">Every way of paying, side by side. Each was checked by rerunning the same projection with it in place, {plan.planYear} through {last}, and month by month for the next 24 months. Options for the board to weigh, not recommendations.</p>
-        <ComparisonTable rows={rows} />
+        <ComparisonTable rows={rows} floor={plan.floor} />
         {yearEndOnly.length > 0 && (
           <div className="rounded-lg border-l-4 border-[#C9962E] bg-[#FFFBF2] px-4 py-3 text-sm sm:text-base">
             <p className="font-semibold text-[#0B1B2B]">{yearEndOnly.length === 1 ? `“${yearEndOnly[0].option}” keeps` : `${yearEndOnly.length} options keep`} every year end above the floor, but cash drops below it during the year.</p>
@@ -468,48 +468,75 @@ function Options({ plan, monthly, timing, approval, scenario }: { plan: ReserveP
   );
 }
 
-const STATUS_BADGE: Record<ComparisonRow['status'], { tone: 'green' | 'amber' | 'red'; text: string }> = {
-  within: { tone: 'green', text: 'Within floor' },
-  year_end_only: { tone: 'amber', text: 'Year-end only' },
-  below: { tone: 'red', text: 'Below floor' },
-};
+const STATUS_TONE: Record<ComparisonRow['status'], 'green' | 'amber' | 'red'> = { within: 'green', year_end_only: 'amber', below: 'red' };
 
-/** Option · Member cost · Lowest cash · Approval · Status. A table from tablet up, stacked rows on a phone. */
-function ComparisonTable({ rows }: { rows: ComparisonRow[] }) {
+/**
+ * Option · Cost per membership · Lowest annual close · Lowest cash within a month · Approval needed · Timing status.
+ * The two lows measure different things over different spans, so each has its own column and its span in the header.
+ * A table from tablet up (first column pinned if it scrolls), cards with the same fields on a phone.
+ */
+function ComparisonTable({ rows, floor: floorCents }: { rows: ComparisonRow[]; floor: number }) {
+  const h = rows[0];
+  const money = (c: number | null) => <span className={`whitespace-nowrap font-semibold ${c != null && c < floorCents ? 'text-[#8E3A28]' : ''}`}>{usd(c)}</span>;
+  const annual = (x: ComparisonRow) => <>{money(x.annualLow)}{x.annualLowYear != null && <span className="block text-[13px] text-[#6B675F]">Year-end {x.annualLowYear}</span>}</>;
+  const month = (x: ComparisonRow) => <>{money(x.monthLow)}{x.monthLowWhen && <span className="block text-[13px] text-[#6B675F]">{x.monthLowWhen}</span>}</>;
+  const approvals = (x: ComparisonRow) => (
+    <ul className="space-y-1.5">
+      {x.approvals.map((a) => (
+        <li key={a.label}>
+          <span className={a.label === FUNDING_TO_CONFIRM ? 'font-semibold text-[#7A4F00]' : ''}>{a.label}</span>
+          {a.cite && <span className="block text-[13px] text-[#6B675F]">{a.cite}</span>}
+          {a.why && <span className="block text-[13px] text-[#6B675F]">{a.why}</span>}
+        </li>
+      ))}
+    </ul>
+  );
   const status = (x: ComparisonRow) => (
     <div>
-      <Badge tone={STATUS_BADGE[x.status].tone}>{STATUS_BADGE[x.status].text}</Badge>
-      {x.status === 'year_end_only' && <p className="mt-1 text-[13px] text-[#7A4F00]">{x.statusText.replace(/^Year-end only: /, '')}</p>}
+      <Badge tone={STATUS_TONE[x.status]}>{x.statusLabel}</Badge>
+      <p className={`mt-1 text-[13px] ${x.status === 'within' ? 'text-[#2F5D45]' : 'text-[#7A4F00]'}`}>{x.statusText}</p>
+      {!x.timingResolved && <p className="mt-1 text-[13px] text-[#6B675F]">Some payment months assumed: see question 4.</p>}
     </div>
   );
+  const accent = (x: ComparisonRow) => (x.status === 'year_end_only' ? 'bg-[#FFFBF2]' : 'bg-white');
   return (
     <>
-      <div className="hidden overflow-hidden rounded-lg border border-[#EFE9DE] sm:block">
-        <table className="w-full text-left text-[15px]">
+      <div className="hidden overflow-x-auto rounded-lg border border-[#EFE9DE] md:block">
+        <table className="w-full min-w-[56rem] text-left text-[15px]">
           <thead className="bg-[#FBF9F5] text-[13px] text-[#55534E]">
-            <tr><th className="px-4 py-2.5 font-semibold">Option</th><th className="px-4 py-2.5 font-semibold">Member cost</th><th className="px-4 py-2.5 text-right font-semibold">Lowest cash{rows[0] && <span className="block font-normal">{rows[0].horizon}</span>}</th><th className="px-4 py-2.5 font-semibold">Approval</th><th className="px-4 py-2.5 font-semibold">Status</th></tr>
+            <tr>
+              <th className="sticky left-0 bg-[#FBF9F5] px-4 py-2.5 font-semibold">Option</th>
+              <th className="px-4 py-2.5 font-semibold">Cost per membership</th>
+              <th className="px-4 py-2.5 text-right font-semibold">Lowest annual close{h && <span className="block font-normal">{h.annualHorizon}</span>}</th>
+              <th className="px-4 py-2.5 text-right font-semibold">Lowest cash within a month{h && <span className="block font-normal">{h.monthHorizon}</span>}</th>
+              <th className="px-4 py-2.5 font-semibold">Approval needed</th>
+              <th className="px-4 py-2.5 font-semibold">Timing status</th>
+            </tr>
           </thead>
           <tbody>
             {rows.map((x) => (
-              <tr key={x.id} className={`border-t border-[#EFE9DE] align-top ${x.status === 'year_end_only' ? 'bg-[#FFFBF2]' : ''}`}>
-                <td className={`px-4 py-3 font-semibold text-[#0B1B2B] ${x.status === 'year_end_only' ? 'border-l-4 border-l-[#C9962E]' : 'border-l-4 border-l-transparent'}`}>{x.option}</td>
+              <tr key={x.id} className={`border-t border-[#EFE9DE] align-top ${accent(x)}`}>
+                <td className={`sticky left-0 px-4 py-3 font-semibold text-[#0B1B2B] ${accent(x)} ${x.status === 'year_end_only' ? 'border-l-4 border-l-[#C9962E]' : 'border-l-4 border-l-transparent'}`}>{x.option}</td>
                 <td className="px-4 py-3 tabular-nums">{x.memberCost}</td>
-                <td className="px-4 py-3 text-right tabular-nums"><span className={`font-semibold ${x.status !== 'within' ? 'text-[#8E3A28]' : ''}`}>{usd(x.lowestCash)}</span><span className="block text-[13px] text-[#6B675F]">{x.lowestWhen}</span></td>
-                <td className="px-4 py-3">{x.approval}{x.approvalWhy && <span className="block text-[13px] text-[#6B675F]">{x.approvalWhy}</span>}{x.approvalCite && <span className="block text-[13px] text-[#6B675F]">{x.approvalCite}</span>}</td>
+                <td className="px-4 py-3 text-right tabular-nums">{annual(x)}</td>
+                <td className="px-4 py-3 text-right tabular-nums">{month(x)}</td>
+                <td className="px-4 py-3">{approvals(x)}</td>
                 <td className="px-4 py-3">{status(x)}</td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-      <ul className="space-y-3 sm:hidden">
+      <ul className="space-y-3 md:hidden">
         {rows.map((x) => (
           <li key={x.id} className={`rounded-lg border p-4 ${x.status === 'year_end_only' ? 'border-[#F1DDB0] border-l-4 border-l-[#C9962E] bg-[#FFFBF2]' : 'border-[#EFE9DE]'}`}>
-            <div className="flex items-start justify-between gap-3"><p className="font-semibold text-[#0B1B2B]">{x.option}</p>{status(x)}</div>
-            <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-[15px]">
-              <dt className="text-[#6B675F]">Member cost</dt><dd className="tabular-nums">{x.memberCost}</dd>
-              <dt className="text-[#6B675F]">Lowest cash</dt><dd className="tabular-nums"><b>{usd(x.lowestCash)}</b> <span className="text-[13px] text-[#6B675F]">{x.lowestWhen}</span><span className="block text-[13px] text-[#6B675F]">{x.horizon}</span></dd>
-              <dt className="text-[#6B675F]">Approval</dt><dd>{x.approval}{x.approvalWhy && <span className="block text-[13px] text-[#6B675F]">{x.approvalWhy}</span>}{x.approvalCite && <span className="block text-[13px] text-[#6B675F]">{x.approvalCite}</span>}</dd>
+            <p className="font-semibold text-[#0B1B2B]">{x.option}</p>
+            <dl className="mt-2 space-y-2 text-[15px]">
+              <div><dt className="text-[13px] text-[#6B675F]">Cost per membership</dt><dd className="tabular-nums">{x.memberCost}</dd></div>
+              <div><dt className="text-[13px] text-[#6B675F]">Lowest annual close, {x.annualHorizon}</dt><dd className="tabular-nums">{annual(x)}</dd></div>
+              <div><dt className="text-[13px] text-[#6B675F]">Lowest cash within a month, {x.monthHorizon}</dt><dd className="tabular-nums">{month(x)}</dd></div>
+              <div><dt className="text-[13px] text-[#6B675F]">Approval needed</dt><dd>{approvals(x)}</dd></div>
+              <div><dt className="text-[13px] text-[#6B675F]">Timing status</dt><dd>{status(x)}</dd></div>
             </dl>
           </li>
         ))}

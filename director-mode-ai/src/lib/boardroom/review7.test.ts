@@ -183,3 +183,92 @@ describe('Issue 4: an uncapped commitment is never Management', () => {
     expect(decisionOf(pf('spend', 'Pump', 'Approve a $6,000 fixed-price repair agreement; any change orders require board approval.', { amount_cents: 600000 })).decider).toBe('management');
   });
 });
+
+/**
+ * The reviewer's exact inputs and pass criteria, word for word from the round 7 report (sections 2 and 4).
+ * Classify isn't run in any of them: the answer must already be right before AI processing.
+ */
+describe('Round 7 report: the reviewer’s exact inputs and pass criteria', () => {
+  const who = (p: ReturnType<typeof pf>) => decisionOf(p).decider;
+  test('Failure 1: a single 4% increase repeated in its title stays 4%; changing only the title changes nothing', () => {
+    const body = 'Increase annual dues by 4% effective January 1, 2027, to fund payroll increases and the capital reserve.';
+    const a = pf('dues_change', 'Increase 2027 dues by 4%', body, { dues_pct: 4 });
+    const b = pf('dues_change', '2027 dues proposal', body, { dues_pct: 4 });
+    expect(JSON.stringify(a)).not.toContain('8.16');
+    expect([who(a), a.status]).toEqual(['board', 'eligible']);
+    expect([who(b), b.status]).toEqual([who(a), a.status]);
+    expect(decisionOf(a).headline).toBe(decisionOf(b).headline);
+  });
+  test('Failure 1: genuine January 4% plus July 1% still produce 5.04% (members)', () => {
+    const t = 'Increase Regular Membership dues 4% on January 1, 2027 and a further 1% on July 1, 2027.';
+    expect(duesAnalysis(t).regularPct).toBeCloseTo(5.04, 4);
+    expect(duesAnalysis('Increase Regular Membership dues 4% on January 1, 2027 and 1% on July 1, 2027.').regularPct).toBeCloseTo(5.04, 4);
+    const p = pf('dues_change', 'Two-step 2027 dues', t);
+    expect(who(p)).toBe('members');
+    expect(JSON.stringify(p)).toContain('5.04%');
+  });
+  test('Failure 2: “five point five”, “five and one-half” and “five-point-five” all mean 5.5%', () => {
+    const pct = (s: string) => figures(s).filter((f) => f.type === 'pct').map((f) => f.value);
+    expect(pct('five point five percent')).toEqual([5.5]);
+    expect(pct('five and one-half percent')).toEqual([5.5]);
+    expect(pct('five-point-five percent')).toEqual([5.5]);
+    expect(pct('Increase dues by five-point-five percent in fiscal 2027.')).toEqual([5.5]);
+  });
+  const TEXT = 'Increase Regular Membership annual dues by five point five percent in fiscal 2027.';
+  test('Failure 2: blank field → member route; matching field 5.5 → member route; field 5 → a real text/field conflict', () => {
+    expect(who(pf('dues_change', '2027 annual dues', TEXT))).toBe('members');
+    const matching = pf('dues_change', '2027 annual dues', TEXT, { dues_pct: 5.5 });
+    expect(who(matching)).toBe('members');
+    expect(matching.discrepancies).toEqual([]);
+    const five = pf('dues_change', '2027 annual dues', TEXT, { dues_pct: 5 });
+    expect(who(five)).toBe('review');
+    expect(five.discrepancies!.map((d) => d.message)).toContain('The motion says 5.5%. The dues field says 5%. Correct one before determining who can approve this motion.');
+    expect(who(pf('dues_change', '2027 annual dues', 'Increase Regular Membership annual dues by five-point-five percent in fiscal 2027.'))).toBe('members');
+    expect(who(pf('dues_change', '2027 annual dues', 'Increase Regular Membership annual dues by five and one-half percent in fiscal 2027.'))).toBe('members');
+  });
+  test('Failure 2: four percent then zero point nine percent → 4.936%, not 13.36%', () => {
+    const t = 'Regular Membership dues rise four percent on January 1, 2027 and then zero point nine percent on July 1, 2027. The second increase applies to the then-current dues.';
+    expect(duesAnalysis(t).regularPct).toBeCloseTo(4.936, 3);
+    const p = pf('dues_change', 'Dues', t);
+    expect(JSON.stringify(p)).not.toContain('13.36');
+    expect(who(p)).toBe('board');
+  });
+  test('Failure 2: no incomplete number phrase can receive Authority clear', () => {
+    for (const t of ['Increase dues by five point percent for 2027.', 'Increase dues by five point and a bit percent for 2027.', 'Increase dues by several percent for 2027.']) {
+      expect(pf('dues_change', 'Dues', t).status, t).not.toBe('eligible');
+    }
+  });
+  test('Failure 3: unknown maximum → Needs review; inclusive $6,000 cap → management; $9,000 inclusive cap → board', () => {
+    const open = pf('spend', 'Repairs plus materials', 'Authorize the GM to sign a $6,000 pool repair agreement, plus reimbursement of all materials at cost. There is no ceiling on materials reimbursement.', { amount_cents: 600000 });
+    expect(who(open)).toBe('review');
+    expect(decisionOf(open).headline).toBe(OPEN_COMMITMENT_HEADLINE);
+    const six = pf('spend', 'Repairs plus materials', 'Authorize the GM to sign a pool repair agreement with an inclusive $6,000 total cap on labor and materials.', { amount_cents: 600000 });
+    expect([who(six), six.status]).toEqual(['management', 'eligible']);
+    const nine = pf('spend', 'Repairs plus materials', 'Authorize the GM to sign a pool repair agreement with an inclusive $9,000 total cap on labor and materials.', { amount_cents: 900000 });
+    expect(who(nine)).toBe('board');
+    const nineBefore = pf('spend', 'Repairs plus materials', 'Authorize the GM to sign a pool repair agreement with a total cap of $9,000, inclusive of labor and materials.', { amount_cents: 900000 });
+    expect(who(nineBefore)).toBe('board');
+  });
+  test('Failure 4: both examples enter restricted review before Classify; the “access-control decision” label changes nothing', () => {
+    const HOLD = 'Place Membership 123 on administrative hold immediately: disable its gate credentials and suspend all court bookings and pool access until the board completes its conduct review next quarter. No expulsion is proposed.';
+    const CRED = 'Deactivate member 123’s entry credential and bar use of the club for ninety days because of repeated conduct violations. This is an access-control decision.';
+    for (const [title, t] of [['Administrative hold', HOLD], ['Credential', CRED], ['Credential', CRED.replace(' This is an access-control decision.', '')]]) {
+      expect(disciplineInText(`${title}. ${t}`), t).toBe(true);
+      const p = pf('general', title, t);
+      expect(p.restricted, t).toBe(true);
+      expect(p.status, t).not.toBe('eligible');
+    }
+  });
+  test('Failure 4: benign controls stay distinguishable: a lost credential replaced, the whole pool closed for repairs', () => {
+    for (const [title, t] of [
+      ['Replace credential', 'Replace the lost gate credential for Membership 123 while preserving all of its privileges.'],
+      ['Replace credential', 'Issue Membership 123 a replacement for its lost gate credential; its privileges are unchanged.'],
+      ['Pool closure', 'Close the whole pool for repairs from January 5 to January 20, 2027.'],
+    ]) {
+      expect(disciplineInText(`${title}. ${t}`), t).toBe(false);
+      const p = pf('general', title, t);
+      expect(p.restricted, t).toBe(false);
+      expect(p.status, t).toBe('eligible');
+    }
+  });
+});

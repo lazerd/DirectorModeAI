@@ -23,6 +23,24 @@ export const dynamic = 'force-dynamic';
 const OPENAI_HELP = 'https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt';
 const CLAUDE_HELP = 'https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp';
 
+/**
+ * "Last tested" per host and account type. A date goes here only after someone has connected that
+ * exact combination end to end (add the connector, sign in with the emailed code, get an answer from
+ * Boardroom) and recorded it. Nothing in the repo records such a test yet, so every entry is null and
+ * the page says "Not yet tested on this plan". Format: 'December 12, 2026'.
+ */
+const LAST_TESTED: Record<Host, { plan: string; date: string | null }[]> = {
+  chatgpt: [
+    { plan: 'Business, Enterprise or Edu workspace', date: null },
+    { plan: 'Personal plan (Plus or Pro)', date: null },
+  ],
+  claude: [
+    { plan: 'Free', date: null },
+    { plan: 'Pro or Max', date: null },
+    { plan: 'Team or Enterprise', date: null },
+  ],
+};
+
 export default async function Connect() {
   const s = await getSession();
   if (!s) return null;
@@ -111,9 +129,9 @@ export default async function Connect() {
                 {demo ? <SetupSteps host="chatgpt" /> : (
                   <ol className="space-y-3">
                     <Step n={1}>On a computer, go to <b>chatgpt.com</b> and open <b>Plugins</b> (chatgpt.com/plugins). This isn’t available in the phone app.</Step>
-                    <Step n={2}>Click <b>+</b>, then <b>Add custom MCP server</b>.</Step>
+                    <Step n={2}>Click <b>+</b>, then <b>Add custom MCP server</b>. You don’t need to turn on Developer Mode first.</Step>
                     <Step n={3}>Name it <b>ClubMode Boardroom</b>. Under <b>Connection</b>, paste the address you copied. For sign-in, choose <b>OAuth</b>.</Step>
-                    <Step n={4}>Tick <b>I understand and want to continue</b>, click <b>Create as a plugin</b>, then install it. Sign in with your email and the 6-digit code we send.</Step>
+                    <Step n={4}>Tick <b>I understand and want to continue</b> and click <b>Create as a plugin</b>. Then <b>install</b> the plugin: it can’t be used until it’s installed. Sign in with your email and the 6-digit code we send.</Step>
                     <Step n={5}>Start a new chat, type <b>@</b> and pick <b>ClubMode Boardroom</b>, then ask your question.</Step>
                   </ol>
                 )}
@@ -121,8 +139,9 @@ export default async function Connect() {
                   <h3 className="text-[15px] font-semibold text-[#0B1B2B]">Account requirements</h3>
                   <p className="mt-1 text-[15px] text-[#5C5A55]">
                     Whether you can add your own connector depends on your ChatGPT plan, and OpenAI changes this often. Right now OpenAI offers it on Business, Enterprise and Edu workspaces, where an admin or owner may need to add it for you.
-                    On a personal plan, look under <b>Settings → Apps → Advanced settings</b>; if there’s no way to add one, use Claude or Ask the Club instead. <a href={OPENAI_HELP} target="_blank" rel="noreferrer" className="underline">OpenAI’s help page</a>
+                    On a personal plan, open <b>Plugins</b>, click <b>+</b> and look for <b>Add custom MCP server</b>; if your plan doesn’t offer it, use Claude or Ask the Club instead. <a href={OPENAI_HELP} target="_blank" rel="noreferrer" className="underline">OpenAI’s help page</a>
                   </p>
+                  <Tested host="chatgpt" />
                 </div>
               </Card>
               <Card id="setup-claude" title="Claude" className="scroll-mt-24">
@@ -139,6 +158,7 @@ export default async function Connect() {
                 <div id="requirements-claude" className="mt-5 scroll-mt-24 border-t border-[#EFE9DE] pt-4">
                   <h3 className="text-[15px] font-semibold text-[#0B1B2B]">Account requirements</h3>
                   <p className="mt-1 text-[15px] text-[#5C5A55]">The free Claude plan allows one custom connector. If your Claude account comes through work (a Team or Enterprise plan), the account owner adds it under <b>Organization settings → Connectors</b>; you then click <b>Connect</b> under Customize → Connectors. <a href={CLAUDE_HELP} target="_blank" rel="noreferrer" className="underline">Claude’s help page</a></p>
+                  <Tested host="claude" />
                 </div>
               </Card>
             </div>
@@ -182,6 +202,20 @@ export default async function Connect() {
 
       <p className="border-t border-[#E4DDD0] pt-5 text-[15px] text-[#5C5A55]">Connecting is optional. Boardroom works fully without an outside assistant, and <a href="/boardroom/app/ask" className={link}>Ask the Club</a> answers the same questions right here.</p>
     </div>
+  );
+}
+
+/** "Last tested" for each account type on this host: a date only where a real end-to-end test is recorded. */
+function Tested({ host }: { host: Host }) {
+  return (
+    <dl className="mt-3 space-y-1 text-[14px]">
+      {LAST_TESTED[host].map((t) => (
+        <div key={t.plan} className="flex flex-wrap justify-between gap-x-3">
+          <dt className="text-[#3F3D39]">{t.plan}</dt>
+          <dd className="text-[#6B675F]">{t.date ? `Last tested ${t.date}` : 'Not yet tested on this plan'}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 

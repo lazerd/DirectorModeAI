@@ -4,6 +4,7 @@ import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { groupInForce, sourceSentence, type Dec } from '@/lib/boardroom/inForce';
 import { PageHead, fmtDate, usd } from '@/components/boardroom/kit';
 import { DecisionTabs } from '../tabs';
+import { historicalNote } from '@/lib/boardroom/provenance';
 
 export const dynamic = 'force-dynamic';
 
@@ -71,6 +72,7 @@ export default async function InForce() {
                       <p className="mt-2 text-base">{d.resolution}</p>
                       {why && <p className="mt-1 text-sm text-[#5C5A55]"><b>Why:</b> {why}</p>}
                       {src && <p className="mt-2 text-sm text-[#5C5A55]">From the {src.from}: <span className="font-br-serif italic">“{src.text}”</span></p>}
+                      {historicalNote(d as any) && <p className="mt-2 inline-flex rounded bg-[#FBF0D9] px-2 py-0.5 text-[13px] font-semibold text-[#8A5A00]">{historicalNote(d as any)}</p>}
                       {replaced.length > 0 && (
                         <div className="mt-3 rounded-lg bg-[#FBF9F5] px-4 py-3 text-sm">
                           <p className="font-semibold text-[#5C5A55]">What it replaced</p>

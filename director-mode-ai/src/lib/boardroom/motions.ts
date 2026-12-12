@@ -10,9 +10,8 @@ import { currentDemoVisitor } from './demo/visitor';
 import { visibleToVisitor } from './demo/visible';
 import { capitalSnapshot } from './brief';
 import { motionTiming } from './reserveTiming';
-import { cleanAi, cleanAnswers, cleanCategorySource, motionSubject, wordingKey } from './elements';
-import { cleanAiNumbers } from './numbers';
-import { cleanBorrowing } from './borrowing';
+import { disciplineInText, motionSubject } from './elements';
+import { gateTransition, preflightInputFromMotion, type Transition } from './gate';
 
 /**
  * Motions and votes. The rules engine decides; this file moves the records:
@@ -41,10 +40,23 @@ export async function preflightFor(orgId: string, m: { id?: string; category: st
   const [rules, voters, org] = await Promise.all([orgRules(orgId), votingDirectors(orgId), orgInfo(orgId)]);
   const motionId = m.id ?? m.params?.motion_id;
   const { data: rec } = motionId ? await getSupabaseAdmin().from('br_recusals').select('person_id').eq('motion_id', motionId) : { data: [] as any[] };
-  // Material elements: the proposer's answers, and the AI's suggestions only if they were made for this exact wording.
-  const fresh = !!m.params?.ai_for && m.params.ai_for === wordingKey(m.title, m.body);
-  const ai = fresh ? cleanAi(m.params.ai_elements) : null;
-  return runPreflight({ category: m.category as Category, amount_cents: m.amount_cents, dues_pct: m.params?.dues_pct ?? null, method: m.method as Method, inOffice: voters.length, interested: rec?.length ?? 0, state: org.state, entity_form: org.entity_form ?? undefined, subject: motionSubject(m.title, m.body), title: m.title ?? null, elements: cleanAnswers(m.params?.elements), aiElements: ai, directorNames: voters.map((v: any) => v.name).filter(Boolean), borrowing: cleanBorrowing(m.params?.borrowing), categorySource: cleanCategorySource(m.params?.category_source), aiNumbers: fresh ? cleanAiNumbers(m.params?.ai_numbers) : null }, rules);
+  // The motion as stored (gate.ts): the AI's suggestions only for this exact wording, confirmations only for the wording they were made on.
+  return runPreflight(preflightInputFromMotion(m, { inOffice: voters.length, interested: rec?.length ?? 0, state: org.state, entity_form: org.entity_form, directorNames: voters.map((v: any) => v.name).filter(Boolean) }), rules);
+}
+
+/** Unresolved facts that stop a transition, with each one kept for the caller. */
+export class UnresolvedError extends Error {
+  constructor(message: string, public blockers: string[]) { super(message); }
+}
+/**
+ * The gate every transition goes through (open voting, a vote recorded at a meeting, a written consent
+ * completing, an outcome recorded): a fresh server-side preflight of the motion as stored, never the
+ * browser's copy. Throws with every unresolved fact, in plain words, when anything is still open.
+ */
+export function assertResolved(t: Transition, pf: Preflight, motion: { status?: string | null; restricted?: boolean | null }) {
+  const g = gateTransition(t, pf, motion);
+  if (!g.ok) throw new UnresolvedError(g.message!, g.blockers);
+  return g;
 }
 
 type Side = { tally: Tally; voted: Set<string>; choices: Map<string, string> };
@@ -167,6 +179,8 @@ export async function castVote(s: Session, motionId: string, choice: string, ver
   if (m.closes_at && new Date(m.closes_at) < new Date() && !isMeetingMotion(m)) throw new Error('The voting window has ended.');
   const voters = await votingDirectors(s.org.id);
   if (!voters.some((v) => v.id === s.person.id)) throw new Error('Only voting directors in office can vote.');
+  // A signed consent or a ballot is binding: only on an interpretation that is resolved now (recomputed here).
+  if (m.method === 'written_consent' || m.method === 'secret_ballot') assertResolved(m.method === 'written_consent' ? 'consent' : 'ballot', await preflightFor(s.org.id, m), m);
   const now = new Date().toISOString();
   let duplicate = false;
 
@@ -196,7 +210,7 @@ export async function castVote(s: Session, motionId: string, choice: string, ver
   const ev = await evaluateMotion(m, false);
   // Only written consent closes itself (the moment it is unanimous, or once anyone declines).
   // A vote tied to a meeting is decided at the meeting: the secretary records the result there.
-  if (m.method === 'written_consent' && !legalReviewMissing(ev.pf, m.params) && (ev.result.outcome === 'carried' || (ev.result.outcome === 'failed' && !ev.result.canStillPass))) await closeMotion(s, m.id, false);
+  if (m.method === 'written_consent' && !legalReviewMissing(ev.pf, m.params) && gateTransition('close', ev.pf, m).ok && (ev.result.outcome === 'carried' || (ev.result.outcome === 'failed' && !ev.result.canStillPass))) await closeMotion(s, m.id, false);
   return { ...ev, duplicate, advance: isMeetingMotion(m) && m.method !== 'secret_ballot' };
 }
 
@@ -216,6 +230,8 @@ export async function closeMotion(s: Session, motionId: string, force = true, op
     throw new Error('Record the vote taken at the meeting: confirm each present director’s vote on the final text. Advance indications don’t decide the motion.');
   }
   const ev = await evaluateMotion(m, true);
+  // The interpretation the result rests on is recomputed now, from the stored motion: never the browser's copy.
+  assertResolved('close', ev.pf, m);
   const lr = legalReviewMissing(ev.pf, m.params);
   if (lr) throw new Error(lr);
   if (ev.result.outcome === 'review_required') throw new Error(`This needs review before a binding result can be recorded. ${ev.result.notes.join(' ')}`);
@@ -283,12 +299,15 @@ export async function recordRoomVote(s: Session, b: any) {
     if (!b.meeting_id) throw new Error('Pick the meeting where the vote was taken.');
     if (!String(b.title ?? '').trim() || !String(b.body ?? '').trim()) throw new Error('Give the motion a short name and the resolution as it was read.');
     const category = b.category || 'general';
-    if (mustBeRestricted(category) || category === 'bylaw_amendment') throw new Error('Create this motion first (Propose a motion) and record the required legal review, then record the vote on it.');
+    // Discipline by kind or by wording ("Suspend member John Doe" from the floor) needs its restricted workflow first.
+    if (mustBeRestricted(category) || category === 'bylaw_amendment' || disciplineInText(motionSubject(b.title, b.body))) throw new Error('Create this motion first (Propose a motion) and record the required legal review, then record the vote on it.');
     const { data: prior } = b.request_id ? await db.from('br_motions').select('id, status, result').eq('org_id', s.org.id).eq('result->>request_id', String(b.request_id)).maybeSingle() : { data: null };
     if (prior) return { id: prior.id, status: prior.status, result: prior.result, duplicate: true };
     const method = b.method === 'secret_ballot' ? 'secret_ballot' : 'roll_call';
     const amount = b.amount === '' || b.amount == null ? null : Math.round(Number(String(b.amount).replace(/[$,]/g, '')) * 100);
-    const pf = await preflightFor(s.org.id, { category, amount_cents: amount, params: {}, method });
+    // The motion as read in the room, title and wording included: the same preflight as a proposed motion.
+    const pf = await preflightFor(s.org.id, { category, amount_cents: amount, params: {}, method, title: String(b.title).slice(0, 200), body: String(b.body).slice(0, 5000) });
+    assertResolved('record_floor', pf, { restricted: !!b.restricted && s.can.restricted });
     const { data, error } = await db.from('br_motions').insert({
       org_id: s.org.id, meeting_id: b.meeting_id, title: String(b.title).slice(0, 200), body: String(b.body).slice(0, 5000), category,
       amount_cents: amount, method, status: 'draft', preflight: pf, params: { from_floor: true }, restricted: !!b.restricted && s.can.restricted,
@@ -302,7 +321,10 @@ export async function recordRoomVote(s: Session, b: any) {
   if (!mt) throw new Error('That meeting isn’t on this board’s calendar.');
   const gate = canRecordOutcome(m, mt);
   if (!gate.ok) throw new Error(gate.reason!);
-  const lr = legalReviewMissing(await preflightFor(s.org.id, m), m.params);
+  // Before anything is written: the interpretation must be resolved now, recomputed from the stored motion.
+  const pfNow = await preflightFor(s.org.id, m);
+  assertResolved('record_room', pfNow, m);
+  const lr = legalReviewMissing(pfNow, m.params);
   if (lr) throw new Error(lr);
 
   const choices: Record<string, string> = b.choices ?? {};

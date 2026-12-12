@@ -105,7 +105,7 @@ export default function MotionControls({ motion, canVote, myChoice, canManage, c
               <Field label="Motion text"><textarea rows={4} className={inputCls} value={ed.body} onChange={(e) => setEd({ ...ed, body: e.target.value })} /></Field>
               <Field label="Amount ($)"><input className={inputCls} value={ed.amount} onChange={(e) => setEd({ ...ed, amount: e.target.value })} /></Field>
               <p className="text-[13px] text-[#7A4F00]">Saving creates version {motion.version + 1}. {consent ? 'Consents already given stay as history, and every director consents again to the new text.' : 'Advance indications on earlier text stay as history only. The vote is taken on the final version.'}</p>
-              <Button busy={busy === 'motion_amend'} onClick={async () => { if (await run('motion_amend', { id: motion.id, ...ed })) setEditing(false); }}>Save new version</Button>
+              <Button busy={busy === 'motion_amend'} onClick={async () => { const r = await run('motion_amend', { id: motion.id, ...ed }); if (r) { setEditing(false); setNudged(r.paused ? 'Voting is paused and the motion is back in draft: the new wording leaves something unresolved (see “Who decides”). Resolve it, then open voting again.' : null); } }}>Save new version</Button>
             </div>
           )}
           <ErrorLine error={error} />

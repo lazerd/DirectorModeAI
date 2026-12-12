@@ -40,7 +40,15 @@ export default function NewMotion({ meetings, canRestricted }: { meetings: { id:
   // wording is gone the preflight withdraws it and the form puts the earlier kind back (see the effect below).
   const [catSource, setCatSource] = useState<CategorySource>({ by: 'user', category: 'general' });
   const [kindNote, setKindNote] = useState<string | null>(null);
-  const elementBody = { elements: answers, ai_elements: aiFresh?.elements ?? [], ai_for: aiFresh?.for ?? null, ai_numbers: aiFresh?.numbers ?? null, borrowing, category_source: catSource };
+  // Confirmed readings of figures ("Total: 4 × $2,000 = $8,000"), each tied to the wording it was confirmed on.
+  // The server keeps one only for that exact wording and records who confirmed it and when.
+  const [figures, setFigures] = useState<Record<string, { basis: string }>>({});
+  const onFigure = (key: string, answer: 'confirm' | 'clear') => setFigures((x) => {
+    const n = { ...x };
+    if (answer === 'clear') delete n[key]; else n[key] = { basis: motionSubject(f.title, f.body) };
+    return n;
+  });
+  const elementBody = { elements: answers, ai_elements: aiFresh?.elements ?? [], ai_for: aiFresh?.for ?? null, ai_numbers: aiFresh?.numbers ?? null, borrowing, category_source: catSource, figures };
   // When Classify reads a different figure than one already entered, the entry is kept and the difference shown.
   const [aiNote, setAiNote] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -57,7 +65,7 @@ export default function NewMotion({ meetings, canRestricted }: { meetings: { id:
     const t = setTimeout(() => { act('motion_preflight', { ...f, ...elementBody }).then(setPf).catch(() => setPf(null)); }, 350);
     return () => clearTimeout(t);
     // The wording matters too (it suggests material elements), and so do the proposer's answers.
-  }, [open, f.category, f.amount, f.dues_pct, f.method, f.title, f.body, JSON.stringify(answers), JSON.stringify(borrowing), JSON.stringify(catSource), aiFresh?.for, aiFresh?.elements.join(','), JSON.stringify(aiFresh?.numbers ?? null)]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open, f.category, f.amount, f.dues_pct, f.method, f.title, f.body, JSON.stringify(answers), JSON.stringify(figures), JSON.stringify(borrowing), JSON.stringify(catSource), aiFresh?.for, aiFresh?.elements.join(','), JSON.stringify(aiFresh?.numbers ?? null)]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The kind Classify chose no longer has its wording: put back the kind chosen before, and say why.
   useEffect(() => {
@@ -123,7 +131,7 @@ export default function NewMotion({ meetings, canRestricted }: { meetings: { id:
         </div>
         <div className="lg:col-span-2">
           <p className="mb-2 text-[13px] font-semibold text-[#6B675F]">Who decides this</p>
-          {pf ? <PreflightPanel pf={pf} onAnswer={onAnswer} borrowing={borrowing} onBorrowing={setBorrowing} /> : <p className="text-sm text-[#6B675F]">Checking the bylaws…</p>}
+          {pf ? <PreflightPanel pf={pf} onAnswer={onAnswer} onFigure={onFigure} borrowing={borrowing} onBorrowing={setBorrowing} /> : <p className="text-sm text-[#6B675F]">Checking the bylaws…</p>}
         </div>
       </div>
     </Card>
