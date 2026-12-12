@@ -23,10 +23,10 @@ export function LegalPage({ title, intro, children }: { title: string; intro: Re
       </header>
       <main className="mx-auto max-w-3xl px-6 py-14">
         <h1 className="font-br-serif text-4xl font-semibold">{title}</h1>
-        <p className="mt-2 text-sm text-[#7A766C]">Last updated {LEGAL_UPDATED}</p>
+        <p className="mt-2 text-sm text-[#6B675F]">Last updated {LEGAL_UPDATED}</p>
         <div className="mt-6 text-lg leading-relaxed text-[#3A3833]">{intro}</div>
         <div className="mt-4">{children}</div>
-        <p className="mt-14 border-t border-[#E4DDD0] pt-6 text-sm text-[#7A766C]">
+        <p className="mt-14 border-t border-[#E4DDD0] pt-6 text-sm text-[#6B675F]">
           Questions: <a href={`mailto:${LEGAL_CONTACT}`} className="underline">{LEGAL_CONTACT}</a>. These pages cover ClubMode Boardroom. ClubMode’s other products have their own <Link href="/privacy" className="underline">privacy policy</Link> and <Link href="/terms" className="underline">terms</Link>.
         </p>
       </main>

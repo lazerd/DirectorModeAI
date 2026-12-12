@@ -78,7 +78,7 @@ export default function NewMotion({ meetings, canRestricted }: { meetings: { id:
 
   if (!open) return <Button onClick={() => setOpen(true)}>+ Propose a motion</Button>;
   return (
-    <Card title="Propose a motion" action={<button onClick={() => setOpen(false)} className="text-sm text-[#7A766C]">Cancel</button>}>
+    <Card title="Propose a motion" action={<button onClick={() => setOpen(false)} className="inline-flex min-h-[44px] items-center px-2 text-sm font-semibold text-[#55534E] hover:text-[#0B1B2B]">Cancel</button>}>
       <div className="grid gap-6 lg:grid-cols-5">
         <div className="space-y-4 lg:col-span-3">
           <Field label="Kind of action" hint="Choose this first. Some kinds, like member discipline, are executive session from the start."><select className={inputCls} value={f.category} onChange={(e) => setCategory(e.target.value)}>{CATEGORIES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>
@@ -87,9 +87,9 @@ export default function NewMotion({ meetings, canRestricted }: { meetings: { id:
           <Field label="Motion text" hint="Write it the way it should appear in the minutes: “Authorize the General Manager to…”"><textarea className={inputCls} rows={4} value={f.body} onChange={(e) => set('body', e.target.value)} /></Field>
           <div className="flex items-center gap-3">
             <Button kind="secondary" onClick={suggest} busy={busy === 'suggest'} disabled={(!f.title && !f.body) || locked || f.restricted}>Classify with AI</Button>
-            {hint && <span className="text-xs text-[#5C5A55]">{hint}</span>}
+            {hint && <span className="text-[13px] text-[#5C5A55]">{hint}</span>}
           </div>
-          {aiNote && <p className="rounded-lg bg-[#FBF0D9] px-3 py-2 text-xs text-[#8A5A00]">{aiNote}</p>}
+          {aiNote && <p className="rounded-lg bg-[#FBF0D9] px-3 py-2 text-[13px] text-[#8A5A00]">{aiNote}</p>}
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="How the board votes"><select className={inputCls} value={f.method} onChange={(e) => set('method', e.target.value)}>{METHODS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>
             <Field label="Amount ($)"><input className={inputCls} value={f.amount} onChange={(e) => set('amount', e.target.value)} placeholder="121200" inputMode="decimal" /></Field>
@@ -102,8 +102,8 @@ export default function NewMotion({ meetings, canRestricted }: { meetings: { id:
           <Button onClick={save} busy={busy === 'save'} disabled={!f.title || !f.body || (locked && !canRestricted)}>Save as draft</Button>
         </div>
         <div className="lg:col-span-2">
-          <p className="mb-2 text-xs font-semibold text-[#6B675F]">Who decides this</p>
-          {pf ? <PreflightPanel pf={pf} onAnswer={onAnswer} borrowing={borrowing} onBorrowing={setBorrowing} /> : <p className="text-sm text-[#7A766C]">Checking the bylaws…</p>}
+          <p className="mb-2 text-[13px] font-semibold text-[#6B675F]">Who decides this</p>
+          {pf ? <PreflightPanel pf={pf} onAnswer={onAnswer} borrowing={borrowing} onBorrowing={setBorrowing} /> : <p className="text-sm text-[#6B675F]">Checking the bylaws…</p>}
         </div>
       </div>
     </Card>

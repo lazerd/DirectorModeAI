@@ -39,36 +39,36 @@ export default async function InForce() {
 
   return (
     <div className="space-y-6">
-      <PageHead eyebrow="Institutional memory" title="What’s in force now" />
+      <PageHead eyebrow="Institutional memory" title="In force now" />
       <DecisionTabs active="in_force" />
-      <p className="max-w-3xl text-[#5C5A55]">The board’s standing decisions, by topic. Each shows the decision that set it, anything it replaced, and the sentence in the approved minutes that records it. Decisions that were later replaced appear only as history under the one that replaced them.</p>
+      <p className="max-w-3xl text-base text-[#55534E]">The board’s standing decisions, by topic. Each shows the decision that set it, anything it replaced, and the sentence in the approved minutes that records it. Decisions that were later replaced appear only as history under the one that replaced them.</p>
 
       {groups.length === 0 ? (
-        <p className="rounded-lg border border-dashed border-[#DCD4C5] bg-[#FBF9F5] px-4 py-6 text-center text-sm text-[#7A766C]">Nothing in the decision log yet. Once the secretary records decisions, the ones in force show up here by topic.</p>
+        <p className="rounded-lg border border-dashed border-[#DCD4C5] bg-[#FBF9F5] px-4 py-6 text-center text-sm text-[#6B675F]">Nothing in the decision log yet. Once the secretary records decisions, the ones in force show up here by topic.</p>
       ) : (
         <>
           <nav aria-label="Topics" className="flex flex-wrap gap-2">
-            {groups.map((g) => <a key={g.key} href={`#${g.key}`} className="rounded-full bg-white px-3 py-1.5 text-sm font-semibold ring-1 ring-[#E4DDD0] hover:ring-[#B08D57]">{g.label}</a>)}
+            {groups.map((g) => <a key={g.key} href={`#${g.key}`} className="inline-flex min-h-[44px] items-center rounded-full bg-white px-4 text-sm font-semibold ring-1 ring-[#E4DDD0] hover:ring-[#B08D57] sm:min-h-[36px]">{g.label}</a>)}
           </nav>
           {groups.map((g) => (
             <section key={g.key} id={g.key} aria-labelledby={`h-${g.key}`} className="rounded-xl border border-[#E4DDD0] bg-white">
-              <div className="border-b border-[#EFE9DE] px-5 py-4">
+              <div className="border-b border-[#EFE9DE] px-4 py-4 sm:px-6">
                 <h2 id={`h-${g.key}`} className="font-br-serif text-xl font-semibold">{g.label}</h2>
-                <p className="text-sm text-[#7A766C]">{ASKS[g.key]}</p>
+                <p className="text-sm text-[#6B675F]">{ASKS[g.key]}</p>
               </div>
               <ul className="divide-y divide-[#EFE9DE]">
-                {g.items.length === 0 && <li className="px-5 py-4 text-sm text-[#7A766C]">No decision in force on this topic.</li>}
+                {g.items.length === 0 && <li className="px-4 py-4 sm:px-6 text-sm text-[#6B675F]">No decision in force on this topic.</li>}
                 {g.items.map(({ d, replaced }) => {
                   const src = source(d);
                   const origin = replaced.length ? replaced[replaced.length - 1] : null;
                   const why = d.rationale || origin?.rationale;
                   return (
-                    <li key={d.id} className="px-5 py-5">
+                    <li key={d.id} className="px-4 py-5 sm:px-6">
                       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-                        <Link href={`/boardroom/app/decisions#${d.id}`} className="font-br-serif text-lg font-semibold hover:underline">{d.title}</Link>
-                        <span className="text-sm text-[#7A766C]">Since {fmtDate(d.decided_on, 'long')}{tally(d.tally) ? `, voted ${tally(d.tally)}` : ''}{d.amount_cents ? `, ${usd(d.amount_cents)}` : ''}</span>
+                        <Link href={`/boardroom/app/decisions#${d.id}`} className="font-br-serif text-xl font-semibold hover:underline">{d.title}</Link>
+                        <span className="text-sm text-[#6B675F]">Since {fmtDate(d.decided_on, 'long')}{tally(d.tally) ? `, voted ${tally(d.tally)}` : ''}{d.amount_cents ? `, ${usd(d.amount_cents)}` : ''}</span>
                       </div>
-                      <p className="mt-1.5 text-[15px]">{d.resolution}</p>
+                      <p className="mt-2 text-base">{d.resolution}</p>
                       {why && <p className="mt-1 text-sm text-[#5C5A55]"><b>Why:</b> {why}</p>}
                       {src && <p className="mt-2 text-sm text-[#5C5A55]">From the {src.from}: <span className="font-br-serif italic">“{src.text}”</span></p>}
                       {replaced.length > 0 && (
@@ -77,7 +77,7 @@ export default async function InForce() {
                           <ol className="mt-1 space-y-1">
                             {replaced.map((r) => (
                               <li key={r.id} className="text-[#5C5A55]">
-                                <Link href={`/boardroom/app/decisions#${r.id}`} className="underline">{r.title}</Link>, {fmtDate(r.decided_on, 'long')}{tally(r.tally) ? `, voted ${tally(r.tally)}` : ''}. <span className="text-[#7A766C]">{r.resolution}</span>
+                                <Link href={`/boardroom/app/decisions#${r.id}`} className="underline">{r.title}</Link>, {fmtDate(r.decided_on, 'long')}{tally(r.tally) ? `, voted ${tally(r.tally)}` : ''}. <span className="text-[#6B675F]">{r.resolution}</span>
                               </li>
                             ))}
                           </ol>
@@ -88,7 +88,7 @@ export default async function InForce() {
                 })}
               </ul>
               {g.declined.length > 0 && (
-                <div className="border-t border-[#EFE9DE] px-5 py-4 text-sm text-[#5C5A55]">
+                <div className="border-t border-[#EFE9DE] px-4 py-4 sm:px-6 text-sm text-[#5C5A55]">
                   <p className="font-semibold">Considered and turned down</p>
                   <ul className="mt-1 space-y-1">
                     {g.declined.map((d) => <li key={d.id}><Link href={`/boardroom/app/decisions#${d.id}`} className="underline">{d.title}</Link>, {fmtDate(d.decided_on, 'long')}{tally(d.tally) ? `, ${tally(d.tally)}` : ''}{d.rationale ? `. ${d.rationale}` : ''}</li>)}

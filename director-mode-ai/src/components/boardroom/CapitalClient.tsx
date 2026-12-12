@@ -1,8 +1,9 @@
 'use client';
 
 import { useState, type ReactNode } from 'react';
-import { MONTHS, assessmentOnlySummary, assessmentTiming, monthlyProjection, type MonthlyCheck, type MonthTiming, type PlanOption, type ReservePlan, type YearRow } from '@/lib/boardroom/reserve';
-import { Button, ErrorLine, Field, inputCls, usd, useAct } from './ui';
+import { MONTHS, assessmentOnlySummary, assessmentTiming, monthlyProjection, type MonthlyCheck, type MonthTiming, type PlanOption, type ReservePlan, type YearMonth, type YearRow } from '@/lib/boardroom/reserve';
+import { axisUsd, capitalSummary, fundingComparison, horizons, monthLow, niceTicks, type ComparisonRow } from '@/lib/boardroom/reserveView';
+import { Badge, Button, Disclosure, ErrorLine, Field, T, inputCls, usd, useAct } from './ui';
 
 const d = (c: number | null | undefined) => (c == null ? '' : String(c / 100));
 
@@ -20,14 +21,20 @@ export type Approval = { assessment: string | null; borrowing: string | null };
 const ASSESSMENT_FALLBACK = 'Check the bylaws first: no rule on assessments is on file, and many clubs need a member vote for one.';
 type Settings = { reserve_cents: number; committed_cents: number; floor_cents: number; annual_contribution_cents: number; inflation_pct: number; interest_pct: number };
 const monthValue = (m?: { year: number; month: number } | null) => (m ? `${m.year}-${String(m.month).padStart(2, '0')}` : '');
+const parseMonth = (v: string): YearMonth | null => { const x = /^(\d{4})-(\d{2})$/.exec(v); return x ? { year: Number(x[1]), month: Number(x[2]) } : null; };
+
+/** Series colours: navy is the saved plan, gold the proposed scenario (only in Compare). */
+const NAVY = '#0B1B2B';
+const GOLD = '#B08D57';
+const BELOW = '#C98A7B';
+type View = 'saved' | 'quote' | 'compare';
 
 /**
- * The whole Capital & Reserves screen for one scenario at a time. "Saved plan" is the club's
- * settings and components; "With this quote" reruns the same projection with the quote in it.
- * The toggle switches every tile, the chart and every table together, so the page never shows
- * two scenarios side by side unlabelled. Question 1's quote result ("If you paid this quote today")
- * only shows under "With this quote"; the saved plan has no quote in it. The quote's payment month and
- * year travel inside the plan (reserve.ts), so the year-end table, chart, tiles and months all agree.
+ * The whole Capital & reserves screen. "Saved plan" is the club's settings and components; "With quote"
+ * reruns the same projection with the quote in it; "Compare" draws both on the chart (navy saved, gold
+ * proposed) while the cards and tables show the quote. The control switches every card, the chart and
+ * every table together, so the page never mixes scenarios unlabelled. The quote's payment month and
+ * year travel inside the plan (reserve.ts), so the year-end table, chart, cards and months all agree.
  *  1. Can we afford this one project today?
  *  2. Can we afford everything planned over the next 5 years?
  *  3. What keeps every year-end at or above the floor?
@@ -38,14 +45,18 @@ export function CapitalPlanner({ plan: base, components, defaultQuote, settings,
   const firstGuess = guess(components, defaultQuote);
   const [f, setF] = useState({ quote: String(defaultQuote / 100), months: '12', component_id: firstGuess, pay_month: monthValue(defaultPayMonth ?? (firstGuess ? known[firstGuess] : null)) });
   const [r, setR] = useState<any>(null);
-  const [view, setView] = useState<'saved' | 'quote'>('saved');
+  const [view, setView] = useState<View>('saved');
   const [assessmentMonth, setAssessmentMonth] = useState(1);
-  const withQuote = view === 'quote' && !!r?.plan;
+  const hasQuote = !!r?.plan;
+  const withQuote = view !== 'saved' && hasQuote;
+  const comparing = view === 'compare' && hasQuote;
   const plan: ReservePlan = withQuote ? r.plan : base;
   const qCents = Math.round(Number(f.quote.replace(/[$,]/g, '')) * 100) || 0;
   const quoteName = r?.plan?.quoteComponent ? `for ${r.plan.quoteComponent}` : 'as new work';
   const paidLabel = (p?: { year: number; month: number } | null) => (p ? `paid ${MONTHS[p.month - 1]} ${p.year}` : 'payment month not entered');
-  const scenario = withQuote ? `With this quote: ${usd(r.plan.quote?.cents)} ${quoteName}, ${paidLabel(r.pay)}` : 'Saved plan';
+  const quoteText = hasQuote ? `${usd(r.plan.quote?.cents)} ${quoteName}, ${paidLabel(r.pay)}` : '';
+  const scenario = comparing ? `Saved plan compared with this quote: ${quoteText}` : withQuote ? `With this quote: ${quoteText}` : 'Saved plan';
+  const tag = withQuote ? 'With quote' : 'Saved plan';
   // The inputs behind the result on screen; if the form has changed since, say so rather than mix the two.
   const [ranWith, setRanWith] = useState<typeof f | null>(null);
   const stale = !!r && !!ranWith && (ranWith.quote !== f.quote || ranWith.component_id !== f.component_id || ranWith.pay_month !== f.pay_month || ranWith.months !== f.months);
@@ -55,9 +66,14 @@ export function CapitalPlanner({ plan: base, components, defaultQuote, settings,
     assessmentMonth,
     paymentMonths: Object.fromEntries(Object.entries(known).map(([id, m]) => [id, { year: m.year, month: m.month }])),
   };
-  const monthly = (rows: YearRow[]) => monthlyProjection(rows, settings, plan.startCash, timing);
+  const monthly = (rows: YearRow[], startCash = plan.startCash) => monthlyProjection(rows, settings, startCash, timing);
   const m = monthly(plan.baseline.rows);
+  const mBase = comparing ? monthly(base.baseline.rows, base.startCash) : null;
   const check = plan.baseline.check;
+  const sum = capitalSummary(plan, m);
+  const sumBase = mBase ? capitalSummary(base, mBase) : null;
+  // The project being weighed: the quote's payment month once run, otherwise the month on the form (the open motion's).
+  const projectMonth: YearMonth | null = withQuote ? (r.pay ?? { year: base.planYear, month: 1 }) : parseMonth(ranWith?.pay_month ?? f.pay_month);
 
   async function runQuote() {
     const x = await run('scenario', f, { refresh: false });
@@ -65,34 +81,49 @@ export function CapitalPlanner({ plan: base, components, defaultQuote, settings,
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 sm:space-y-8">
       <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E4DDD0] bg-white/95 px-4 py-3 backdrop-blur">
-        <p className="text-sm"><span className="text-[#7A766C]">Showing</span> <b>{scenario}</b>{withQuote ? '' : r?.plan ? '' : '. Run a quote below to compare.'}</p>
-        {r?.plan && (
-          <div className="flex rounded-lg bg-[#F1EEE8] p-1 text-sm font-semibold" role="tablist">
-            <button role="tab" aria-selected={!withQuote} onClick={() => setView('saved')} className={`rounded-md px-3 py-1.5 ${!withQuote ? 'bg-[#0B1B2B] text-white' : ''}`}>Saved plan</button>
-            <button role="tab" aria-selected={withQuote} onClick={() => setView('quote')} className={`rounded-md px-3 py-1.5 ${withQuote ? 'bg-[#0B1B2B] text-white' : ''}`}>With this quote</button>
-          </div>
-        )}
+        <p className="min-w-0 text-sm sm:text-base"><span className="text-[#6B675F]">Showing</span> <b>{scenario}</b></p>
+        <div className="flex flex-col items-start gap-1 sm:items-end">
+          <Segmented label="Scenario" value={view} onChange={(v) => setView(v as View)} options={[['saved', 'Saved plan'], ['quote', 'With quote', !hasQuote], ['compare', 'Compare', !hasQuote]]} />
+          {!hasQuote && <p className="text-[13px] text-[#6B675F]">Run a quote in question 1 to compare.</p>}
+        </div>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-        <Stat label="Reserve cash, after commitments" value={usd(settings.reserve_cents - settings.committed_cents)} hint={`${usd(settings.reserve_cents)} less ${usd(settings.committed_cents)} committed. Today, before any project.`} />
-        <Stat label="Lowest year-end balance (30 years)" value={usd(check.minBalance)} hint={`${check.worstYear}${check.gap ? `: ${usd(check.gap)} below the ${usd(plan.floor)} floor` : ''}`} tone={check.gap > 0 ? 'red' : undefined} tag={withQuote ? 'With this quote' : 'Saved plan'} />
-        <Stat label="First year-end below the floor" value={check.firstShort ? String(check.firstShort) : 'None in 30 years'} hint={check.yearsBelow ? `${check.yearsBelow} year-end${check.yearsBelow === 1 ? '' : 's'} below the floor${plan.firstYearGap ? `; ${plan.planYear} alone is ${usd(plan.firstYearGap)} short` : ''}` : `Floor ${usd(plan.floor)}`} tone={check.firstShort ? 'red' : undefined} tag={withQuote ? 'With this quote' : 'Saved plan'} />
-        <Stat label="Lowest point, next 24 months" value={m.lowest ? usd(Math.min(m.lowest.low, m.lowest.end)) : '—'} hint={m.lowest ? `${m.lowest.label}${m.below.length ? `: ${m.below.length} month${m.below.length === 1 ? '' : 's'} below the floor` : ', above the floor'}${m.resolved ? '' : '. Timing partly assumed'}` : ''} tone={m.below.length ? 'red' : undefined} tag={withQuote ? 'With this quote' : 'Saved plan'} />
-        <Stat label="Percent funded" value={percentFunded != null ? `${Math.round(percentFunded * 100)}%` : '—'} hint={percentFundedHint} />
+      <div className="space-y-4">
+        <div className="grid gap-4 sm:grid-cols-3 sm:gap-6">
+          <Primary label="Available reserves" value={usd(sum.available)} note="After commitments" sub={`${usd(settings.reserve_cents)} less ${usd(settings.committed_cents)} committed. The same in every scenario.`} />
+          <Primary label="Lowest projected cash" tag={tag} value={usd(sum.lowest?.cents)} tone={sum.cushion != null && sum.cushion < 0 ? 'red' : undefined} note={sum.lowest?.label ?? 'No months projected'}
+            sub={sumBase ? `Saved plan: ${usd(sumBase.lowest?.cents)} in ${sumBase.lowest?.label ?? '—'}.` : `The lowest point in the next ${m.rows.length} months, month by month.${m.resolved ? '' : ' Some payment months are assumed.'}`} />
+          <Primary label="Reserve floor" value={usd(sum.floor)}
+            note={sum.cushion == null ? 'Set by the board' : <Badge tone={sum.cushion >= 0 ? 'green' : 'red'}>{sum.cushion >= 0 ? `${usd(sum.cushion)} cushion` : `${usd(-sum.cushion)} below the floor`}</Badge>}
+            sub="The board’s minimum balance, at all times." />
+        </div>
+        <div className="grid divide-y divide-[#EFE9DE] rounded-xl border border-[#E4DDD0] bg-white sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+          <Secondary label={`Lowest year-end, ${plan.years} years`} value={usd(check.minBalance)} note={`${check.worstYear ?? '—'}${check.gap ? `: ${usd(check.gap)} below the floor` : ''}`} red={check.gap > 0} />
+          <Secondary label="First year-end below the floor" value={check.firstShort ? String(check.firstShort) : `None in ${plan.years} years`} note={check.yearsBelow ? `${check.yearsBelow} year-end${check.yearsBelow === 1 ? '' : 's'} below` : `Floor ${usd(plan.floor)}`} red={!!check.firstShort} />
+          <Secondary label="Percent funded" value={percentFunded != null ? `${Math.round(percentFunded * 100)}%` : '—'} note="Today, the same in every scenario" />
+        </div>
+        <div className="rounded-xl border border-[#E4DDD0] bg-white px-4 sm:px-6">
+          <Disclosure summary="How this is calculated">
+            <div className="space-y-3 pb-4 text-sm leading-relaxed text-[#3D3B37]">
+              <p><b>Lowest projected cash</b> is the month-by-month view (question 4): contributions arrive as one twelfth of the year each month, and each project is paid at the start of its month, before that month’s contribution. <b>Year-end figures</b> come from the annual projection (questions 2 and 3).</p>
+              <p><b>Percent funded:</b> {percentFundedHint}</p>
+              <ul className="list-disc space-y-1 pl-5">{plan.assumptions.map((a, i) => <li key={i}>{a}</li>)}{m.notes.map((a, i) => <li key={`m${i}`}>{a}</li>)}</ul>
+            </div>
+          </Disclosure>
+        </div>
       </div>
 
-      <Chart plan={plan} settings={settings} label={withQuote ? 'with this quote' : 'saved plan'} />
+      <Chart a={comparing ? base : plan} b={comparing ? plan : null} mA={comparing ? mBase! : m} mB={comparing ? m : null} projectMonth={projectMonth} settings={settings} tag={tag} />
 
       <section className="rounded-xl border border-[#E4DDD0] bg-white">
         <Head n={1} title="Can we afford this one project today?" />
-        <div className="grid gap-5 p-5 lg:grid-cols-5">
+        <div className="grid gap-6 p-4 sm:p-6 lg:grid-cols-5">
           <div className="space-y-3 lg:col-span-2">
             <div className="grid grid-cols-2 gap-3">
-              <Field label="Project quote ($)"><input className={inputCls} value={f.quote} onChange={(e) => { const q = e.target.value; const id = guess(components, Math.round(Number(q.replace(/[$,]/g, '')) * 100) || 0) || f.component_id; setF({ ...f, quote: q, component_id: id }); }} /></Field>
-              <Field label="Collect over (months)"><input className={inputCls} value={f.months} onChange={(e) => setF({ ...f, months: e.target.value })} /></Field>
+              <Field label="Project quote ($)"><input inputMode="decimal" className={inputCls} value={f.quote} onChange={(e) => { const q = e.target.value; const id = guess(components, Math.round(Number(q.replace(/[$,]/g, '')) * 100) || 0) || f.component_id; setF({ ...f, quote: q, component_id: id }); }} /></Field>
+              <Field label="Collect over (months)"><input inputMode="numeric" className={inputCls} value={f.months} onChange={(e) => setF({ ...f, months: e.target.value })} /></Field>
             </div>
             <Field label="Is this work already in the plan?" hint="Pick the component it replaces so it is counted once, not twice.">
               <select className={inputCls} value={f.component_id} onChange={(e) => setF({ ...f, component_id: e.target.value, pay_month: f.pay_month || monthValue(known[e.target.value]) })}>
@@ -107,16 +138,16 @@ export function CapitalPlanner({ plan: base, components, defaultQuote, settings,
             <ErrorLine error={error} />
           </div>
           <div className="lg:col-span-3">
-            {!r ? <p className="text-sm text-[#5C5A55]">Enter a quote and run the numbers. This answer is cash only: what’s left today if the club pays for this one project, before any new contributions and ignoring the rest of the schedule. The whole page then switches to “With this quote”, and the toggle at the top switches back.</p> : !withQuote ? (
-              <div className="rounded-lg border border-dashed border-[#D9D1C2] p-4 text-sm text-[#5C5A55]">
+            {!r ? <p className="text-sm text-[#55534E]">Enter a quote and run the numbers. This answer is cash only: what’s left today if the club pays for this one project, before any new contributions and ignoring the rest of the schedule. The whole page then switches to “With quote”; the control at the top switches back, or compares the two.</p> : !withQuote ? (
+              <div className="rounded-lg border border-dashed border-[#D9D1C2] p-4 text-sm text-[#55534E]">
                 <p className="font-semibold text-[#0B1B2B]">The saved plan has no quote in it.</p>
-                <p className="mt-1">Your {usd(r.plan?.quote?.cents ?? qCents)} quote result is under “With this quote” at the top. Switch back to see it, or run the numbers again.</p>
+                <p className="mt-1">Your {usd(r.plan?.quote?.cents ?? qCents)} quote result is under “With quote” at the top. Switch back to see it, or run the numbers again.</p>
               </div>
             ) : (
-              <div className="space-y-1.5 rounded-lg bg-[#FBF9F5] p-4 text-sm">
-                <p className="text-xs font-semibold uppercase tracking-wide text-[#7A5C2E]">If you paid this quote today</p>
-                <p className="pb-1 text-[11px] text-[#7A766C]">From today’s cash, before any new contributions. The rest of the page follows the payment date{r.pay ? ` (${MONTHS[r.pay.month - 1]} ${r.pay.year})` : ''}.</p>
-                {stale && <p className="rounded-md bg-[#FFFBF2] px-2 py-1 text-xs font-semibold text-[#8A5A00]">The inputs have changed since this was run. Run the numbers again to update the page.</p>}
+              <div className="space-y-2 rounded-lg bg-[#FBF9F5] p-4 text-sm sm:text-base">
+                <p className="text-sm font-semibold text-[#6B4F22]">If you paid this quote today</p>
+                <p className="pb-1 text-[13px] text-[#6B675F]">From today’s cash, before any new contributions. The rest of the page follows the payment date{r.pay ? ` (${MONTHS[r.pay.month - 1]} ${r.pay.year})` : ''}.</p>
+                {stale && <p className="rounded-md bg-[#FFFBF2] px-2 py-1 text-[13px] font-semibold text-[#7A4F00]">The inputs have changed since this was run. Run the numbers again to update the page.</p>}
                 <Row k="Reserve cash after commitments" v={usd(r.cashAfterCommitments)} />
                 <Row k="Less this project" v={`−${usd(r.plan?.quote?.cents ?? qCents)}`} />
                 <Row k="Left after paying for it" v={usd(r.cashAfterProject)} red={r.cashAfterProject < 0} bold />
@@ -124,71 +155,182 @@ export function CapitalPlanner({ plan: base, components, defaultQuote, settings,
                 <Row k={r.gap > 0 ? 'Short of the floor by' : 'Above the floor by'} v={usd(r.gap > 0 ? r.gap : r.cashAfterProject - base.floor)} red={r.gap > 0} bold />
                 {r.gap > 0 && r.oneTimePerUnit != null && (
                   <div className="mt-2 rounded-md bg-white p-3 ring-1 ring-[#EFE9DE]">
-                    <p className="text-xs font-semibold text-[#7A5C2E]">To close this gap with a member assessment</p>
+                    <p className="text-sm font-semibold text-[#6B4F22]">To close this gap with a member assessment</p>
                     <p className="mt-1"><b>{usd(r.oneTimePerUnit)}</b> per membership once, or <b>{usd(r.monthlyPerUnit)}</b> a month for {f.months} months.</p>
-                    <p className="mt-1 text-xs text-[#8A5A00]">{approval.assessment ?? ASSESSMENT_FALLBACK}</p>
+                    <p className="mt-1 text-[13px] text-[#7A4F00]">{approval.assessment ?? ASSESSMENT_FALLBACK}</p>
                   </div>
                 )}
-                <p className="pt-1 text-[11px] text-[#7A766C]">{r.plan?.quoteComponent ? `Counted once: this quote replaces the ${r.plan.quoteComponent} estimate in the plan.` : 'Not linked to a planned component, so it is added on top of the scheduled work.'}</p>
-                {r.notes?.map((n: string, i: number) => <p key={i} className="text-[11px] text-[#7A766C]">{n}</p>)}
+                <p className="pt-1 text-[13px] text-[#6B675F]">{r.plan?.quoteComponent ? `Counted once: this quote replaces the ${r.plan.quoteComponent} estimate in the plan.` : 'Not linked to a planned component, so it is added on top of the scheduled work.'}</p>
+                {r.notes?.map((n: string, i: number) => <p key={i} className="text-[13px] text-[#6B675F]">{n}</p>)}
               </div>
             )}
           </div>
         </div>
       </section>
 
-      <FiveYear plan={plan} scenario={withQuote ? 'With this quote' : 'Saved plan'} />
-      <Options plan={plan} monthly={monthly} timing={timing} approval={approval} />
-      <Monthly m={m} plan={plan} scenario={withQuote ? 'With this quote' : 'Saved plan'} assessmentMonth={assessmentMonth} setAssessmentMonth={setAssessmentMonth} />
-
-      <details className="rounded-xl border border-[#E4DDD0] bg-white p-5 text-sm text-[#5C5A55]">
-        <summary className="cursor-pointer font-semibold text-[#0B1B2B]">Assumptions behind every number on this page</summary>
-        <ul className="mt-3 list-disc space-y-1 pl-5">{plan.assumptions.map((a, i) => <li key={i}>{a}</li>)}{m.notes.map((a, i) => <li key={`m${i}`}>{a}</li>)}</ul>
-      </details>
+      <FiveYear plan={plan} scenario={tag} />
+      <Options plan={plan} monthly={(rows) => monthly(rows)} timing={timing} approval={approval} scenario={tag} />
+      <Monthly m={m} plan={plan} scenario={tag} assessmentMonth={assessmentMonth} setAssessmentMonth={setAssessmentMonth} />
     </div>
   );
 }
 
-function Stat({ label, value, hint, tone, tag }: { label: string; value: string; hint?: string; tone?: 'red'; tag?: string }) {
+/** A small segmented control with 44px targets. Disabled options stay visible so the choice is discoverable. */
+function Segmented({ label, value, onChange, options }: { label: string; value: string; onChange: (v: string) => void; options: [string, string, boolean?][] }) {
   return (
-    <div className="rounded-xl border border-[#E4DDD0] bg-white p-4">
-      <p className="text-xs text-[#7A766C]">{label}{tag && <span className="ml-1 rounded bg-[#F1EEE8] px-1.5 py-0.5 text-[10px] font-semibold text-[#5C5A55]">{tag}</span>}</p>
-      <p className={`mt-1 font-br-serif text-2xl font-semibold tabular-nums ${tone === 'red' ? 'text-[#A24936]' : ''}`}>{value}</p>
-      {hint && <p className="text-[11px] text-[#8A857B]">{hint}</p>}
+    <div role="radiogroup" aria-label={label} className="inline-flex rounded-lg bg-[#F1EEE8] p-1 text-sm font-semibold">
+      {options.map(([k, l, disabled]) => (
+        <button key={k} type="button" role="radio" aria-checked={value === k} disabled={disabled} onClick={() => onChange(k)}
+          className={`min-h-[44px] rounded-md px-3 sm:min-h-[36px] ${value === k ? 'bg-[#0B1B2B] text-white' : 'text-[#0B1B2B] hover:bg-white/70'} disabled:cursor-not-allowed disabled:text-[#8F8A80] disabled:hover:bg-transparent focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#B08D57]`}>{l}</button>
+      ))}
     </div>
   );
 }
 
-function Chart({ plan, settings, label }: { plan: ReservePlan; settings: Settings; label: string }) {
-  const rows = plan.baseline.rows.slice(0, 20);
-  const check = plan.baseline.check;
-  const max = Math.max(1, plan.floor, ...rows.map((r) => Math.max(r.start, r.end, r.spend)));
-  const minEnd = Math.min(0, ...rows.map((r) => r.end));
-  const range = max - minEnd;
+function Primary({ label, value, note, sub, tone, tag }: { label: string; value: string; note: ReactNode; sub?: string; tone?: 'red'; tag?: string }) {
+  return (
+    <div className="rounded-xl border border-[#E4DDD0] bg-white p-4 sm:p-6">
+      <p className="flex flex-wrap items-center gap-2 text-sm text-[#55534E]">{label}{tag && <span className="rounded bg-[#F1EEE8] px-1.5 py-0.5 text-[13px] font-semibold text-[#55534E]">{tag}</span>}</p>
+      <p className={`mt-2 ${T.figure} ${tone === 'red' ? 'text-[#8E3A28]' : 'text-[#0B1B2B]'}`}>{value}</p>
+      <div className="mt-2 text-base font-semibold text-[#0B1B2B]">{note}</div>
+      {sub && <p className="mt-1 text-[13px] text-[#6B675F]">{sub}</p>}
+    </div>
+  );
+}
+
+function Secondary({ label, value, note, red }: { label: string; value: string; note: string; red?: boolean }) {
+  return (
+    <div className="px-4 py-3 sm:px-6">
+      <p className="text-[13px] text-[#6B675F]">{label}</p>
+      <p className={`text-lg font-semibold tabular-nums ${red ? 'text-[#8E3A28]' : 'text-[#0B1B2B]'}`}>{value}</p>
+      <p className="text-[13px] text-[#6B675F]">{note}</p>
+    </div>
+  );
+}
+
+type Pt = { key: string; label: string; tick: string; a: number; b: number | null; detail: string; project: boolean };
+
+/**
+ * Reserve balance chart. Annual: closing balance each year end over a chosen horizon. Monthly: the lowest
+ * cash in each of the next 24 months. A labelled dollar axis, a dashed floor line whose label stays in view
+ * when the plot scrolls sideways on a phone, the lowest point labelled on the chart, and the project's year
+ * or month highlighted. In Compare, navy is the saved plan and gold the proposed scenario.
+ */
+function Chart({ a, b, mA, mB, projectMonth, settings, tag }: { a: ReservePlan; b: ReservePlan | null; mA: MonthlyCheck; mB: MonthlyCheck | null; projectMonth: YearMonth | null; settings: Settings; tag: string }) {
+  const [mode, setMode] = useState<'annual' | 'monthly'>('annual');
+  const [horizon, setHorizon] = useState(Math.min(10, a.years)); // 10 years by default: near-term dips stay readable; 20 and 30 are one click away
+  const [hover, setHover] = useState<number | null>(null);
+  const floor = a.floor;
+  const n = Math.min(horizon, a.years);
+  const items = (r: YearRow) => (r.items.length ? ` (${r.items.join(', ')})` : '');
+  const pts: Pt[] = mode === 'annual'
+    ? a.baseline.rows.slice(0, n).map((r, i) => {
+        const rb = b?.baseline.rows[i];
+        return {
+          key: String(r.year), label: String(r.year), tick: i === 0 || r.year % 5 === 0 ? String(r.year) : '', a: r.end, b: rb ? rb.end : null,
+          project: projectMonth?.year === r.year,
+          detail: rb ? `${r.year}: saved plan closes at ${usd(r.end)}; with quote ${usd(rb.end)}. Spending ${usd(rb.spend)}${items(rb)}.` : `${r.year}: closes at ${usd(r.end)}. Spending ${r.spend ? usd(r.spend) : 'none'}${items(r)}.`,
+        };
+      })
+    : mA.rows.map((r, i) => {
+        const rb = mB?.rows[i];
+        const spent = (x: typeof r) => (x.items.length ? ` Paid: ${x.items.map((y) => `${y.name} ${usd(y.cents)}`).join(', ')}.` : '');
+        return {
+          key: r.label, label: `${MONTHS[r.month - 1]} ${r.year}`, tick: r.month === 1 ? r.label : r.month % 3 === 1 ? MONTHS[r.month - 1].slice(0, 3) : '', a: monthLow(r), b: rb ? monthLow(rb) : null,
+          project: !!projectMonth && projectMonth.year === r.year && projectMonth.month === r.month,
+          detail: rb ? `${MONTHS[r.month - 1]} ${r.year}: lowest cash ${usd(monthLow(r))} on the saved plan; ${usd(monthLow(rb))} with quote.${spent(rb)}` : `${MONTHS[r.month - 1]} ${r.year}: lowest cash ${usd(monthLow(r))}.${spent(r)}`,
+        };
+      });
+  const focus = (p: Pt) => (p.b ?? p.a);
+  const lowIdx = pts.reduce((best, p, i) => (best < 0 || focus(p) < focus(pts[best]) ? i : best), -1);
+  const values = pts.flatMap((p) => (p.b == null ? [p.a] : [p.a, p.b]));
+  const lo = Math.min(floor, ...values), hi = Math.max(floor, ...values);
+  const ticks = niceTicks(lo, hi + (hi - Math.min(0, lo)) * 0.12);
+  const t0 = ticks[0], t1 = ticks[ticks.length - 1];
+  const y = (v: number) => ((v - t0) / (t1 - t0)) * 100;
+  const base = y(0);
+  const H = 260;
+  const slot = mode === 'monthly' ? 30 : b ? 26 : 20;
+  const floorY = y(floor);
+  const nearFloor = (t: number) => Math.abs(y(t) - floorY) * H / 100 < 30;
+  const anyBelow = !b && pts.some((p) => p.a < floor);
+  const first = pts[0]?.label, last = pts[pts.length - 1]?.label;
+  const title = mode === 'annual' ? `Reserve balance at each year end, ${first}–${last}` : `Lowest cash each month, ${first} to ${last}`;
+  const lowP = pts[lowIdx];
+  const readout = hover != null && pts[hover] ? pts[hover].detail
+    : lowP ? `${mode === 'annual' ? 'Lowest year end' : 'Lowest month'}${b ? ' with quote' : ''}: ${usd(focus(lowP))} in ${lowP.label}${focus(lowP) < floor ? `, ${usd(floor - focus(lowP))} below the floor` : `, ${usd(focus(lowP) - floor)} above the floor`}. Point at a bar for its figures.` : '';
+
   return (
     <section className="rounded-xl border border-[#E4DDD0] bg-white">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EFE9DE] px-5 py-3.5">
-        <h2 className="font-br-serif text-[17px] font-semibold text-[#0B1B2B]">Reserve balance at each year end, {plan.planYear}–{plan.planYear + rows.length - 1} · {label}</h2>
-        <span className="text-xs text-[#7A766C]">{settings.inflation_pct}% inflation · {settings.interest_pct}% interest · {usd(plan.currentContribution)} a year contribution</span>
-      </div>
-      <div className="p-5">
-        <div className="relative flex h-56 items-end gap-1">
-          <div className="absolute inset-x-0 border-t border-dashed border-[#A24936]" style={{ bottom: `${((plan.floor - minEnd) / range) * 100}%` }}><span className="absolute -top-4 right-0 text-[10px] text-[#A24936]">floor {usd(plan.floor)}</span></div>
-          {minEnd < 0 && <div className="absolute inset-x-0 border-t border-[#0B1B2B]/30" style={{ bottom: `${((0 - minEnd) / range) * 100}%` }} />}
-          {rows.map((r) => {
-            const h = (Math.abs(r.end) / range) * 100;
-            const b = ((Math.min(r.end, 0) - minEnd) / range) * 100;
-            return (
-              <div key={r.year} className="relative flex-1" style={{ height: '100%' }} title={`${r.year}: closes ${usd(r.end)}; spending ${usd(r.spend)}${r.items.length ? ` (${r.items.join(', ')})` : ''}`}>
-                <div className={`absolute inset-x-0 rounded-t ${r.end < plan.floor ? 'bg-[#C98A7B]' : 'bg-[#0B1B2B]'} ${r.year === check.worstYear ? 'ring-2 ring-[#B08D57]' : ''}`} style={{ bottom: `${b}%`, height: `${Math.max(h, 0.5)}%` }} />
-              </div>
-            );
-          })}
+      <div className="space-y-3 border-b border-[#EFE9DE] px-4 py-4 sm:px-6">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <h2 className={T.card}>{title}</h2>
+          <span className="rounded bg-[#F1EEE8] px-1.5 py-0.5 text-[13px] font-semibold text-[#55534E]">{b ? 'Compare' : tag}</span>
         </div>
-        <div className="mt-1 flex gap-1 text-[10px] text-[#7A766C]">{rows.map((r) => <span key={r.year} className="flex-1 text-center">{r.year % 5 === 0 || r.year === rows[0].year ? r.year : ''}</span>)}</div>
-        <p className="mt-3 text-sm text-[#5C5A55]">
-          Each bar is the closing balance after that year’s scheduled replacements, at the current contribution. Red bars are below the board’s floor; the outlined bar is the lowest year.
-          {' '}Worst year: <b>{check.worstYear}</b>, closing at <b>{usd(check.minBalance)}</b>{check.gap ? <>, <b>{usd(check.gap)}</b> below the floor</> : null}. Year ends only: question 4 shows the months in between.
+        <div className="flex flex-wrap items-center gap-3">
+          <Segmented label="Annual or monthly" value={mode} onChange={(v) => { setMode(v as 'annual' | 'monthly'); setHover(null); }} options={[['annual', 'Annual'], ['monthly', 'Monthly']]} />
+          {mode === 'annual'
+            ? <Segmented label="Years shown" value={String(n)} onChange={(v) => { setHorizon(Number(v)); setHover(null); }} options={horizons(a.years).map((h) => [String(h), `${h} years`] as [string, string])} />
+            : <span className="text-sm text-[#55534E]">Next {pts.length} months</span>}
+        </div>
+        <ul className="flex flex-wrap gap-x-5 gap-y-1 text-[13px] text-[#3D3B37]">
+          {b ? <>
+            <li className="flex items-center gap-2"><span className="h-3 w-3 rounded-sm" style={{ background: NAVY }} />Saved plan</li>
+            <li className="flex items-center gap-2"><span className="h-3 w-3 rounded-sm" style={{ background: GOLD }} />With quote</li>
+          </> : anyBelow ? <>
+            <li className="flex items-center gap-2"><span className="h-3 w-3 rounded-sm" style={{ background: NAVY }} />At or above the floor</li>
+            <li className="flex items-center gap-2"><span className="h-3 w-3 rounded-sm" style={{ background: BELOW }} />Below the floor</li>
+          </> : null}
+          <li className="flex items-center gap-2"><span className="w-5 border-t-2 border-dashed border-[#8E3A28]" />Floor {usd(floor)}</li>
+          {projectMonth && pts.some((p) => p.project) && <li className="flex items-center gap-2"><span className="h-3 w-3 rounded-sm bg-[#B08D57]/25 ring-1 ring-[#B08D57]/50" />Project {mode === 'annual' ? 'year' : 'month'}</li>}
+        </ul>
+      </div>
+      <div className="px-2 pb-4 pt-6 sm:px-6">
+        <div className="flex">
+          {/* Dollar axis. Stays put while the plot scrolls, so the floor label is always readable. */}
+          <div className="relative w-[78px] shrink-0" style={{ height: H }} aria-hidden>
+            {ticks.map((t) => (nearFloor(t) ? null : <span key={t} className="absolute right-2 translate-y-1/2 text-[13px] tabular-nums text-[#6B675F]" style={{ bottom: `${y(t)}%` }}>{axisUsd(t)}</span>))}
+            <span className="absolute right-1 z-20 translate-y-1/2 rounded bg-white px-1 text-right text-[13px] font-semibold leading-tight text-[#8E3A28]" style={{ bottom: `${floorY}%` }}>Floor<br />{usd(floor)}</span>
+          </div>
+          <div className="min-w-0 flex-1 overflow-x-auto" onMouseLeave={() => setHover(null)}>
+            <div style={{ minWidth: pts.length * slot }}>
+              <div className="relative" style={{ height: H }} role="img" aria-label={`${title}. Floor ${usd(floor)}. ${readout}`}>
+                {ticks.map((t) => <div key={t} className={`absolute inset-x-0 border-t ${t === 0 && t0 < 0 ? 'border-[#9E978A]' : 'border-[#EFE9DE]'}`} style={{ bottom: `${y(t)}%` }} />)}
+                <div className="pointer-events-none absolute inset-x-0 z-10 border-t-2 border-dashed border-[#8E3A28]" style={{ bottom: `${floorY}%` }} />
+                <div className="absolute inset-0 flex">
+                  {pts.map((p, i) => {
+                    const bar = (v: number, color: string) => {
+                      const top = y(v);
+                      return <div className="relative flex-1"><div className={`absolute inset-x-0 ${v >= 0 ? 'rounded-t-[4px]' : 'rounded-b-[4px]'}`} style={{ bottom: `${Math.min(top, base)}%`, height: `${Math.max(Math.abs(top - base), 0.6)}%`, background: color }} /></div>;
+                    };
+                    const isLow = i === lowIdx;
+                    const align = i < 2 ? 'left-0' : i > pts.length - 3 ? 'right-0' : 'left-1/2 -translate-x-1/2';
+                    return (
+                      <div key={p.key} className={`relative h-full flex-1 ${p.project ? 'bg-[#B08D57]/15' : ''} ${hover === i ? 'bg-[#0B1B2B]/5' : ''}`} onMouseEnter={() => setHover(i)} onClick={() => setHover(i)}>
+                        <div className="absolute inset-y-0 left-1/2 flex -translate-x-1/2 gap-[2px]" style={{ width: b ? 'min(30px, 84%)' : 'min(24px, 72%)' }}>
+                          {bar(p.a, b ? NAVY : p.a < floor ? BELOW : NAVY)}
+                          {p.b != null && bar(p.b, GOLD)}
+                        </div>
+                        {isLow && (
+                          <span className={`pointer-events-none absolute z-20 whitespace-nowrap rounded bg-white px-1.5 py-0.5 text-[13px] font-semibold tabular-nums text-[#0B1B2B] shadow-sm ring-1 ring-[#E4DDD0] ${align}`} style={{ bottom: `calc(${Math.max(y(focus(p)), base)}% + 8px)` }}>
+                            Lowest {usd(focus(p))}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="mt-2 flex text-[13px] text-[#6B675F]" aria-hidden>{pts.map((p) => <span key={p.key} className="flex-1 whitespace-nowrap text-center">{p.tick}</span>)}</div>
+            </div>
+          </div>
+        </div>
+        <p className="mt-3 min-h-[44px] px-2 text-sm text-[#0B1B2B] sm:px-0" aria-live="polite">{readout}</p>
+        <p className="px-2 text-[13px] text-[#6B675F] sm:px-0">
+          {mode === 'annual'
+            ? 'Each bar is the closing balance after that year’s scheduled replacements, at the planned contribution. Year ends only: Monthly shows the months in between.'
+            : 'Each bar is the lowest cash in that month: right after any project is paid, before that month’s contribution arrives.'}
+          {' '}{settings.inflation_pct}% construction inflation · {settings.interest_pct}% interest · {usd(a.currentContribution)} a year contribution. The year-by-year table is in question 2.
         </p>
       </div>
     </section>
@@ -202,11 +344,11 @@ function Monthly({ m, plan, scenario, assessmentMonth, setAssessmentMonth }: { m
   const lo = m.lowest;
   return (
     <section className="rounded-xl border border-[#E4DDD0] bg-white">
-      <Head n={4} title="Does the floor hold month by month?" right={<span className="text-xs text-[#7A766C]">{scenario} · next 24 months</span>} />
-      <div className="space-y-4 p-5">
-        <p className="text-sm text-[#5C5A55]">The reserve policy says the floor applies at all times, and questions 2 and 3 only test year ends. Here the same plan is laid out month by month: contributions arrive as one twelfth of the year each month, each project is paid in its month, and the project is paid before that month’s contribution comes in.</p>
+      <Head n={4} title="Does the floor hold month by month?" right={<span className="text-[13px] text-[#6B675F]">{scenario} · next 24 months</span>} />
+      <div className="space-y-4 p-4 sm:p-6">
+        <p className="text-sm text-[#55534E]">The reserve policy says the floor applies at all times, and questions 2 and 3 only test year ends. Here the same plan is laid out month by month: contributions arrive as one twelfth of the year each month, each project is paid in its month, and the project is paid before that month’s contribution comes in.</p>
         {lo && (
-          <p className={`text-base font-semibold ${m.passes ? 'text-[#3E6B54]' : 'text-[#A24936]'}`}>
+          <p className={`text-base font-semibold ${m.passes ? 'text-[#2F5D45]' : 'text-[#8E3A28]'}`}>
             {m.passes
               ? `Yes, on these dates. The lowest point is ${usd(Math.min(lo.low, lo.end))} in ${lo.label}, above the ${usd(m.floor)} floor.`
               : `No. Cash falls to ${usd(Math.min(lo.low, lo.end))} in ${lo.label}, ${usd(m.floor - Math.min(lo.low, lo.end))} below the floor; ${m.below.length} month${m.below.length === 1 ? ' is' : 's are'} below it (${m.below.length > 4 ? `${m.below.slice(0, 3).map((r) => r.label).join(', ')} and ${m.below.length - 3} more` : m.below.map((r) => r.label).join(', ')}).`}
@@ -214,18 +356,18 @@ function Monthly({ m, plan, scenario, assessmentMonth, setAssessmentMonth }: { m
         )}
         <div className={`rounded-lg border-l-4 px-4 py-3 text-sm ${m.resolved ? 'border-[#5B7B6A] bg-[#EEF4EF]' : 'border-[#C9962E] bg-[#FFFBF2]'}`}>
           <p className="font-semibold">{m.resolved ? 'Project payment months are known.' : 'Intra-year timing is unresolved.'}</p>
-          {m.unresolved.map((u, i) => <p key={i} className="text-xs text-[#5C5A55]">{u}</p>)}
-          <p className="text-xs text-[#5C5A55]">Contribution receipt dates are an assumption (annual ÷ 12). Confirm the billing schedule and the contractor’s payment terms before relying on this.</p>
+          {m.unresolved.map((u, i) => <p key={i} className="text-[13px] text-[#55534E]">{u}</p>)}
+          <p className="text-[13px] text-[#55534E]">Contribution receipt dates are an assumption (annual ÷ 12). Confirm the billing schedule and the contractor’s payment terms before relying on this.</p>
         </div>
         {hasAssessment || plan.options.some((o) => o.oneTime > 0) ? (
-          <label className="flex items-center gap-2 text-sm">Assessment collected in
-            <select className="rounded-lg border border-[#D9D1C2] bg-white px-2 py-1 text-sm" value={assessmentMonth} onChange={(e) => setAssessmentMonth(Number(e.target.value))}>{MONTHS.map((x, i) => <option key={x} value={i + 1}>{x} {plan.planYear}</option>)}</select>
-            <span className="text-xs text-[#7A766C]">Used for the options that include an assessment.</span>
+          <label className="flex flex-wrap items-center gap-2 text-sm">Assessment collected in
+            <select className="min-h-[44px] rounded-lg border border-[#CFC6B5] bg-white px-2 py-1 text-base" value={assessmentMonth} onChange={(e) => setAssessmentMonth(Number(e.target.value))}>{MONTHS.map((x, i) => <option key={x} value={i + 1}>{x} {plan.planYear}</option>)}</select>
+            <span className="text-[13px] text-[#6B675F]">Used for the options that include an assessment.</span>
           </label>
         ) : null}
         <div className="overflow-x-auto rounded-lg border border-[#EFE9DE]">
           <table className="w-full text-sm">
-            <thead className="bg-[#FBF9F5] text-left text-xs text-[#7A766C]">
+            <thead className="bg-[#FBF9F5] text-left text-[13px] text-[#6B675F]">
               <tr><th className="px-3 py-2">Month</th><th className="px-3 py-2 text-right">Beginning cash</th>{hasAssessment && <th className="px-3 py-2 text-right">Assessment</th>}<th className="px-3 py-2 text-right">Projects paid</th><th className="px-3 py-2 text-right">Low point</th><th className="px-3 py-2 text-right">Contribution</th><th className="px-3 py-2 text-right">Interest</th><th className="px-3 py-2 text-right">Month-end cash</th><th className="px-3 py-2 text-right">vs floor</th></tr>
             </thead>
             <tbody>
@@ -233,22 +375,22 @@ function Monthly({ m, plan, scenario, assessmentMonth, setAssessmentMonth }: { m
                 const low = Math.min(r.low, r.end);
                 return (
                   <tr key={r.label} className={`border-t border-[#F3EFE7] align-top tabular-nums ${r.below ? 'bg-[#FBF1EE]' : ''}`}>
-                    <td className="px-3 py-1.5 font-semibold">{r.label}</td>
-                    <td className="px-3 py-1.5 text-right">{usd(r.start)}</td>
-                    {hasAssessment && <td className="px-3 py-1.5 text-right">{r.assessment ? `+${usd(r.assessment)}` : '—'}</td>}
-                    <td className="px-3 py-1.5 text-right">{r.spend ? <>−{usd(r.spend)}<span className="block text-[11px] text-[#7A766C]">{r.items.map((x) => `${x.name}${x.known ? '' : ' (month assumed)'}`).join(', ')}</span></> : '—'}</td>
-                    <td className={`px-3 py-1.5 text-right ${r.below ? 'font-semibold text-[#A24936]' : ''}`}>{usd(r.low)}</td>
-                    <td className="px-3 py-1.5 text-right">+{usd(r.contribution)}</td>
-                    <td className="px-3 py-1.5 text-right">+{usd(r.interest)}</td>
-                    <td className="px-3 py-1.5 text-right font-semibold">{usd(r.end)}</td>
-                    <td className={`px-3 py-1.5 text-right ${r.below ? 'text-[#A24936]' : 'text-[#3E6B54]'}`}>{low - m.floor >= 0 ? '+' : ''}{usd(low - m.floor)}</td>
+                    <td className="px-3 py-2 font-semibold">{r.label}</td>
+                    <td className="px-3 py-2 text-right">{usd(r.start)}</td>
+                    {hasAssessment && <td className="px-3 py-2 text-right">{r.assessment ? `+${usd(r.assessment)}` : '—'}</td>}
+                    <td className="px-3 py-2 text-right">{r.spend ? <>−{usd(r.spend)}<span className="block text-[13px] text-[#6B675F]">{r.items.map((x) => `${x.name}${x.known ? '' : ' (month assumed)'}`).join(', ')}</span></> : '—'}</td>
+                    <td className={`px-3 py-2 text-right ${r.below ? 'font-semibold text-[#8E3A28]' : ''}`}>{usd(r.low)}</td>
+                    <td className="px-3 py-2 text-right">+{usd(r.contribution)}</td>
+                    <td className="px-3 py-2 text-right">+{usd(r.interest)}</td>
+                    <td className="px-3 py-2 text-right font-semibold">{usd(r.end)}</td>
+                    <td className={`px-3 py-2 text-right ${r.below ? 'text-[#8E3A28]' : 'text-[#2F5D45]'}`}>{low - m.floor >= 0 ? '+' : ''}{usd(low - m.floor)}</td>
                   </tr>
                 );
               })}
             </tbody>
           </table>
         </div>
-        <button type="button" onClick={() => setAll(!all)} className="text-xs font-semibold text-[#7A5C2E]">{all ? 'Show the first 12 months' : 'Show all 24 months'}</button>
+        <button type="button" onClick={() => setAll(!all)} className="min-h-[44px] text-sm font-semibold text-[#7A5C2E] hover:underline">{all ? 'Show the first 12 months' : 'Show all 24 months'}</button>
       </div>
     </section>
   );
@@ -256,8 +398,8 @@ function Monthly({ m, plan, scenario, assessmentMonth, setAssessmentMonth }: { m
 
 function Head({ n, title, right }: { n: number; title: string; right?: ReactNode }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EFE9DE] px-5 py-3.5">
-      <h2 className="flex items-center gap-3 font-br-serif text-[17px] font-semibold text-[#0B1B2B]"><span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#0B1B2B] text-xs text-white">{n}</span>{title}</h2>
+    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EFE9DE] px-4 py-4 sm:px-6">
+      <h2 className={`flex items-start gap-3 ${T.card}`}><span aria-label={`Question ${n}`} className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#0B1B2B] font-sans text-sm text-white">{n}</span>{title}</h2>
       {right}
     </div>
   );
@@ -269,9 +411,9 @@ function FiveYear({ plan, scenario }: { plan: ReservePlan; scenario: string }) {
   const last5 = plan.planYear + 4;
   return (
     <section className="rounded-xl border border-[#E4DDD0] bg-white">
-      <Head n={2} title="Can we afford everything planned over the next 5 years?" right={<span className="text-xs text-[#7A766C]">{scenario} · current contribution {usd(plan.currentContribution)} a year</span>} />
-      <div className="space-y-4 p-5">
-        <p className={`text-base font-semibold ${five.passes ? 'text-[#3E6B54]' : 'text-[#A24936]'}`}>
+      <Head n={2} title="Can we afford everything planned over the next 5 years?" right={<span className="text-[13px] text-[#6B675F]">{scenario} · current contribution {usd(plan.currentContribution)} a year</span>} />
+      <div className="space-y-4 p-4 sm:p-6">
+        <p className={`text-base font-semibold ${five.passes ? 'text-[#2F5D45]' : 'text-[#8E3A28]'}`}>
           {five.passes
             ? `Yes. Every year from ${plan.planYear} to ${last5} closes at or above the ${usd(plan.floor)} floor; the lowest is ${usd(five.minBalance)} in ${five.worstYear}.`
             : `No. At the current contribution the reserve first closes below the floor in ${five.firstShort}. The worst year is ${five.worstYear}, closing at ${usd(five.minBalance)}: ${usd(five.gap)} below the ${usd(plan.floor)} floor.`}
@@ -283,7 +425,7 @@ function FiveYear({ plan, scenario }: { plan: ReservePlan; scenario: string }) {
           <Fig k={`Spending ${plan.planYear}–${last5}`} v={usd(five.spend)} />
         </div>
         {!b.check.passes && b.check.worstYear !== five.worstYear && (
-          <p className="text-sm text-[#5C5A55]">Over 30 years the worst year is {b.check.worstYear}, closing at {usd(b.check.minBalance)} ({usd(b.check.gap)} below the floor).</p>
+          <p className="text-sm text-[#55534E]">Over 30 years the worst year is {b.check.worstYear}, closing at {usd(b.check.minBalance)} ({usd(b.check.gap)} below the floor).</p>
         )}
         <Recon rows={b.rows} floor={plan.floor} show={5} />
       </div>
@@ -291,29 +433,88 @@ function FiveYear({ plan, scenario }: { plan: ReservePlan; scenario: string }) {
   );
 }
 
-function Options({ plan, monthly, timing, approval }: { plan: ReservePlan; monthly: (rows: YearRow[]) => MonthlyCheck; timing: MonthTiming; approval: Approval }) {
+function Options({ plan, monthly, timing, approval, scenario }: { plan: ReservePlan; monthly: (rows: YearRow[]) => MonthlyCheck; timing: MonthTiming; approval: Approval; scenario: string }) {
   const last = plan.planYear + plan.years - 1;
+  const rows = fundingComparison(plan, monthly, approval);
+  const yearEndOnly = rows.filter((x) => x.status === 'year_end_only');
   return (
     <section className="rounded-xl border border-[#E4DDD0] bg-white">
-      <Head n={3} title="What keeps every year-end at or above the floor?" />
-      <div className="space-y-4 p-5">
+      <Head n={3} title="What keeps every year-end at or above the floor?" right={<span className="text-[13px] text-[#6B675F]">{scenario}</span>} />
+      <div className="space-y-4 p-4 sm:p-6">
+        <p className="text-sm text-[#55534E]">Every way of paying, side by side. Each was checked by rerunning the same projection with it in place, {plan.planYear} through {last}, and month by month for the next 24 months. Options for the board to weigh, not recommendations.</p>
+        <ComparisonTable rows={rows} />
+        {yearEndOnly.length > 0 && (
+          <div className="rounded-lg border-l-4 border-[#C9962E] bg-[#FFFBF2] px-4 py-3 text-sm sm:text-base">
+            <p className="font-semibold text-[#0B1B2B]">{yearEndOnly.length === 1 ? `“${yearEndOnly[0].option}” keeps` : `${yearEndOnly.length} options keep`} every year end above the floor, but cash drops below it during the year.</p>
+            <p className="mt-1 text-sm text-[#55534E]">The reserve policy says the floor applies at all times. {yearEndOnly.length === 1 ? 'That option needs' : 'Those options need'} the money in hand before the project is paid, or bridge financing.{approval.borrowing?.startsWith('Member approval required') ? ` ${approval.borrowing}` : ''}</p>
+          </div>
+        )}
         {plan.baseline.check.passes ? (
-          <p className="text-sm">Nothing extra is needed: at the current contribution every year from {plan.planYear} to {last} closes at or above the floor.</p>
+          <p className="text-sm sm:text-base">Nothing extra is needed for year ends: at the current contribution every year from {plan.planYear} to {last} closes at or above the floor.</p>
         ) : (
           <>
             {plan.firstYearGap > 0 && (
-              <div className="rounded-lg border-l-4 border-[#A24936] bg-[#FBF1EE] px-4 py-3 text-sm">
+              <div className="rounded-lg border-l-4 border-[#8E3A28] bg-[#FBF1EE] px-4 py-3 text-sm">
                 <p className="font-semibold">{plan.planYear} alone is {usd(plan.firstYearGap)} short of the floor.</p>
-                <p className="mt-1 text-[#5C5A55]">That money has to exist in {plan.planYear}. A contribution increase only helps if it is collected that same year, so raising contributions alone means a very large increase that then continues every year. An assessment, deferring work, or a mix closes the first-year gap without that.</p>
+                <p className="mt-1 text-[#55534E]">That money has to exist in {plan.planYear}. A contribution increase only helps if it is collected that same year, so raising contributions alone means a very large increase that then continues every year. An assessment, deferring work, or a mix closes the first-year gap without that.</p>
               </div>
             )}
-            <p className="text-sm text-[#5C5A55]">Each option below was checked by running the same projection again with it in place, {plan.planYear} through {last}. Options for the board to weigh, not recommendations.</p>
-            <p className="rounded-lg border-l-4 border-[#C9962E] bg-[#FFFBF2] px-4 py-2 text-sm"><b>These options guarantee year-end balances only.</b> The reserve policy says the floor applies at all times. Each option also shows its month-by-month low for the next 24 months.</p>
+            <h3 className="pt-2 font-br-serif text-lg font-semibold text-[#0B1B2B]">Each option in detail</h3>
             <div className="grid gap-4 lg:grid-cols-2">{plan.options.map((o) => <OptionCard key={o.id} o={o} plan={plan} m={monthly(o.rows)} timing={timing} approval={approval} />)}</div>
           </>
         )}
       </div>
     </section>
+  );
+}
+
+const STATUS_BADGE: Record<ComparisonRow['status'], { tone: 'green' | 'amber' | 'red'; text: string }> = {
+  within: { tone: 'green', text: 'Within floor' },
+  year_end_only: { tone: 'amber', text: 'Year-end only' },
+  below: { tone: 'red', text: 'Below floor' },
+};
+
+/** Option · Member cost · Lowest cash · Approval · Status. A table from tablet up, stacked rows on a phone. */
+function ComparisonTable({ rows }: { rows: ComparisonRow[] }) {
+  const status = (x: ComparisonRow) => (
+    <div>
+      <Badge tone={STATUS_BADGE[x.status].tone}>{STATUS_BADGE[x.status].text}</Badge>
+      {x.status === 'year_end_only' && <p className="mt-1 text-[13px] text-[#7A4F00]">{x.statusText.replace(/^Year-end only: /, '')}</p>}
+    </div>
+  );
+  return (
+    <>
+      <div className="hidden overflow-hidden rounded-lg border border-[#EFE9DE] sm:block">
+        <table className="w-full text-left text-[15px]">
+          <thead className="bg-[#FBF9F5] text-[13px] text-[#55534E]">
+            <tr><th className="px-4 py-2.5 font-semibold">Option</th><th className="px-4 py-2.5 font-semibold">Member cost</th><th className="px-4 py-2.5 text-right font-semibold">Lowest cash</th><th className="px-4 py-2.5 font-semibold">Approval</th><th className="px-4 py-2.5 font-semibold">Status</th></tr>
+          </thead>
+          <tbody>
+            {rows.map((x) => (
+              <tr key={x.id} className={`border-t border-[#EFE9DE] align-top ${x.status === 'year_end_only' ? 'bg-[#FFFBF2]' : ''}`}>
+                <td className={`px-4 py-3 font-semibold text-[#0B1B2B] ${x.status === 'year_end_only' ? 'border-l-4 border-l-[#C9962E]' : 'border-l-4 border-l-transparent'}`}>{x.option}</td>
+                <td className="px-4 py-3 tabular-nums">{x.memberCost}</td>
+                <td className="px-4 py-3 text-right tabular-nums"><span className={`font-semibold ${x.status !== 'within' ? 'text-[#8E3A28]' : ''}`}>{usd(x.lowestCash)}</span><span className="block text-[13px] text-[#6B675F]">{x.lowestWhen}</span></td>
+                <td className="px-4 py-3">{x.approval}</td>
+                <td className="px-4 py-3">{status(x)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <ul className="space-y-3 sm:hidden">
+        {rows.map((x) => (
+          <li key={x.id} className={`rounded-lg border p-4 ${x.status === 'year_end_only' ? 'border-[#F1DDB0] border-l-4 border-l-[#C9962E] bg-[#FFFBF2]' : 'border-[#EFE9DE]'}`}>
+            <div className="flex items-start justify-between gap-3"><p className="font-semibold text-[#0B1B2B]">{x.option}</p>{status(x)}</div>
+            <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-[15px]">
+              <dt className="text-[#6B675F]">Member cost</dt><dd className="tabular-nums">{x.memberCost}</dd>
+              <dt className="text-[#6B675F]">Lowest cash</dt><dd className="tabular-nums"><b>{usd(x.lowestCash)}</b> <span className="text-[13px] text-[#6B675F]">{x.lowestWhen}</span></dd>
+              <dt className="text-[#6B675F]">Approval</dt><dd>{x.approval}</dd>
+            </dl>
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }
 
@@ -336,12 +537,12 @@ function OptionCard({ o, plan, m, timing, approval }: { o: PlanOption; plan: Res
         <Row k="First contribution" v={`January ${plan.planYear}`} />
         {when && <Row k="Assessment collected" v={`${when.collect}${when.first ? `; first payment ${when.first.name}, ${when.first.label}${when.beforeFirst === false ? ' (before the assessment arrives)' : ''}` : ''}`} />}
       </div>
-      {o.oneTime > 0 && <p className="mt-2 rounded-md bg-[#FFF8EC] px-3 py-2 text-xs text-[#8A5A00]">{approval.assessment ?? ASSESSMENT_FALLBACK}</p>}
-      <p className={`mt-3 rounded-md px-3 py-2 text-xs font-semibold ${o.check.passes ? 'bg-[#EEF4EF] text-[#3E6B54]' : 'bg-[#FBF1EE] text-[#A24936]'}`}>
+      {o.oneTime > 0 && <p className="mt-2 rounded-md bg-[#FFF8EC] px-3 py-2 text-[13px] text-[#8A5A00]">{approval.assessment ?? ASSESSMENT_FALLBACK}</p>}
+      <p className={`mt-3 rounded-md px-3 py-2 text-[13px] font-semibold ${o.check.passes ? 'bg-[#EEF4EF] text-[#2F5D45]' : 'bg-[#FBF1EE] text-[#8E3A28]'}`}>
         {o.check.passes ? `Year ends checked: every year ${plan.planYear}–${last} closes at or above ${usd(plan.floor)}. Lowest: ${usd(o.check.minBalance)} in ${o.check.worstYear}.` : `Still short: lowest ${usd(o.check.minBalance)} in ${o.check.worstYear}.`}
       </p>
       {m.lowest && (
-        <p className={`mt-2 rounded-md px-3 py-2 text-xs ${m.passes ? 'bg-[#EEF4EF] text-[#3E6B54]' : 'bg-[#FBF1EE] text-[#A24936]'}`}>
+        <p className={`mt-2 rounded-md px-3 py-2 text-[13px] ${m.passes ? 'bg-[#EEF4EF] text-[#2F5D45]' : 'bg-[#FBF1EE] text-[#8E3A28]'}`}>
           <b>Year-end only{m.passes ? '' : ': does not hold during the year'}.</b>{' '}
           {m.passes
             ? `Month by month over the next 24 months the lowest point is ${usd(Math.min(m.lowest.low, m.lowest.end))} in ${m.lowest.label}, above the floor.`
@@ -349,7 +550,7 @@ function OptionCard({ o, plan, m, timing, approval }: { o: PlanOption; plan: Res
           {!m.resolved && ' Intra-year timing is unresolved: see question 4.'}
         </p>
       )}
-      <button type="button" onClick={() => setOpen(!open)} className="mt-2 text-xs font-semibold text-[#7A5C2E]">{open ? 'Hide the year-by-year check' : 'Show the year-by-year check'}</button>
+      <button type="button" onClick={() => setOpen(!open)} className="mt-1 min-h-[44px] text-sm font-semibold text-[#7A5C2E] hover:underline">{open ? 'Hide the year-by-year check' : 'Show the year-by-year check'}</button>
       {open && <div className="mt-2"><Recon rows={o.rows} floor={plan.floor} show={plan.years} compact /></div>}
     </div>
   );
@@ -363,8 +564,8 @@ export function Recon({ rows, floor, show = 5, compact }: { rows: YearRow[]; flo
   return (
     <div>
       <div className="overflow-x-auto rounded-lg border border-[#EFE9DE]">
-        <table className={`w-full ${compact ? 'text-xs' : 'text-sm'}`}>
-          <thead className="bg-[#FBF9F5] text-left text-xs text-[#7A766C]">
+        <table className={`w-full ${compact ? 'text-[13px]' : 'text-sm'}`}>
+          <thead className="bg-[#FBF9F5] text-left text-[13px] text-[#6B675F]">
             <tr>
               <th className="px-3 py-2">Year</th><th className="px-3 py-2 text-right">Beginning cash</th>
               {hasOneTime && <th className="px-3 py-2 text-right">Assessment</th>}
@@ -378,30 +579,30 @@ export function Recon({ rows, floor, show = 5, compact }: { rows: YearRow[]; flo
               const below = r.end < floor;
               return (
                 <tr key={r.year} className={`border-t border-[#F3EFE7] align-top tabular-nums ${below ? 'bg-[#FBF1EE]' : ''}`}>
-                  <td className="px-3 py-1.5 font-semibold">{r.year}</td>
-                  <td className="px-3 py-1.5 text-right">{usd(r.start)}</td>
-                  {hasOneTime && <td className="px-3 py-1.5 text-right">{r.oneTime ? `+${usd(r.oneTime)}` : '—'}</td>}
-                  <td className="px-3 py-1.5 text-right">+{usd(r.contribution)}</td>
-                  <td className="px-3 py-1.5 text-right">+{usd(r.interest)}</td>
-                  <td className="px-3 py-1.5 text-right">{r.spend ? `−${usd(r.spend)}` : '—'}</td>
-                  {!compact && <td className="px-3 py-1.5 text-xs text-[#5C5A55]">{r.spends.map((x) => <div key={x.name} title={x.basis}>{x.name}: {usd(x.cents)}<span className="text-[#8A857B]"> · {x.basis}</span></div>)}</td>}
-                  <td className={`px-3 py-1.5 text-right font-semibold ${below ? 'text-[#A24936]' : ''}`}>{usd(r.end)}</td>
-                  <td className={`px-3 py-1.5 text-right ${below ? 'text-[#A24936]' : 'text-[#3E6B54]'}`}>{r.end - floor >= 0 ? '+' : ''}{usd(r.end - floor)}</td>
+                  <td className="px-3 py-2 font-semibold">{r.year}</td>
+                  <td className="px-3 py-2 text-right">{usd(r.start)}</td>
+                  {hasOneTime && <td className="px-3 py-2 text-right">{r.oneTime ? `+${usd(r.oneTime)}` : '—'}</td>}
+                  <td className="px-3 py-2 text-right">+{usd(r.contribution)}</td>
+                  <td className="px-3 py-2 text-right">+{usd(r.interest)}</td>
+                  <td className="px-3 py-2 text-right">{r.spend ? `−${usd(r.spend)}` : '—'}</td>
+                  {!compact && <td className="px-3 py-2 text-[13px] text-[#55534E]">{r.spends.map((x) => <div key={x.name} title={x.basis}>{x.name}: {usd(x.cents)}<span className="text-[#6B675F]"> · {x.basis}</span></div>)}</td>}
+                  <td className={`px-3 py-2 text-right font-semibold ${below ? 'text-[#8E3A28]' : ''}`}>{usd(r.end)}</td>
+                  <td className={`px-3 py-2 text-right ${below ? 'text-[#8E3A28]' : 'text-[#2F5D45]'}`}>{r.end - floor >= 0 ? '+' : ''}{usd(r.end - floor)}</td>
                 </tr>
               );
             })}
           </tbody>
         </table>
       </div>
-      {rows.length > show && <button type="button" onClick={() => setAll(!all)} className="mt-2 text-xs font-semibold text-[#7A5C2E]">{all ? `Show the first ${show} years` : `Show all ${rows.length} years`}</button>}
+      {rows.length > show && <button type="button" onClick={() => setAll(!all)} className="mt-1 min-h-[44px] text-sm font-semibold text-[#7A5C2E] hover:underline">{all ? `Show the first ${show} years` : `Show all ${rows.length} years`}</button>}
     </div>
   );
 }
 
 const Fig = ({ k, v, red }: { k: string; v: string; red?: boolean }) => (
-  <div className="rounded-lg bg-[#FBF9F5] p-3"><p className="text-xs text-[#7A766C]">{k}</p><p className={`font-br-serif text-xl font-semibold tabular-nums ${red ? 'text-[#A24936]' : ''}`}>{v}</p></div>
+  <div className="rounded-lg bg-[#FBF9F5] p-3"><p className="text-[13px] text-[#6B675F]">{k}</p><p className={`font-br-serif text-xl font-semibold tabular-nums ${red ? 'text-[#8E3A28]' : ''}`}>{v}</p></div>
 );
-const Row = ({ k, v, red, bold }: { k: string; v: string; red?: boolean; bold?: boolean }) => <div className="flex justify-between gap-3"><span className="text-[#5C5A55]">{k}</span><span className={`tabular-nums ${bold ? 'font-semibold' : ''} ${red ? 'text-[#A24936]' : ''}`}>{v}</span></div>;
+const Row = ({ k, v, red, bold }: { k: string; v: string; red?: boolean; bold?: boolean }) => <div className="flex justify-between gap-3"><span className="text-[#55534E]">{k}</span><span className={`tabular-nums ${bold ? 'font-semibold' : ''} ${red ? 'text-[#8E3A28]' : ''}`}>{v}</span></div>;
 
 export function ReserveSettingsForm({ s }: { s: any }) {
   const { run, busy, error } = useAct();
@@ -420,10 +621,10 @@ export function ComponentEditor({ c }: { c: any | null }) {
   const { run, busy, error } = useAct();
   const [open, setOpen] = useState(false);
   const [f, setF] = useState({ name: c?.name ?? '', category: c?.category ?? 'facility', install_year: String(c?.install_year ?? new Date().getFullYear()), useful_life: String(c?.useful_life ?? 15), remaining_life_override: c?.remaining_life_override == null ? '' : String(c.remaining_life_override), cost: d(c?.cost_cents), condition: c?.condition ?? 'fair', cost_source: c?.cost_source ?? '', notes: c?.notes ?? '' });
-  if (!open) return <button onClick={() => setOpen(true)} className="text-xs font-semibold text-[#7A5C2E]">{c ? 'Edit' : '+ Add component'}</button>;
+  if (!open) return <button onClick={() => setOpen(true)} className="min-h-[44px] px-1 text-sm font-semibold text-[#7A5C2E] hover:underline">{c ? 'Edit' : '+ Add component'}</button>;
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" onClick={() => setOpen(false)}>
-      <div className="w-full max-w-lg rounded-xl bg-white p-5 text-left shadow-xl" onClick={(e) => e.stopPropagation()}>
+      <div className="w-full max-w-lg rounded-xl bg-white p-4 sm:p-6 text-left shadow-xl" onClick={(e) => e.stopPropagation()}>
         <p className="mb-3 font-br-serif text-lg font-semibold">{c ? 'Edit component' : 'Add a component'}</p>
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="sm:col-span-2"><Field label="Name"><input className={inputCls} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field></div>

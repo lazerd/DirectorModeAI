@@ -7,7 +7,7 @@ import { Button, ErrorLine, Field, inputCls, usd, useAct } from './ui';
 
 export function PeriodPicker({ periods, current }: { periods: { id: string; label: string }[]; current?: string }) {
   const router = useRouter();
-  return <select value={current} onChange={(e) => router.push(`?p=${e.target.value}`)} className="rounded-lg border border-[#D9D1C2] bg-white px-3 py-2 text-sm">{periods.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}</select>;
+  return <select value={current} onChange={(e) => router.push(`?p=${e.target.value}`)} aria-label="Period" className="min-h-[44px] rounded-lg border border-[#CFC6B5] bg-white px-3 py-2 text-base">{periods.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}</select>;
 }
 
 export function BriefControls({ brief, periodId, can }: { brief: { id: string; status: string; gm_note: string } | null; periodId: string; can: { edit: boolean; gm: boolean; approve: boolean } }) {
@@ -28,7 +28,7 @@ export function BriefControls({ brief, periodId, can }: { brief: { id: string; s
           <Button busy={busy === 'note'} onClick={async () => { if (await run('brief_stage', { id: brief.id, stage: 'gm_note', note }, { key: 'note' })) setNoting(false); }}>Save note</Button>
         </div>
       )}
-      <p className="mt-3 text-xs text-[#7A766C]">Directors and their AI assistants only see a brief once the treasurer approves it. Draft → management review → GM note → treasurer approval.</p>
+      <p className="mt-3 text-[13px] text-[#6B675F]">Directors and their AI assistants only see a brief once the treasurer approves it. Draft → management review → GM note → treasurer approval.</p>
       <ErrorLine error={error} />
     </div>
   );
@@ -52,36 +52,36 @@ export function MappingTable({ lines, cats, canEdit, briefStatus }: { lines: L[]
   return (
     <div>
       {conflicts.length > 0 && (
-        <div className="mb-3 rounded-lg border-l-4 border-[#A24936] bg-[#FBF1EE] px-4 py-3 text-sm">
+        <div className="mb-3 rounded-lg border-l-4 border-[#8E3A28] bg-[#FBF1EE] px-4 py-3 text-sm">
           <p className="font-semibold">{conflicts.length} line{conflicts.length === 1 ? ' is' : 's are'} mapped to a different department than {conflicts.length === 1 ? 'its' : 'their'} name suggests.</p>
-          <ul className="mt-1 text-xs text-[#5C5A55]">{conflicts.map((l) => <li key={l.id}><b>{l.account}</b> ({usd(l.actual)}): {mappingConflict(l.account, m[l.id] ?? l.category)}</li>)}</ul>
-          <p className="mt-1 text-xs text-[#5C5A55]">Department results, the brief and Ask all use this mapping. Fix it below, or leave it if the line really belongs there.</p>
+          <ul className="mt-1 text-[13px] text-[#55534E]">{conflicts.map((l) => <li key={l.id}><b>{l.account}</b> ({usd(l.actual)}): {mappingConflict(l.account, m[l.id] ?? l.category)}</li>)}</ul>
+          <p className="mt-1 text-[13px] text-[#55534E]">Department results, the brief and Ask all use this mapping. Fix it below, or leave it if the line really belongs there.</p>
         </div>
       )}
-      <div className="mb-2 flex gap-1 text-xs">{(['pl', 'bs', 'all'] as const).map((k) => <button key={k} onClick={() => setShow(k)} className={`rounded-full px-3 py-1 font-semibold ${show === k ? 'bg-[#0B1B2B] text-white' : 'bg-[#F1EEE8]'}`}>{k === 'pl' ? 'Income statement' : k === 'bs' ? 'Balance sheet' : 'All'}</button>)}</div>
+      <div className="mb-3 flex flex-wrap gap-2 text-sm">{(['pl', 'bs', 'all'] as const).map((k) => <button key={k} onClick={() => setShow(k)} className={`min-h-[44px] rounded-full px-4 font-semibold ${show === k ? 'bg-[#0B1B2B] text-white' : 'bg-[#F1EEE8] text-[#0B1B2B]'}`}>{k === 'pl' ? 'Income statement' : k === 'bs' ? 'Balance sheet' : 'All'}</button>)}</div>
       <div className="max-h-[480px] overflow-auto rounded-lg border border-[#EFE9DE]">
         <table className="w-full text-sm">
-          <thead className="sticky top-0 bg-[#FBF9F5] text-left text-xs text-[#7A766C]"><tr><th className="px-3 py-2">Account</th><th className="px-3 py-2">Category</th><th className="px-3 py-2 text-right">Actual</th><th className="px-3 py-2 text-right">Budget</th><th className="px-3 py-2 text-right">Prior year</th></tr></thead>
+          <thead className="sticky top-0 bg-[#FBF9F5] text-left text-[13px] text-[#6B675F]"><tr><th className="px-3 py-2">Account</th><th className="px-3 py-2">Category</th><th className="px-3 py-2 text-right">Actual</th><th className="px-3 py-2 text-right">Budget</th><th className="px-3 py-2 text-right">Prior year</th></tr></thead>
           <tbody>
             {rows.map((l) => (
               <tr key={l.id} className={`border-t border-[#F3EFE7] ${!l.category && !m[l.id] ? 'bg-[#FFFBF2]' : ''}`}>
                 <td className="px-3 py-1.5">
                   {l.account}
-                  {l.source_ref && <span className="block text-[11px] text-[#8A857B]" title={l.source_text ?? undefined}>{l.source_ref}</span>}
-                  {l.flags?.map((x) => <span key={x} className="block text-[11px] text-[#8A5A00]">{x}</span>)}
-                  {mappingConflict(l.account, m[l.id] ?? l.category) && <span className="block text-[11px] font-semibold text-[#A24936]">Check the department: {mappingConflict(l.account, m[l.id] ?? l.category)}</span>}
+                  {l.source_ref && <span className="block text-[13px] text-[#6B675F]" title={l.source_text ?? undefined}>{l.source_ref}</span>}
+                  {l.flags?.map((x) => <span key={x} className="block text-[13px] text-[#8A5A00]">{x}</span>)}
+                  {mappingConflict(l.account, m[l.id] ?? l.category) && <span className="block text-[13px] font-semibold text-[#8E3A28]">Check the department: {mappingConflict(l.account, m[l.id] ?? l.category)}</span>}
                 </td>
                 <td className="px-3 py-1.5">
                   {canEdit ? (
-                    <select className="w-full rounded border border-[#E4DDD0] bg-white px-1.5 py-1 text-xs" value={m[l.id] ?? l.category ?? ''} onChange={(e) => setM({ ...m, [l.id]: e.target.value })}>
+                    <select className="min-h-[40px] w-full rounded-lg border border-[#CFC6B5] bg-white px-2 py-1 text-sm" value={m[l.id] ?? l.category ?? ''} onChange={(e) => setM({ ...m, [l.id]: e.target.value })}>
                       <option value="">— unmapped —</option>
                       {cats.filter((c) => (l.statement === 'bs') === c.kind.startsWith('bs_')).map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}
                     </select>
-                  ) : <span className="text-xs">{cats.find((c) => c.key === l.category)?.label ?? '—'}</span>}
+                  ) : <span className="text-[13px]">{cats.find((c) => c.key === l.category)?.label ?? '—'}</span>}
                 </td>
                 <td className="px-3 py-1.5 text-right tabular-nums">{usd(l.actual)}</td>
-                <td className="px-3 py-1.5 text-right tabular-nums text-[#7A766C]">{usd(l.budget)}</td>
-                <td className="px-3 py-1.5 text-right tabular-nums text-[#7A766C]">{usd(l.prior)}</td>
+                <td className="px-3 py-1.5 text-right tabular-nums text-[#6B675F]">{usd(l.budget)}</td>
+                <td className="px-3 py-1.5 text-right tabular-nums text-[#6B675F]">{usd(l.prior)}</td>
               </tr>
             ))}
           </tbody>
@@ -99,11 +99,11 @@ export function MappingTable({ lines, cats, canEdit, briefStatus }: { lines: L[]
           <ul className="mt-1 space-y-1">
             {edits.map((x) => (
               <li key={x.l.id}><b>{x.l.account}</b> ({usd(x.l.actual)}): {catLabel(x.l.category)} → {catLabel(x.to)}
-                {x.conflict && <span className="block text-xs font-semibold text-[#A24936]">{x.conflict}</span>}
+                {x.conflict && <span className="block text-[13px] font-semibold text-[#8E3A28]">{x.conflict}</span>}
               </li>
             ))}
           </ul>
-          <p className="mt-2 text-[#5C5A55]">
+          <p className="mt-2 text-[#55534E]">
             {briefStatus && briefStatus !== 'draft'
               ? `The Treasurer’s Brief for this period is ${briefStatus === 'approved' ? 'approved' : 'in management review'}. Saving sends it back to draft and rebuilds it from the new mapping. Directors, the board packet and AI assistants stop seeing it until the treasurer approves it again.`
               : 'Saving rebuilds the draft Treasurer’s Brief from the new mapping.'}
@@ -160,17 +160,17 @@ export function FinImport() {
   }
   return (
     <div className="space-y-3">
-      <p className="text-sm text-[#5C5A55]">Upload the month’s statements the way your controller sends them: the <b>Excel</b> export from Jonas, Clubessential, Northstar or QuickBooks works best (every sheet is read). A <b>CSV</b> works too, and so does a <b>PDF</b> if it has a text layer (a scan can’t be read). Headings are skipped; each subtotal and total is checked against the lines above it, and every imported line keeps its sheet and row (or page and line) so you can trace it back.</p>
+      <p className="text-sm text-[#55534E]">Upload the month’s statements the way your controller sends them: the <b>Excel</b> export from Jonas, Clubessential, Northstar or QuickBooks works best (every sheet is read). A <b>CSV</b> works too, and so does a <b>PDF</b> if it has a text layer (a scan can’t be read). Headings are skipped; each subtotal and total is checked against the lines above it, and every imported line keeps its sheet and row (or page and line) so you can trace it back.</p>
       <div className="grid gap-3 sm:grid-cols-3">
         <Field label="Which month?"><input type="month" className={inputCls} value={month} onChange={(e) => pickMonth(e.target.value)} /></Field>
         <label className="flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-[#D9D1C2] bg-[#FBF9F5] px-4 py-4 text-center hover:border-[#B08D57] sm:col-span-2">
           <span className="font-semibold">{reading ? `Reading ${reading}…` : f.csv ? `✓ ${f.source_note || 'Statement loaded'}` : 'Choose the statement file'}</span>
-          <span className="text-xs text-[#7A766C]">Excel (.xlsx), CSV, or a PDF with a text layer</span>
+          <span className="text-[13px] text-[#6B675F]">Excel (.xlsx), CSV, or a PDF with a text layer</span>
           <input type="file" accept=".xlsx,.pdf,.csv,.txt" className="hidden" disabled={!!reading} onChange={(e) => { const x = e.target.files?.[0]; e.target.value = ''; if (x) onFile(x); }} />
         </label>
       </div>
-      {msg && <p className="text-sm text-[#5C5A55]">{msg}</p>}
-      <button type="button" onClick={() => setDetails((v) => !v)} className="text-xs font-semibold text-[#7A5C2E]">{details ? 'Hide details' : 'Details (optional): period name, dates, statement type, the raw lines'}</button>
+      {msg && <p className="text-sm text-[#55534E]">{msg}</p>}
+      <button type="button" onClick={() => setDetails((v) => !v)} className="min-h-[44px] text-left text-sm font-semibold text-[#7A5C2E] hover:underline">{details ? 'Hide details' : 'Details (optional): period name, dates, statement type, the raw lines'}</button>
       {details && (
         <>
           <div className="grid gap-3 sm:grid-cols-4">
@@ -179,13 +179,13 @@ export function FinImport() {
             <Field label="To"><input type="date" className={inputCls} value={f.period_end} onChange={(e) => setF({ ...f, period_end: e.target.value })} /></Field>
             <Field label="Statement"><select className={inputCls} value={f.statement} onChange={(e) => setF({ ...f, statement: e.target.value })}><option value="auto">Detect (both)</option><option value="pl">Income statement</option><option value="bs">Balance sheet</option></select></Field>
           </div>
-          <textarea rows={6} className={`${inputCls} font-mono text-xs`} value={f.csv} onChange={(e) => setF({ ...f, csv: e.target.value })} placeholder={`Account,Actual,Budget,Prior Year${'\n'}Membership Dues,1450000,1460000,1390000${'\n'}…`} />
+          <textarea rows={6} className={`${inputCls} font-mono text-[13px]`} value={f.csv} onChange={(e) => setF({ ...f, csv: e.target.value })} placeholder={`Account,Actual,Budget,Prior Year${'\n'}Membership Dues,1450000,1460000,1390000${'\n'}…`} />
         </>
       )}
       {dup ? (
         <div className="rounded-lg border-l-4 border-[#C9962E] bg-[#FFFBF2] px-4 py-3 text-sm">
           <p className="font-semibold">Figures for {dup.label} were already imported{dup.status === 'approved' ? ' and approved' : ''} (revision {dup.revision}).</p>
-          <p className="mt-1 text-[#5C5A55]">Importing again replaces them as revision {dup.revision + 1}. Boardroom keeps a record of which lines changed, and the brief goes back to draft: the treasurer has to approve it again before directors or their AI assistants see the new figures.</p>
+          <p className="mt-1 text-[#55534E]">Importing again replaces them as revision {dup.revision + 1}. Boardroom keeps a record of which lines changed, and the brief goes back to draft: the treasurer has to approve it again before directors or their AI assistants see the new figures.</p>
           <div className="mt-2 flex gap-2">
             <Button busy={!!busy} onClick={() => doImport(true)}>Import as revision {dup.revision + 1}</Button>
             <Button kind="ghost" onClick={() => setDup(null)}>Cancel</Button>

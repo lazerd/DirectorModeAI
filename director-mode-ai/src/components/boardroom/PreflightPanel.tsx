@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { Badge, STATUS_TONE, label } from './kit';
 import { CONFIRM_ELEMENTS, decisionOf, readinessLine, shortRef, type AuthoritySummary, type Readiness, type ReadinessItem, type VoteStep } from '@/lib/boardroom/preflight';
 import ElementsConfirm, { type ElementAnswerFn } from './ElementsConfirm';
@@ -8,14 +9,14 @@ import type { BorrowingFacts } from '@/lib/boardroom/borrowing';
 export function VoteStepBlock({ v }: { v: VoteStep }) {
   return (
     <div className="rounded-md bg-white p-2.5 ring-1 ring-[#EFE9DE]">
-      <p className="text-xs font-semibold">{v.body === 'board' ? 'Board vote' : 'Member vote'}: {v.rule}{v.ref && <span className="font-normal text-[#7A766C]"> ({shortRef(v.ref)})</span>}</p>
+      <p className="text-[13px] font-semibold">{v.body === 'board' ? 'Board vote' : 'Member vote'}: {v.rule}{v.ref && <span className="font-normal text-[#6B675F]"> ({shortRef(v.ref)})</span>}</p>
       <p className="mt-1 text-[13px]">{v.purpose}</p>
-      <dl className="mt-1.5 grid gap-0.5 text-xs text-[#5C5A55]">
-        <div><dt className="inline text-[#7A766C]">Who votes: </dt><dd className="inline">{v.explain.eligible}</dd></div>
-        <div><dt className="inline text-[#7A766C]">Quorum: </dt><dd className="inline">{v.explain.quorum}</dd></div>
+      <dl className="mt-1.5 grid gap-0.5 text-[13px] text-[#5C5A55]">
+        <div><dt className="inline text-[#6B675F]">Who votes: </dt><dd className="inline">{v.explain.eligible}</dd></div>
+        <div><dt className="inline text-[#6B675F]">Quorum: </dt><dd className="inline">{v.explain.quorum}</dd></div>
         <div><dd>{v.explain.counts}</dd></div>
         <div><dd>{v.explain.abstentions}</dd></div>
-        <div><dt className="inline text-[#7A766C]">Votes needed: </dt><dd className="inline">{v.explain.needed}</dd></div>
+        <div><dt className="inline text-[#6B675F]">Votes needed: </dt><dd className="inline">{v.explain.needed}</dd></div>
       </dl>
     </div>
   );
@@ -49,26 +50,26 @@ export default function PreflightPanel({ pf, onAnswer, motionId, canAnswer = fal
       {d.reason && <p className={`rounded-md px-2.5 py-1.5 text-[13px] ${members ? 'bg-[#FBF1EE] text-[#8E3A28]' : 'bg-white text-[#5C5A55] ring-1 ring-[#EFE9DE]'}`}>{d.reason}</p>}
       {topDisc.length > 0 && (
         <div className="rounded-md border border-[#EBCFC6] bg-[#FBF1EE] p-2.5">
-          <p className="text-xs font-semibold text-[#8E3A28]">Needs review: these must agree before authority is clear</p>
+          <p className="text-[13px] font-semibold text-[#8E3A28]">Needs review: these must agree before authority is clear</p>
           <ul className="mt-1 space-y-1 text-[13px] text-[#8E3A28]">{topDisc.map((x, i) => <li key={i}>{x.message}</li>)}</ul>
         </div>
       )}
-      {d.provisional && <p className="text-[11px] text-[#8A5A00]">Not final: this counts the suggested elements below until they are confirmed.</p>}
+      {d.provisional && <p className="text-[13px] text-[#8A5A00]">Not final: this counts the suggested elements below until they are confirmed.</p>}
       {pf.borrowing && <BorrowingQuestions check={pf.borrowing} value={borrowing} onChange={onBorrowing} motionId={motionId} editable={!!onBorrowing || canAnswer} />}
       {(pf.elements?.length > 0 || ((!!onAnswer || canAnswer) && Array.isArray(pf.elements))) && <ElementsConfirm elements={pf.elements} onAnswer={onAnswer} motionId={motionId} editable={!!onAnswer || canAnswer} />}
-      {pf.restricted && <p className="rounded-md bg-[#FBF1EE] px-2.5 py-1.5 text-xs text-[#8E3A28]">Executive session, set automatically: directors only. Kept out of AI processing, member letters and ordinary packets.</p>}
+      {pf.restricted && <p className="rounded-md bg-[#FBF1EE] px-2.5 py-1.5 text-[13px] text-[#8E3A28]">Executive session, set automatically: directors only. Kept out of AI processing, member letters and ordinary packets.</p>}
       {pf.votes?.length > 0 ? <div className="space-y-2">{pf.votes.map((v: VoteStep, i: number) => <VoteStepBlock key={i} v={v} />)}</div> : (
         <>
-          {pf.quorum && <p><span className="text-[#7A766C]">Quorum:</span> {pf.quorum}</p>}
-          {pf.threshold && <p><span className="text-[#7A766C]">To pass:</span> {pf.threshold}</p>}
+          {pf.quorum && <p><span className="text-[#6B675F]">Quorum:</span> {pf.quorum}</p>}
+          {pf.threshold && <p><span className="text-[#6B675F]">To pass:</span> {pf.threshold}</p>}
         </>
       )}
       {pf.competing?.length > 0 && (
         <div className="space-y-2">
-          <p className="text-xs font-semibold text-[#8E3A28]">Two provisions disagree. ClubMode doesn’t choose between them.</p>
+          <p className="text-[13px] font-semibold text-[#8E3A28]">Two provisions disagree. ClubMode doesn’t choose between them.</p>
           {pf.competing.map((c: any) => (
             <div key={c.key} className="rounded-md bg-white p-2.5 ring-1 ring-[#EFE9DE]">
-              <p className="text-xs font-semibold">{c.ref ?? c.label}: {c.thresholdText ?? 'threshold not stated'}</p>
+              <p className="text-[13px] font-semibold">{c.ref ?? c.label}: {c.thresholdText ?? 'threshold not stated'}</p>
               {c.quote && <p className="mt-1 font-br-serif text-[13px] italic text-[#2A3340]">“{c.quote}”</p>}
             </div>
           ))}
@@ -82,24 +83,24 @@ export default function PreflightPanel({ pf, onAnswer, motionId, canAnswer = fal
       })()}
       {pf.counsel?.length > 0 && (
         <div className="rounded-md border border-[#E8C9A0] bg-[#FFF8EC] p-2.5">
-          <p className="text-xs font-semibold text-[#8A5A00]">Confirm with counsel</p>
-          <ul className="mt-1 space-y-1 text-xs text-[#5C4518]">{pf.counsel.map((x: string, i: number) => <li key={i}>{x}</li>)}</ul>
+          <p className="text-[13px] font-semibold text-[#8A5A00]">Confirm with counsel</p>
+          <ul className="mt-1 space-y-1 text-[13px] text-[#5C4518]">{pf.counsel.map((x: string, i: number) => <li key={i}>{x}</li>)}</ul>
         </div>
       )}
-      {pf.legalReview && <p className="text-xs text-[#8A5A00]">A recorded legal review is required before a binding result can be recorded.</p>}
+      {pf.legalReview && <p className="text-[13px] text-[#8A5A00]">A recorded legal review is required before a binding result can be recorded.</p>}
       {(() => {
         const open = (pf.unresolved ?? []).filter((x: string) => x !== d.reason && !x.startsWith(CONFIRM_ELEMENTS) && !discMessages.has(x));
-        return open.length > 0 && <ul className="space-y-1">{open.map((x: string, i: number) => <li key={i} className="rounded-md bg-[#FBF0D9] px-2.5 py-1.5 text-xs text-[#8A5A00]">{x}</li>)}</ul>;
+        return open.length > 0 && <ul className="space-y-1">{open.map((x: string, i: number) => <li key={i} className="rounded-md bg-[#FBF0D9] px-2.5 py-1.5 text-[13px] text-[#8A5A00]">{x}</li>)}</ul>;
       })()}
       {pf.authorities?.length > 0 && (
         <details className="group">
-          <summary className="cursor-pointer text-xs font-semibold text-[#7A5C2E]">Sources ({pf.authorities.length})</summary>
+          <summary className="flex min-h-[44px] cursor-pointer items-center text-sm font-semibold text-[#7A5C2E]">Sources ({pf.authorities.length})</summary>
           <div className="mt-2 space-y-2">
             {pf.authorities.map((a: any) => (
               <div key={a.key} className="rounded-md bg-white p-2.5 ring-1 ring-[#EFE9DE]">
-                <p className="text-xs font-semibold">{a.label} {!a.verified && <Badge tone="amber">unverified</Badge>}</p>
+                <p className="text-[13px] font-semibold">{a.label} {!a.verified && <Badge tone="amber">Not verified</Badge>}</p>
                 {a.quote && <p className="mt-1 font-br-serif text-[13px] italic text-[#2A3340]">“{a.quote}”</p>}
-                {a.ref && <p className="mt-1 text-[11px] text-[#7A766C]">{a.ref}</p>}
+                {a.ref && <p className="mt-1 text-[13px] text-[#6B675F]">{a.ref}</p>}
               </div>
             ))}
           </div>
@@ -113,15 +114,15 @@ export default function PreflightPanel({ pf, onAnswer, motionId, canAnswer = fal
 export function AuthorityPanel({ a }: { a: AuthoritySummary }) {
   return (
     <dl className="space-y-2 text-sm">
-      <div><dt className="text-xs text-[#7A766C]">Decided by</dt><dd className={`font-semibold ${a.boardRole === 'recommends' || a.boardRole === 'unsettled' ? 'text-[#8E3A28]' : ''}`}>{a.decider}</dd></div>
+      <div><dt className="text-[13px] text-[#6B675F]">Decided by</dt><dd className={`font-semibold ${a.boardRole === 'recommends' || a.boardRole === 'unsettled' ? 'text-[#8E3A28]' : ''}`}>{a.decider}</dd></div>
       {a.reason && <p className="text-[13px] text-[#5C5A55]">{a.reason}</p>}
-      {a.quorum && <div><dt className="text-xs text-[#7A766C]">Board quorum</dt><dd>{a.quorum}</dd></div>}
-      {a.votesNeeded && <div><dt className="text-xs text-[#7A766C]">{a.boardRole === 'recommends' || a.votes.some((v) => v.body === 'members') ? 'Board vote to recommend it (not approval)' : 'Votes needed'}</dt><dd>{a.votesNeeded}</dd></div>}
+      {a.quorum && <div><dt className="text-[13px] text-[#6B675F]">Board quorum</dt><dd>{a.quorum}</dd></div>}
+      {a.votesNeeded && <div><dt className="text-[13px] text-[#6B675F]">{a.boardRole === 'recommends' || a.votes.some((v) => v.body === 'members') ? 'Board vote to recommend it (not approval)' : 'Votes needed'}</dt><dd>{a.votesNeeded}</dd></div>}
       {a.votes.filter((v) => v.body === 'members').map((v, i) => (
-        <div key={i}><dt className="text-xs text-[#7A766C]">Then the members decide</dt><dd>{`Approval needs ${v.rule}${v.ref ? ` (${shortRef(v.ref)})` : ''}. ${v.explain.needed}`}</dd></div>
+        <div key={i}><dt className="text-[13px] text-[#6B675F]">Then the members decide</dt><dd>{`Approval needs ${v.rule}${v.ref ? ` (${shortRef(v.ref)})` : ''}. ${v.explain.needed}`}</dd></div>
       ))}
-      {a.sources.length > 0 && <div><dt className="text-xs text-[#7A766C]">Source</dt><dd className="text-xs">{a.sources.map((s) => s.ref ?? s.label).filter((x, i, arr) => arr.indexOf(x) === i).join(' · ')}</dd></div>}
-      {!a.settled && <p className="text-xs text-[#8E3A28]">Not settled until the review records which provision governs.</p>}
+      {a.sources.length > 0 && <div><dt className="text-[13px] text-[#6B675F]">Source</dt><dd className="text-[13px]">{a.sources.map((s) => s.ref ?? s.label).filter((x, i, arr) => arr.indexOf(x) === i).join(' · ')}</dd></div>}
+      {!a.settled && <p className="text-[13px] text-[#8E3A28]">Not settled until the review records which provision governs.</p>}
     </dl>
   );
 }
@@ -130,40 +131,74 @@ const R_TONE: Record<string, string> = { ready: 'green', not_confirmed: 'red', n
 const R_LABEL: Record<string, string> = { ready: 'Ready', not_confirmed: 'Not ready', not_ready: 'Not ready' };
 
 /** Done items get a green check; anything missing is red and says who brings it and by when. */
-export function ReadinessMark({ i, className = '' }: { i: Pick<ReadinessItem, 'state'>; className?: string }) {
+export function ReadinessMark({ i, className = '', size = 'sm' }: { i: Pick<ReadinessItem, 'state'>; className?: string; size?: 'sm' | 'md' }) {
   const done = i.state === 'met';
   return (
-    <span aria-hidden className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold text-white ${done ? 'bg-[#2F5D45]' : 'bg-[#A24936]'} ${className}`}>{done ? '✓' : '!'}</span>
+    <span aria-hidden className={`inline-flex shrink-0 items-center justify-center rounded-full font-bold text-white ${size === 'md' ? 'h-5 w-5 text-[13px]' : 'h-4 w-4 text-[10px]'} ${done ? 'bg-[#2F5D45]' : 'bg-[#A24936]'} ${className}`}>{done ? '✓' : '!'}</span>
   );
 }
 
-/** "Ready to decide?": prerequisites from the record. Missing evidence shows as missing, never as done. */
-export function ReadinessPanel({ r }: { r: Readiness }) {
+const shortDue = (d: string) => new Date(d.length === 10 ? d + 'T12:00:00Z' : d).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: d.length === 10 ? 'UTC' : 'America/Los_Angeles' });
+
+/**
+ * "Ready to decide?": prerequisites from the record. Missing evidence shows as missing, never as done.
+ * Missing items come first, each with who brings it and by when; completed items collapse to one line.
+ * `actions` (by item key) puts the matching assignment link or "Attach" control right under the missing item.
+ */
+export function ReadinessPanel({ r, actions }: { r: Readiness; actions?: Record<string, ReactNode> }) {
   const checks = r.items.filter((i) => i.state !== 'info');
+  const open = checks.filter((i) => i.state !== 'met');
+  const done = checks.filter((i) => i.state === 'met');
   const record = r.items.filter((i) => i.state === 'info');
   return (
-    <div className="space-y-3 text-sm">
-      <div className="flex items-center justify-between gap-2">
-        <p className="text-[#5C5A55]">{r.status === 'ready' ? r.summary : `${checks.filter((i) => i.state !== 'met').length} of ${checks.length} still open.`}</p>
+    <div className="space-y-4 text-[15px]">
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-[#55534E]">{r.status === 'ready' ? r.summary : `${open.length} of ${checks.length} still missing.`}</p>
         <Badge tone={R_TONE[r.status]}>{R_LABEL[r.status]}</Badge>
       </div>
-      {checks.length > 0 && (
-        <ul className="space-y-2">
-          {checks.map((i) => {
-            const open = i.state !== 'met';
+      {open.length > 0 && (
+        <ul className="space-y-3">
+          {open.map((i) => {
+            const who = i.ownerName ?? i.owner;
             return (
-              <li key={i.key} className={`rounded-md p-2.5 ${open ? 'bg-[#FBF1EE] ring-1 ring-[#EBCFC6]' : 'bg-[#F1F6F2]'}`}>
-                <p className={`flex items-start gap-2 text-[13px] font-semibold ${open ? 'text-[#8E3A28]' : 'text-[#2F5D45]'}`}><ReadinessMark i={i} className="mt-0.5" />{readinessLine(i)}</p>
-                <p className="mt-1 pl-6 text-[13px] text-[#5C5A55]">{i.detail}</p>
+              <li key={i.key} className="rounded-lg bg-[#FBF1EE] p-3 ring-1 ring-[#EBCFC6] sm:p-4">
+                <div className="flex items-start gap-3">
+                  <ReadinessMark i={i} size="md" className="mt-0.5" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-base font-semibold leading-snug text-[#8E3A28]">{i.kind === 'warning' ? readinessLine(i) : i.label}</p>
+                    {i.kind !== 'warning' && (who || i.due) && <p className="mt-0.5 text-sm font-semibold text-[#0B1B2B]">{[who, i.due ? `due ${shortDue(i.due)}` : null].filter(Boolean).join(' · ')}</p>}
+                    {i.detail && <p className="mt-1.5 text-sm text-[#55534E]">{i.detail}</p>}
+                    {actions?.[i.key] && <div className="mt-3">{actions[i.key]}</div>}
+                  </div>
+                </div>
               </li>
             );
           })}
         </ul>
       )}
-      {record.length > 0 && (
-        <ul className="space-y-2">
-          {record.map((i) => <li key={i.key} className="rounded-md bg-[#FBF9F5] p-2.5"><p className="text-xs font-semibold text-[#7A766C]">From the record</p><p className="mt-1 text-[13px]">{i.detail}</p></li>)}
+      {done.length > 0 && (
+        <ul className="divide-y divide-[#EFE9DE] rounded-lg border border-[#EFE9DE]">
+          {done.map((i) => (
+            <li key={i.key}>
+              <details className="group">
+                <summary className="flex min-h-[44px] cursor-pointer list-none items-center gap-3 px-3 py-2 [&::-webkit-details-marker]:hidden">
+                  <ReadinessMark i={i} size="md" />
+                  <span className="min-w-0 flex-1 font-semibold text-[#2F5D45]">{i.kind === 'warning' ? readinessLine(i) : i.label}</span>
+                  {i.detail && <span className="text-[13px] text-[#6B675F] group-open:hidden">Details</span>}
+                </summary>
+                {i.detail && <p className="px-3 pb-3 pl-11 text-sm text-[#55534E]">{i.detail}</p>}
+              </details>
+            </li>
+          ))}
         </ul>
+      )}
+      {record.length > 0 && (
+        <details className="group">
+          <summary className="flex min-h-[44px] cursor-pointer list-none items-center text-sm font-semibold text-[#7A5C2E] hover:underline [&::-webkit-details-marker]:hidden">From the record ({record.length})</summary>
+          <ul className="space-y-2">
+            {record.map((i) => <li key={i.key} className="rounded-md bg-[#FBF9F5] p-3 text-sm">{i.detail}</li>)}
+          </ul>
+        </details>
       )}
     </div>
   );

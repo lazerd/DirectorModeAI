@@ -18,17 +18,17 @@ export function LegalReviewForm({ motionId, need, competing, existing, canRecord
     return (
       <div className="space-y-2 text-sm">
         <p>Recorded by {existing.by}, {new Date(existing.at).toLocaleDateString('en-US', { dateStyle: 'medium' })}{existing.counsel ? `, with ${existing.counsel}` : ''}.</p>
-        {chosen && <p><span className="text-[#7A766C]">Governing provision:</span> {chosen.ref ?? chosen.label} ({chosen.thresholdText})</p>}
-        <ul className="space-y-1 text-xs">{need.checklist.map((c) => <li key={c.key}><b>{c.label.split(':')[0]}:</b> {existing.notes?.[c.key]}</li>)}</ul>
-        {canRecord && <button className="text-xs font-semibold text-[#7A5C2E]" onClick={() => setOpen(true)}>Update the review</button>}
+        {chosen && <p><span className="text-[#6B675F]">Governing provision:</span> {chosen.ref ?? chosen.label} ({chosen.thresholdText})</p>}
+        <ul className="space-y-1 text-[13px]">{need.checklist.map((c) => <li key={c.key}><b>{c.label.split(':')[0]}:</b> {existing.notes?.[c.key]}</li>)}</ul>
+        {canRecord && <Button kind="link" className="text-sm" onClick={() => setOpen(true)}>Update the review</Button>}
       </div>
     );
   }
-  if (!canRecord) return <p className="text-sm text-[#5C5A55]">{need.reason} Not recorded yet. The president or secretary records it.</p>;
-  if (!open) return <div className="space-y-2"><p className="text-sm text-[#5C5A55]">{need.reason}</p><Button kind="brass" onClick={() => setOpen(true)}>Record the legal review</Button></div>;
+  if (!canRecord) return <p className="text-sm text-[#55534E]">{need.reason} Not recorded yet. The president or secretary records it.</p>;
+  if (!open) return <div className="space-y-2"><p className="text-sm text-[#55534E]">{need.reason}</p><Button onClick={() => setOpen(true)}>Record the legal review</Button></div>;
   return (
     <div className="space-y-3">
-      <p className="text-sm text-[#5C5A55]">{need.reason}</p>
+      <p className="text-sm text-[#55534E]">{need.reason}</p>
       {need.kind === 'bylaw_amendment' && competing?.length ? (
         <Field label="Which provision governs this amendment">
           <select className={inputCls} value={provision} onChange={(e) => setProvision(e.target.value)}>
@@ -74,7 +74,7 @@ export function VoteVisibilityForm({ value }: { value: { advance: string; final:
       </div>
       <div className="flex items-center gap-3">
         <Button kind="secondary" busy={busy === 'vote_visibility'} onClick={async () => { if (await run('vote_visibility', v)) setSaved(true); }}>Save</Button>
-        {saved && <span className="text-xs text-[#2F5D45]">Saved.</span>}
+        {saved && <span className="text-[13px] text-[#2F5D45]">Saved.</span>}
       </div>
       <ErrorLine error={error} />
     </div>
@@ -86,8 +86,8 @@ export function RsvpButtons({ meetingId, current }: { meetingId: string; current
   const { run, busy } = useAct();
   const opts: [string, string][] = [['attending', 'I plan to attend'], ['not_attending', 'I can’t attend'], ['unsure', 'Not sure']];
   return (
-    <div className="flex flex-wrap gap-1">
-      {opts.map(([k, l]) => <button key={k} disabled={!!busy} onClick={() => run('rsvp', { meeting_id: meetingId, response: k })} className={`rounded-full px-2.5 py-1 text-xs font-semibold ${current === k ? 'bg-[#0B1B2B] text-white' : 'bg-[#F1EEE8] text-[#5C5A55]'}`}>{l}</button>)}
+    <div className="flex flex-wrap gap-2" role="group" aria-label="Your RSVP">
+      {opts.map(([k, l]) => <button key={k} disabled={!!busy} aria-pressed={current === k} onClick={() => run('rsvp', { meeting_id: meetingId, response: k })} className={`min-h-[44px] rounded-full px-3.5 text-[13px] font-semibold sm:min-h-[36px] ${current === k ? 'bg-[#0B1B2B] text-white' : 'bg-[#F1EEE8] text-[#55534E] hover:bg-[#E9E4DA]'}`}>{l}</button>)}
     </div>
   );
 }
@@ -97,8 +97,8 @@ export function AttendanceMark({ meetingId, personId, state }: { meetingId: stri
   const { run, busy } = useAct();
   const opts: [string, string][] = [['present', 'Present'], ['absent', 'Absent'], ['left', 'Left']];
   return (
-    <span className="flex gap-1">
-      {opts.map(([k, l]) => <button key={k} disabled={!!busy} onClick={() => run('attendance', { meeting_id: meetingId, person_id: personId, state: k })} className={`rounded-full px-2 py-0.5 text-xs font-semibold ${state === k ? (k === 'present' ? 'bg-[#E7F0EA] text-[#2F5D45] ring-1 ring-[#2F5D45]' : 'bg-[#0B1B2B] text-white') : 'bg-[#F1EEE8] text-[#7A766C]'}`}>{l}</button>)}
+    <span className="flex flex-wrap gap-1.5" role="group" aria-label="Attendance">
+      {opts.map(([k, l]) => <button key={k} disabled={!!busy} aria-pressed={state === k} onClick={() => run('attendance', { meeting_id: meetingId, person_id: personId, state: k })} className={`min-h-[44px] rounded-full px-3 text-[13px] font-semibold sm:min-h-[32px] ${state === k ? (k === 'present' ? 'bg-[#E7F0EA] text-[#2F5D45] ring-1 ring-[#2F5D45]' : 'bg-[#0B1B2B] text-white') : 'bg-[#F1EEE8] text-[#55534E]'}`}>{l}</button>)}
     </span>
   );
 }

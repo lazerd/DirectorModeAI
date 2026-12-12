@@ -159,8 +159,8 @@ export function briefInsights(metrics: Metric[], extra: { reserveFirstShortYear?
   if (extra.reserveFirstShortYear) {
     out.push({ id: 'reserve_short', severity: 'act', metric_id: 'reserve_projection', value: extra.reserveFirstShortYear,
       finding: `At the current contribution, reserves drop below the board's floor in ${extra.reserveFirstShortYear}${extra.reserveGapCents ? `; the worst year is ${extra.reserveWorstYear}, ${usd(extra.reserveGapCents)} below the floor` : ''}.`,
-      action: extra.reserveFirstYearGapCents ? `Capital & Reserves shows the options that keep every year above the floor. ${extra.reserveFirstShortYear} alone is ${usd(extra.reserveFirstYearGapCents)} short, so a contribution raise spread over years can’t cover it by itself; the board should choose between an assessment, deferring work and a higher contribution.` : 'Capital & Reserves shows the contribution, assessment and deferral options that keep every year above the floor.',
-      basis: 'The reserve projection on Capital & Reserves, at the current settings.' });
+      action: extra.reserveFirstYearGapCents ? `Capital & reserves shows the options that keep every year above the floor. ${extra.reserveFirstShortYear} alone is ${usd(extra.reserveFirstYearGapCents)} short, so a contribution raise spread over years can’t cover it by itself; the board should choose between an assessment, deferring work and a higher contribution.` : 'Capital & Reserves shows the contribution, assessment and deferral options that keep every year above the floor.',
+      basis: 'The reserve projection on Capital & reserves, at the current settings.' });
   }
   if (extra.deferredCents && extra.deferredCents > 0) {
     out.push({ id: 'deferred', severity: 'act', metric_id: 'deferred_maintenance', value: extra.deferredCents,

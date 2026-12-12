@@ -42,5 +42,5 @@ export function ObjectiveAdd({ people }: { people: { id: string; name: string }[
 
 export function ObjectiveUpdate({ o, people, canRemove }: { o: Obj; people: { id: string; name: string }[]; canRemove: boolean }) {
   const [open, setOpen] = useState(false);
-  return <><button onClick={() => setOpen(true)} className="text-xs font-semibold text-[#7A5C2E]">Update</button>{open && <Editor o={o} people={people} canRemove={canRemove} onDone={() => setOpen(false)} />}</>;
+  return <><button onClick={() => setOpen(true)} className="inline-flex min-h-[44px] items-center text-sm font-semibold text-[#7A5C2E] hover:underline">Update</button>{open && <Editor o={o} people={people} canRemove={canRemove} onDone={() => setOpen(false)} />}</>;
 }

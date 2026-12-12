@@ -42,28 +42,37 @@ export default async function AppLayout({ children }: { children: React.ReactNod
       <aside data-print-hide className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col overflow-y-auto border-r border-[#E4DDD0] bg-[#0B1B2B] text-white lg:flex">
         <Link href="/boardroom/app" className="flex items-center gap-2.5 px-5 pb-4 pt-6">
           <Mark />
-          <span className="leading-tight"><span className="block font-br-serif text-lg font-semibold">Boardroom</span><span className="block text-[10px] uppercase tracking-[0.2em] text-[#C9B48C]">by ClubMode</span></span>
+          <span className="leading-tight"><span className="block font-br-serif text-lg font-semibold">Boardroom</span><span className="block text-[13px] text-[#C9B48C]">by ClubMode</span></span>
         </Link>
         <div className="px-3"><OrgSwitcher orgs={s.orgs} current={s.org.id} /></div>
-        {s.org.is_demo && <p className="mx-5 mt-2 rounded-md border border-[#C9B48C]/40 px-2 py-1 text-[11px] text-[#E8DCC3]">Sample club — all records are fictional</p>}
         <BoardNav finance={s.can.finance} />
-        <div className="mt-auto border-t border-white/10 px-5 py-4 text-xs">
+        <div className="mt-auto border-t border-white/10 px-5 py-4 text-sm">
           <p className="font-semibold">{s.person.name}</p>
-          <p className="text-white/60">{roleText}</p>
+          <p className="text-white/65">{roleText}</p>
           <Link href="/boardroom/app/connect" className="mt-2 inline-block text-[#C9B48C] hover:underline">{s.org.is_demo ? 'See how Claude or ChatGPT works' : 'Connect Claude or ChatGPT'}</Link>
-          <p className="mt-3 text-white/50"><Link href="/boardroom/privacy" className="hover:underline">Privacy</Link> · <Link href="/boardroom/terms" className="hover:underline">Terms</Link></p>
+          <p className="mt-3 text-[13px] text-white/65"><Link href="/boardroom/privacy" className="hover:underline">Privacy</Link> · <Link href="/boardroom/terms" className="hover:underline">Terms</Link></p>
         </div>
       </aside>
       <div data-app-content className="min-w-0 flex-1 lg:pl-64">
-        <div data-print-hide className="lg:hidden"><BoardNav finance={s.can.finance} mobile /></div>
+        <div data-print-hide className="contents lg:hidden"><BoardNav finance={s.can.finance} mobile person={s.person.name} role={roleText} /></div>
+        {/* The one place the sample disclaimer appears: a single line, with the explanation one tap away. */}
         {s.org.is_demo && (
-          <div data-print-hide className="border-b border-[#E3D2B0] bg-[#F3EAD9] px-6 py-2 text-xs text-[#6B4F22]">
-            <b>{s.org.settings?.sample_label ?? 'Sample club — all records are fictional'}.</b> {s.org.settings?.demo_note ?? 'Fictional board members and records.'}
-            {s.demoVisitor && !s.demoVisitor.startsWith('u:') && <> <ResetSample className="text-[#6B4F22]" /></>}
+          <div data-print-hide className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-[#E3D2B0] bg-[#F3EAD9] px-4 py-1.5 text-sm text-[#6B4F22] sm:px-6 lg:px-8">
+            <details className="group min-w-0 flex-1 basis-full sm:basis-0">
+              <summary className="flex min-h-[36px] cursor-pointer list-none flex-wrap items-center gap-x-2 [&::-webkit-details-marker]:hidden">
+                <b className="font-semibold">{String(s.org.settings?.sample_label ?? 'Sample club — all records are fictional').replace(/\s+—\s+/, ': ')}.</b>
+                <span className="text-[13px] underline underline-offset-2 group-open:hidden">About this sample</span>
+                <span className="hidden text-[13px] underline underline-offset-2 group-open:inline">Hide</span>
+              </summary>
+              <p className="max-w-3xl pb-2 text-[13px] leading-relaxed">
+                {s.org.settings?.demo_note ?? 'Fictional board members and records.'}
+                {s.demoVisitor && !s.demoVisitor.startsWith('u:') && <> <ResetSample className="text-[#6B4F22]" /></>}
+              </p>
+            </details>
             {personas.length > 0 && <ActAsBar personas={personas} acting={s.actingAs ? s.person.id : null} />}
           </div>
         )}
-        <main className="mx-auto max-w-6xl px-5 py-8 lg:px-10">{children}</main>
+        <main className="mx-auto max-w-6xl px-4 pb-28 pt-6 sm:px-6 lg:px-8 lg:pb-12 lg:pt-8">{children}</main>
       </div>
     </div>
   );

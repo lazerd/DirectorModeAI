@@ -51,16 +51,16 @@ export default async function Benchmarks({ searchParams: sp }: { searchParams: {
   return (
     <div className="space-y-6">
       <PageHead eyebrow="Benchmarks" title="How you compare to peer clubs" />
-      <p className="max-w-3xl text-sm text-[#5C5A55]">Built from public IRS Form 990 filings of {counts.usable.toLocaleString()} tax-exempt social clubs (501(c)(7)), each counted once from its latest return that reports revenue{counts.years ? `, tax years ${counts.years.min}–${counts.years.max}` : ''}. By default a peer counts only if its latest return is for tax year {recentFrom()} or later. Peer groups smaller than {MIN_COHORT} clubs are never shown. These are year-end tax-return figures: good for size, payroll, debt and leverage; your Treasurer’s Brief is the place for operating detail.</p>
+      <p className="max-w-3xl text-base text-[#55534E]">Built from public IRS Form 990 filings of {counts.usable.toLocaleString()} tax-exempt social clubs (501(c)(7)), each counted once from its latest return that reports revenue{counts.years ? `, tax years ${counts.years.min}–${counts.years.max}` : ''}. By default a peer counts only if its latest return is for tax year {recentFrom()} or later. Peer groups smaller than {MIN_COHORT} clubs are never shown. These are year-end tax-return figures: good for size, payroll, debt and leverage; your Treasurer’s Brief is the place for operating detail.</p>
       {!mine.length && (
         <Card title={typed ? 'Your figures (not saved)' : 'No public 990 for this club'}>
           <p className="mb-3 text-sm text-[#5C5A55]">{s.org.ein ? `We couldn’t find a Form 990 for EIN ${s.org.ein}.` : 'This club has no EIN on file, or files as a taxable club, so there’s no public 990 to read.'} Type last year’s figures from your audited statements to see where the club sits. Only revenue is required; add total expenses (including depreciation, as a 990 reports them) to get the surplus comparison. Nothing you type is stored.</p>
           <form className="grid gap-2 sm:grid-cols-7">
             <input type="hidden" name="type" value={type} /><input type="hidden" name="band" value={band} /><input type="hidden" name="area" value={area} /><input type="hidden" name="recent" value={recent} />
             {([['rev', 'Total revenue'], ['exp', 'Total expenses (incl. depreciation)'], ['pay', 'Salaries + payroll tax'], ['debt', 'Secured debt'], ['assets', 'Total assets'], ['liab', 'Total liabilities']] as const).map(([k, l]) => (
-              <label key={k} className="text-xs text-[#6B675F]">{l}<input name={k} defaultValue={(searchParams as any)[k] ?? ''} inputMode="numeric" placeholder="$" className="mt-1 w-full rounded-lg border border-[#D9D1C2] bg-white px-2 py-1.5 text-sm" /></label>
+              <label key={k} className="text-[13px] text-[#6B675F]">{l}<input name={k} defaultValue={(searchParams as any)[k] ?? ''} inputMode="numeric" placeholder="$" className="mt-1 w-full rounded-lg border border-[#D9D1C2] bg-white px-2 py-1.5 text-sm" /></label>
             ))}
-            <button className="self-end rounded-lg bg-[#0B1B2B] px-4 py-2 text-sm font-semibold text-white">Compare</button>
+            <button className="self-end inline-flex min-h-[44px] items-center rounded-lg bg-[#0B1B2B] px-4 text-[15px] font-semibold text-white hover:bg-[#1A2F45]">Compare</button>
           </form>
         </Card>
       )}
@@ -72,11 +72,11 @@ export default async function Benchmarks({ searchParams: sp }: { searchParams: {
             <select name="recent" defaultValue={recent} className="rounded-lg border border-[#D9D1C2] bg-white px-3 py-2 text-sm"><option value="3">Latest return {recentFrom(3)} or later</option><option value="5">Latest return {recentFrom(5)} or later</option><option value="all">Any year on file</option></select>
             <select name="area" defaultValue={area} className="rounded-lg border border-[#D9D1C2] bg-white px-3 py-2 text-sm"><option value="all">Nationwide</option>{myRegion && <option value="region">{myRegion} only</option>}{(club?.state ?? s.org.state) && <option value="state">{club?.state ?? s.org.state} only</option>}</select>
             {typed && (['rev', 'exp', 'pay', 'debt', 'assets', 'liab'] as const).map((k) => (searchParams as any)[k] ? <input key={k} type="hidden" name={k} value={(searchParams as any)[k]} /> : null)}
-            <button className="rounded-lg bg-[#0B1B2B] px-4 py-2 text-sm font-semibold text-white">Compare</button>
+            <button className="inline-flex min-h-[44px] items-center rounded-lg bg-[#0B1B2B] px-4 text-[15px] font-semibold text-white hover:bg-[#1A2F45]">Compare</button>
           </form>
           <div className="space-y-1 text-sm">
             <p><b>{club.name}</b>, {typed ? 'figures you entered' : <>tax year {club.tax_year} (<a className="underline" href={ownLink!.url} target="_blank" rel="noreferrer">{ownLink!.exact ? 'the return used' : 'filings'}</a>)</>} · compared against <b>{r.unique}</b> unique peer clubs{states ? ` in ${area === 'state' ? states[0] : `the ${myRegion}`}` : ''}</p>
-            <p className="text-xs text-[#7A766C]">How the {r.unique} were chosen: {r.universe.toLocaleString()} clubs with a usable return{r.excluded.self ? `, less this club` : ''}{r.excluded.old ? `, less ${r.excluded.old.toLocaleString()} whose latest return is older than ${minYear}` : ''}{r.excluded.type ? `, less ${r.excluded.type.toLocaleString()} of other club types` : ''}{r.excluded.area ? `, less ${r.excluded.area.toLocaleString()} outside the area` : ''}{r.excluded.size ? `, less ${r.excluded.size.toLocaleString()} outside the revenue range` : ''}. Tax years used: {yearList.map(([y, n]) => `${y} (${n})`).join(', ') || 'none'}.</p>
+            <p className="text-[13px] text-[#6B675F]">How the {r.unique} were chosen: {r.universe.toLocaleString()} clubs with a usable return{r.excluded.self ? `, less this club` : ''}{r.excluded.old ? `, less ${r.excluded.old.toLocaleString()} whose latest return is older than ${minYear}` : ''}{r.excluded.type ? `, less ${r.excluded.type.toLocaleString()} of other club types` : ''}{r.excluded.area ? `, less ${r.excluded.area.toLocaleString()} outside the area` : ''}{r.excluded.size ? `, less ${r.excluded.size.toLocaleString()} outside the revenue range` : ''}. Tax years used: {yearList.map(([y, n]) => `${y} (${n})`).join(', ') || 'none'}.</p>
           </div>
           {r.suppressed ? <Empty>Fewer than {MIN_COHORT} clubs match these filters, so the comparison is hidden. Widen the peer group.</Empty> : (
             <Card title="Peer comparison">
@@ -89,7 +89,7 @@ export default async function Benchmarks({ searchParams: sp }: { searchParams: {
                     <div key={x.id}>
                       <div className="flex flex-wrap items-baseline justify-between gap-2">
                         <p className="font-semibold">{x.label}</p>
-                        <p className="text-sm"><span className="font-br-serif text-lg font-semibold">{f(x.fmt, x.club)}</span>{x.percentile != null && <span className="ml-2 text-xs text-[#7A766C]">at or above {Math.round(x.percentile * 100)}% of peers</span>}</p>
+                        <p className="text-sm"><span className="font-br-serif text-lg font-semibold">{f(x.fmt, x.club)}</span>{x.percentile != null && <span className="ml-2 text-[13px] text-[#6B675F]">at or above {Math.round(x.percentile * 100)}% of peers</span>}</p>
                       </div>
                       {x.median != null && (
                         <div className="relative mt-2 h-8">
@@ -99,25 +99,25 @@ export default async function Benchmarks({ searchParams: sp }: { searchParams: {
                           {x.club != null && <div className="absolute top-1.5 h-5 w-5 -translate-x-1/2 rounded-full border-2 border-white bg-[#0B1B2B] shadow" style={{ left: pos(x.club) }} />}
                         </div>
                       )}
-                      <p className="text-xs text-[#7A766C]">Middle half of peers {f(x.fmt, x.p25)} to {f(x.fmt, x.p75)} · median {f(x.fmt, x.median)} · {x.n} clubs{x.missing ? ` (${x.missing} left out: figure not reported)` : ''} · {x.note}</p>
-                      <p className="mt-1 text-xs text-[#5C5A55]"><span className="font-semibold">How it’s calculated:</span> {x.definition}</p>
-                      <p className="mt-0.5 text-xs text-[#5C5A55]"><span className="font-semibold">Reading it:</span> {x.context}</p>
+                      <p className="text-[13px] text-[#6B675F]">Middle half of peers {f(x.fmt, x.p25)} to {f(x.fmt, x.p75)} · median {f(x.fmt, x.median)} · {x.n} clubs{x.missing ? ` (${x.missing} left out: figure not reported)` : ''} · {x.note}</p>
+                      <p className="mt-1 text-[13px] text-[#5C5A55]"><span className="font-semibold">How it’s calculated:</span> {x.definition}</p>
+                      <p className="mt-0.5 text-[13px] text-[#5C5A55]"><span className="font-semibold">Reading it:</span> {x.context}</p>
                     </div>
                   );
                 })}
               </div>
-              <p className="mt-6 text-xs text-[#7A766C]">● your club · ▮ peer median · shaded band = middle 50% of peers. A percentile is a position, not a grade: “better” depends on what the club has chosen to do.</p>
-              <details className="mt-4 text-xs">
+              <p className="mt-6 text-[13px] text-[#6B675F]">● your club · ▮ peer median · shaded band = middle 50% of peers. A percentile is a position, not a grade: “better” depends on what the club has chosen to do.</p>
+              <details className="mt-4 text-[13px]">
                 <summary className="cursor-pointer font-semibold text-[#7A5C2E]">The {r.peers.length} peer clubs, with links to their filings</summary>
-                <p className="mt-1 text-[#7A766C]">Names and filings are public. Their figures aren’t shown here one by one; open a filing to see it. {exactLinks === r.peers.length ? 'Each link opens the exact return used in this comparison.' : `${exactLinks} of ${r.peers.length} links open the exact return used; for the rest ProPublica has no copy of that return on file, so the link opens the club’s ProPublica page, which lists each year’s return.`}</p>
-                <ul className="mt-2 grid gap-x-4 gap-y-0.5 sm:grid-cols-2">{r.peers.map((p) => <li key={p.ein}><a className="underline" href={p.url} target="_blank" rel="noreferrer">{p.name}</a> <span className="text-[#7A766C]">{p.state ?? ''} · tax year {p.tax_year}{p.exact ? ' · return' : ' · club page'}</span></li>)}</ul>
+                <p className="mt-1 text-[#6B675F]">Names and filings are public. Their figures aren’t shown here one by one; open a filing to see it. {exactLinks === r.peers.length ? 'Each link opens the exact return used in this comparison.' : `${exactLinks} of ${r.peers.length} links open the exact return used; for the rest ProPublica has no copy of that return on file, so the link opens the club’s ProPublica page, which lists each year’s return.`}</p>
+                <ul className="mt-2 grid gap-x-4 gap-y-0.5 sm:grid-cols-2">{r.peers.map((p) => <li key={p.ein}><a className="underline" href={p.url} target="_blank" rel="noreferrer">{p.name}</a> <span className="text-[#6B675F]">{p.state ?? ''} · tax year {p.tax_year}{p.exact ? ' · return' : ' · club page'}</span></li>)}</ul>
               </details>
             </Card>
           )}
           {mine.length > 1 && (
             <Card title="Your own trend (from your 990s)">
               <table className="w-full text-sm">
-                <thead className="text-left text-xs text-[#7A766C]"><tr><th className="py-1">Year</th><th>Revenue</th><th>Expenses</th><th>Surplus</th><th>Salaries</th><th>Secured debt</th><th>Net assets</th></tr></thead>
+                <thead className="text-left text-[13px] text-[#6B675F]"><tr><th className="py-1">Year</th><th>Revenue</th><th>Expenses</th><th>Surplus</th><th>Salaries</th><th>Secured debt</th><th>Net assets</th></tr></thead>
                 <tbody>{mine.map((m) => <tr key={m.tax_year} className="border-t border-[#F3EFE7] tabular-nums"><td className="py-1.5">{m.tax_year}</td><td>{f('usd', m.revenue)}</td><td>{f('usd', m.expenses)}</td><td className={(m.revenue ?? 0) - (m.expenses ?? 0) < 0 ? 'text-[#A24936]' : ''}>{f('usd', (m.revenue ?? 0) - (m.expenses ?? 0))}</td><td>{f('usd', m.salaries)}</td><td>{f('usd', m.mortgage)}</td><td>{f('usd', m.net_assets)}</td></tr>)}</tbody>
               </table>
             </Card>
@@ -125,7 +125,7 @@ export default async function Benchmarks({ searchParams: sp }: { searchParams: {
         </>
       )}
       <Card title="About this data">
-        <ul className="list-disc space-y-1 pl-5 text-xs text-[#5C5A55]">
+        <ul className="list-disc space-y-1 pl-5 text-[13px] text-[#5C5A55]">
           <li>{DATA_NOTES.source}</li>
           <li>{DATA_NOTES.latest} On file: {counts.filings.toLocaleString()} filings from {counts.clubsOnFile.toLocaleString()} clubs; {counts.usable.toLocaleString()} have a latest return with revenue.</li>
           <li>{DATA_NOTES.amended}</li>

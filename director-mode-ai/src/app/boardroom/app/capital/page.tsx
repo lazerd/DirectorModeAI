@@ -35,31 +35,31 @@ export default async function Capital() {
 
   return (
     <div className="space-y-6">
-      <PageHead eyebrow="Capital & Reserves" title="What the club owns, and what it will cost to keep" />
+      <PageHead eyebrow="Capital & reserves" title="What the club owns, and what it will cost to keep" />
       {plan ? (
         <CapitalPlanner plan={plan} components={comps.map((c) => ({ id: c.id, name: c.name, cost_cents: c.cost_cents }))} defaultQuote={defaultQuote} known={known} defaultPayMonth={motionMonth} approval={approval}
           settings={{ reserve_cents: st!.reserve_cents, committed_cents: st!.committed_cents, floor_cents: st!.floor_cents, annual_contribution_cents: st!.annual_contribution_cents, inflation_pct: Number(st!.inflation_pct), interest_pct: Number(st!.interest_pct) }}
-          percentFunded={cap.percentFunded} percentFundedHint={`Today, the same in both scenarios. Cash after commitments ÷ fully funded balance. ${METRIC_REFERENCE.percent_funded.text}`} />
-      ) : <Card title="Reserve plan"><p className="text-sm text-[#5C5A55]">Enter the reserve settings below to see the projection.</p></Card>}
+          percentFunded={cap.percentFunded} percentFundedHint={`cash after commitments ÷ fully funded balance, today (the same in every scenario). ${METRIC_REFERENCE.percent_funded.text}`} />
+      ) : <Card title="Reserve plan"><p className="text-base text-[#55534E]">Enter the reserve settings below to see the projection.</p></Card>}
 
       <Card title="Reserve settings">
-        {canEdit ? <ReserveSettingsForm s={st} /> : <p className="text-sm text-[#5C5A55]">Set by the treasurer.</p>}
+        {canEdit ? <ReserveSettingsForm s={st} /> : <p className="text-base text-[#55534E]">Set by the treasurer.</p>}
       </Card>
 
       <Card title={`Components (${comps.length})`} action={canEdit ? <ComponentEditor c={null} /> : null}>
-        <p className="mb-3 text-sm text-[#5C5A55]">“Past rated life” means the install year plus the expected life has passed. That’s a calendar estimate, not proof the work is needed now: a component can outlast its rating, or fail early. Only an inspection (entered as “years left”) confirms it. The projection schedules past-life items in {cap.planYear} until someone records a condition check.</p>
+        <p className="mb-4 text-sm leading-relaxed text-[#55534E]">“Past rated life” means the install year plus the expected life has passed. That’s a calendar estimate, not proof the work is needed now: a component can outlast its rating, or fail early. Only an inspection (entered as “years left”) confirms it. The projection schedules past-life items in {cap.planYear} until someone records a condition check.</p>
         <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead className="text-left text-xs text-[#7A766C]"><tr><th className="py-2">Component</th><th>Installed</th><th>Life</th><th>Years left</th><th>Status</th><th>Condition</th><th className="text-right">Replacement cost</th><th></th></tr></thead>
+          <table className="w-full min-w-[720px] text-[15px]">
+            <thead className="text-left text-[13px] text-[#55534E]"><tr><th className="py-2">Component</th><th>Installed</th><th>Life</th><th>Years left</th><th>Status</th><th>Condition</th><th className="text-right">Replacement cost</th><th></th></tr></thead>
             <tbody>
               {comps.map((c: any) => {
                 const left = remainingLife(c, cap.year); const ds = dueStatus(c, cap.year);
                 return (
                   <tr key={c.id} className="border-t border-[#F3EFE7]">
-                    <td className="py-2"><p className="font-semibold">{c.name}</p><p className="text-xs text-[#7A766C]">{c.category}{c.cost_source ? ` · ${c.cost_source}` : ''}{c.cost_year ? ` · ${c.cost_year} dollars` : ''}</p></td>
+                    <td className="py-3 pr-3"><p className="font-semibold">{c.name}</p><p className="text-[13px] text-[#6B675F]">{c.category}{c.cost_source ? ` · ${c.cost_source}` : ''}{c.cost_year ? ` · ${c.cost_year} dollars` : ''}</p></td>
                     <td>{c.install_year}</td><td>{c.useful_life} yrs</td>
                     <td>{c.remaining_life_override != null ? `${left} (inspected)` : left}</td>
-                    <td><span className={`text-xs font-semibold ${DUE_TONE[ds] === 'red' ? 'text-[#A24936]' : DUE_TONE[ds] === 'amber' ? 'text-[#8A5A00]' : 'text-[#3E6B54]'}`}>{DUE_LABEL[ds]}</span></td>
+                    <td className="pr-3"><Badge tone={DUE_TONE[ds]}>{DUE_LABEL[ds]}</Badge></td>
                     <td><Badge tone={c.condition === 'critical' || c.condition === 'poor' ? 'red' : c.condition === 'fair' ? 'amber' : 'green'}>{c.condition}</Badge></td>
                     <td className="text-right tabular-nums">{usd(c.cost_cents)}</td>
                     <td className="text-right">{canEdit && <ComponentEditor c={c} />}</td>

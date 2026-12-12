@@ -1,18 +1,21 @@
 import { headers } from 'next/headers';
 import { getSession } from '@/lib/boardroom/access';
-import { Card, PageHead } from '@/components/boardroom/kit';
+import { Card, PageHead, T, linkCls } from '@/components/boardroom/kit';
 import { CopyUrl } from '@/components/boardroom/CopyUrl';
-import { ConnectStatus, ConnectorSetting } from '@/components/boardroom/ConnectStatus';
+import { ConnectStatus, ConnectorSetting, ConversationSwitch } from '@/components/boardroom/ConnectStatus';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
-import { connectorMode, CONNECTOR_MODES } from '@/lib/boardroom/boundary';
-import { AssistantPreview, type PreviewReadiness } from '@/components/boardroom/AssistantPreview';
+import { connectorMode } from '@/lib/boardroom/boundary';
+import { AssistantPreview, SetupSteps, type Host, type PreviewReadiness } from '@/components/boardroom/AssistantPreview';
 import { readinessFor } from '@/lib/boardroom/motions';
 import { readinessLine } from '@/lib/boardroom/preflight';
 
 export const dynamic = 'force-dynamic';
 
 /**
- * Connect ChatGPT or Claude: short, plain steps for someone who has never added a connector.
+ * Connect AI: shows the experience first (two provider cards, an example conversation), then the
+ * setup, then exactly what an assistant may and may never read. Real clubs get the real steps; the
+ * sample club gets previews (visitors can't receive a sign-in code).
+ * Steps are short and plain, for someone who has never added a connector.
  * Steps follow the providers' help pages as of December 2026:
  *   ChatGPT: https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt
  *   Claude:  https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp
@@ -30,73 +33,137 @@ export default async function Connect() {
   const { data: me } = s.realPerson ? await getSupabaseAdmin().from('br_people').select('mcp_connected_at, mcp_client').eq('id', s.realPerson.id).maybeSingle() : { data: null };
   const mode = connectorMode(s.org);
   const off = mode === 'boardroom_only';
+  const demo = s.org.is_demo;
   const email = s.realPerson?.email ?? s.email;
-  const preview = s.org.is_demo && !off ? await previewReadiness(s.org.id) : null;
+  const preview = demo && !off ? await previewReadiness(s.org.id) : null;
+  const club = s.org.name.replace(' (Sample)', '');
+  const finance = mode === 'governance_finance';
   const Step = ({ n, children }: { n: number; children: React.ReactNode }) => (
     <li className="flex gap-3"><span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#0B1B2B] text-sm font-semibold text-white">{n}</span><span className="pt-0.5">{children}</span></li>
   );
+  const link = `${linkCls} underline`;
+
+  const PROVIDERS: { key: Host; name: string; need: string }[] = [
+    { key: 'chatgpt', name: 'ChatGPT', need: 'A ChatGPT Business, Enterprise or Edu workspace, on a computer. Personal plans vary.' },
+    { key: 'claude', name: 'Claude', need: 'Any Claude plan, on the web or desktop app. The free plan allows one custom connector.' },
+  ];
+  const Wordmark = ({ k }: { k: Host }) => k === 'chatgpt'
+    ? <span className="inline-flex h-10 items-center rounded-lg bg-[#212121] px-3.5 text-[17px] font-semibold tracking-tight text-white">ChatGPT</span>
+    : <span className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-[#F0EEE6] px-3.5 font-br-serif text-[18px] font-semibold text-[#1F1E1D] ring-1 ring-[#E4DDD0]"><span aria-hidden className="text-[#C2603F]">✻</span>Claude</span>;
+
+  const can = [
+    { what: 'Bylaws and policies', note: null },
+    { what: 'Approved minutes', note: null },
+    { what: 'Decisions and tallies', note: 'Counts only' },
+    { what: 'Approved financials', note: finance ? 'Roles that see financials' : 'Not under your club’s current setting' },
+  ];
+  const never = ['Executive sessions', 'Draft minutes', 'Individual voting choices', 'Unapproved financials'];
 
   return (
-    <div className="max-w-3xl space-y-6 text-[16px] leading-relaxed">
-      <PageHead eyebrow="Optional" title={s.org.is_demo ? "See how ChatGPT and Claude work" : "Connect ChatGPT or Claude"} />
-      <p className="text-[#3F3D39]">
-        You don’t need to do this. Everything works inside Boardroom, including <a href="/boardroom/app/ask" className="font-semibold text-[#7A5C2E] underline">Ask the Club</a>.
-        Connecting simply lets you ask your own ChatGPT or Claude about {s.org.name.replace(' (Sample)', '')}’s bylaws, decisions and next meeting from wherever you use it. It can read, never vote or change anything.
-      </p>
+    <div className="max-w-4xl space-y-8 text-[16px] leading-relaxed">
+      <div>
+        <PageHead eyebrow="Connect AI" title="Bring your own AI into the boardroom." description="Connect your ChatGPT or Claude to your club’s records. Ask questions wherever you already work." />
+        {!demo && !off && <div className="-mt-2 rounded-xl border border-[#E4DDD0] bg-white px-6 py-4"><ConnectStatus initialAt={me?.mcp_connected_at ?? null} initialClient={me?.mcp_client ?? null} demo={false} /></div>}
+      </div>
 
       {off ? (
         <Card title="Your club keeps its records inside Boardroom">
-          <p className="text-[#5C5A55]">{s.org.name} has chosen not to share board records with personal AI assistants. Please use Ask the Club inside Boardroom instead.</p>
+          <p className="text-[#5C5A55]">{s.org.name} has chosen not to share board records with personal AI assistants. Please use <a href="/boardroom/app/ask" className={link}>Ask the Club</a> inside Boardroom instead.</p>
         </Card>
-      ) : s.org.is_demo ? (
-        <>
-          <p className="rounded-lg bg-[#FBF6EC] px-4 py-3 text-[#5C5A55]">This is the sample club, so there’s nothing to connect. Here’s what it looks like when a director connects on their own club.</p>
-          <Card id="chatgpt" title="See how ChatGPT works"><AssistantPreview host="chatgpt" readiness={preview} /></Card>
-          <Card id="claude" title="See how Claude works"><AssistantPreview host="claude" readiness={preview} /></Card>
-          <Card title="What your assistant can read">
-            <p className="text-[#5C5A55]">{CONNECTOR_MODES.find((m) => m.key === mode)?.detail} It sees only what the director’s own role can see.</p>
-            <p className="mt-3 rounded-lg bg-[#FBF9F5] p-3 text-sm text-[#5C5A55]"><b>Never shared with any AI</b>, Boardroom’s own or yours: executive-session records, draft minutes, unapproved financials, and how any director voted.</p>
-          </Card>
-        </>
       ) : (
         <>
-          <Card title="Is it connected?"><ConnectStatus initialAt={me?.mcp_connected_at ?? null} initialClient={me?.mcp_client ?? null} demo={s.org.is_demo} /></Card>
+          <section aria-label="Choose your assistant" className="grid gap-6 md:grid-cols-2">
+            {PROVIDERS.map((p) => (
+              <div key={p.key} className="flex flex-col rounded-xl border border-[#E4DDD0] bg-white p-6">
+                <Wordmark k={p.key} />
+                <ul className="mt-5 divide-y divide-[#EFE9DE] border-y border-[#EFE9DE]">
+                  <li><a href={`#conversation-${p.key}`} className="flex min-h-[48px] items-center justify-between gap-3 text-[16px] font-semibold text-[#0B1B2B] hover:text-[#7A5C2E]">See a conversation <span aria-hidden className="text-[#B08D57]">›</span></a></li>
+                  <li><a href={`#setup-${p.key}`} className="flex min-h-[48px] items-center justify-between gap-3 text-[16px] font-semibold text-[#0B1B2B] hover:text-[#7A5C2E]">Setup instructions <span aria-hidden className="text-[#B08D57]">›</span></a></li>
+                  <li><a href={`#requirements-${p.key}`} className="flex min-h-[48px] items-center justify-between gap-3 text-[16px] font-semibold text-[#0B1B2B] hover:text-[#7A5C2E]">Account requirements <span aria-hidden className="text-[#B08D57]">›</span></a></li>
+                </ul>
+                <p className="mt-4 text-[14px] text-[#6B675F]">{p.need}</p>
+              </div>
+            ))}
+          </section>
 
-          <Card title="First, copy this address">
-            <CopyUrl url={url} />
-            <p className="mt-3 text-[#5C5A55]">You’ll paste it into ChatGPT or Claude. When it asks you to sign in, use <b>{email}</b>. We email you a 6-digit code. There’s no password.</p>
-          </Card>
+          <section aria-labelledby="conv-h" className="scroll-mt-24">
+            <span id="conversation-chatgpt" className="block scroll-mt-24" /><span id="conversation-claude" className="block scroll-mt-24" />
+            <h2 id="conv-h" className={T.section}>What it looks like</h2>
+            <p className="mb-4 mt-1 text-[#5C5A55]">{demo ? 'A director asks about the court resurfacing decision. The answer follows this sample club’s papers as they stand for you now.' : 'An example from the Boardroom sample club. Once you connect, your assistant answers the same way about ' + club + '.'}</p>
+            <ConversationSwitch
+              chatgpt={<AssistantPreview host="chatgpt" readiness={preview} context={demo ? 'sample' : 'real'} />}
+              claude={<AssistantPreview host="claude" readiness={preview} context={demo ? 'sample' : 'real'} />} />
+            <p className="mt-3 text-[14px] text-[#6B675F]">Your assistant only reads. It can’t vote, change a record or see anything your own role can’t.</p>
+          </section>
 
-          <Card id="claude" title="Claude">
-            <ol className="space-y-3">
-              <Step n={1}>Open Claude on the web (claude.ai) or in the Claude desktop app.</Step>
-              <Step n={2}>Click <b>Customize</b>, then <b>Connectors</b>.</Step>
-              <Step n={3}>Click <b>+ Add</b>, then <b>Add custom connector</b>.</Step>
-              <Step n={4}>Paste the address you copied and click <b>Continue</b>. Leave the sign-in choice as it is and click <b>Add</b>.</Step>
-              <Step n={5}>Click <b>Connect</b>, enter your email, then the 6-digit code we send you.</Step>
-              <Step n={6}>Start a new chat, click <b>+</b>, choose <b>Connectors</b> and switch on <b>ClubMode Boardroom</b>. Then ask, for example: <i>“What does our board decide at the next meeting?”</i></Step>
-            </ol>
-            <p className="mt-4 text-sm text-[#7A766C]">The free Claude plan allows one custom connector. If your Claude account comes through work (a Team or Enterprise plan), the account owner adds it under <b>Organization settings → Connectors</b>; you then click <b>Connect</b> under Customize → Connectors. <a href={CLAUDE_HELP} target="_blank" rel="noreferrer" className="underline">Claude’s help page</a></p>
-          </Card>
+          <section aria-labelledby="setup-h" className="space-y-4">
+            <h2 id="setup-h" className={T.section}>Setup instructions</h2>
+            {demo ? (
+              <p className="rounded-lg border border-[#E3D2B0] bg-[#FBF7EE] px-4 py-3 text-[15px] text-[#5C5A55]">This is the sample club, so there’s nothing to connect. On your own club it takes four steps, once.</p>
+            ) : (
+              <Card title="First, copy this address">
+                <CopyUrl url={url} />
+                <p className="mt-3 text-[#5C5A55]">You’ll paste it into ChatGPT or Claude. When it asks you to sign in, use <b>{email}</b>. We email you a 6-digit code. There’s no password.</p>
+              </Card>
+            )}
+            <div className="grid gap-6 lg:grid-cols-2">
+              <Card id="setup-chatgpt" title="ChatGPT" className="scroll-mt-24">
+                {demo ? <SetupSteps host="chatgpt" /> : (
+                  <ol className="space-y-3">
+                    <Step n={1}>On a computer, go to <b>chatgpt.com</b> and open <b>Plugins</b> (chatgpt.com/plugins). This isn’t available in the phone app.</Step>
+                    <Step n={2}>Click <b>+</b>, then <b>Add custom MCP server</b>.</Step>
+                    <Step n={3}>Name it <b>ClubMode Boardroom</b>. Under <b>Connection</b>, paste the address you copied. For sign-in, choose <b>OAuth</b>.</Step>
+                    <Step n={4}>Tick <b>I understand and want to continue</b>, click <b>Create as a plugin</b>, then install it. Sign in with your email and the 6-digit code we send.</Step>
+                    <Step n={5}>Start a new chat, type <b>@</b> and pick <b>ClubMode Boardroom</b>, then ask your question.</Step>
+                  </ol>
+                )}
+                <div id="requirements-chatgpt" className="mt-5 scroll-mt-24 border-t border-[#EFE9DE] pt-4">
+                  <h3 className="text-[15px] font-semibold text-[#0B1B2B]">Account requirements</h3>
+                  <p className="mt-1 text-[15px] text-[#5C5A55]">
+                    Whether you can add your own connector depends on your ChatGPT plan, and OpenAI changes this often. Right now OpenAI offers it on Business, Enterprise and Edu workspaces, where an admin or owner may need to add it for you.
+                    On a personal plan, look under <b>Settings → Apps → Advanced settings</b>; if there’s no way to add one, use Claude or Ask the Club instead. <a href={OPENAI_HELP} target="_blank" rel="noreferrer" className="underline">OpenAI’s help page</a>
+                  </p>
+                </div>
+              </Card>
+              <Card id="setup-claude" title="Claude" className="scroll-mt-24">
+                {demo ? <SetupSteps host="claude" /> : (
+                  <ol className="space-y-3">
+                    <Step n={1}>Open Claude on the web (claude.ai) or in the Claude desktop app.</Step>
+                    <Step n={2}>Click <b>Customize</b>, then <b>Connectors</b>.</Step>
+                    <Step n={3}>Click <b>+ Add</b>, then <b>Add custom connector</b>.</Step>
+                    <Step n={4}>Paste the address you copied and click <b>Continue</b>. Leave the sign-in choice as it is and click <b>Add</b>.</Step>
+                    <Step n={5}>Click <b>Connect</b>, enter your email, then the 6-digit code we send you.</Step>
+                    <Step n={6}>Start a new chat, click <b>+</b>, choose <b>Connectors</b> and switch on <b>ClubMode Boardroom</b>. Then ask, for example: <i>“What does our board decide at the next meeting?”</i></Step>
+                  </ol>
+                )}
+                <div id="requirements-claude" className="mt-5 scroll-mt-24 border-t border-[#EFE9DE] pt-4">
+                  <h3 className="text-[15px] font-semibold text-[#0B1B2B]">Account requirements</h3>
+                  <p className="mt-1 text-[15px] text-[#5C5A55]">The free Claude plan allows one custom connector. If your Claude account comes through work (a Team or Enterprise plan), the account owner adds it under <b>Organization settings → Connectors</b>; you then click <b>Connect</b> under Customize → Connectors. <a href={CLAUDE_HELP} target="_blank" rel="noreferrer" className="underline">Claude’s help page</a></p>
+                </div>
+              </Card>
+            </div>
+          </section>
 
-          <Card id="chatgpt" title="ChatGPT">
-            <ol className="space-y-3">
-              <Step n={1}>On a computer, go to <b>chatgpt.com</b> and open <b>Plugins</b> (chatgpt.com/plugins). This isn’t available in the phone app.</Step>
-              <Step n={2}>Click <b>+</b>, then <b>Add custom MCP server</b>.</Step>
-              <Step n={3}>Name it <b>ClubMode Boardroom</b>. Under <b>Connection</b>, paste the address you copied. For sign-in, choose <b>OAuth</b>.</Step>
-              <Step n={4}>Tick <b>I understand and want to continue</b>, click <b>Create as a plugin</b>, then install it. Sign in with your email and the 6-digit code we send.</Step>
-              <Step n={5}>Start a new chat, type <b>@</b> and pick <b>ClubMode Boardroom</b>, then ask your question.</Step>
-            </ol>
-            <p className="mt-4 text-sm text-[#7A766C]">
-              Whether you can add your own connector depends on your ChatGPT plan, and OpenAI changes this often. Right now OpenAI offers it on Business, Enterprise and Edu workspaces, where an admin or owner may need to add it for you.
-              On a personal plan, look under <b>Settings → Apps → Advanced settings</b>; if there’s no way to add one, use Claude or Ask the Club instead. <a href={OPENAI_HELP} target="_blank" rel="noreferrer" className="underline">OpenAI’s help page</a>
-            </p>
-          </Card>
-
-          <Card title="What your assistant can read">
-            <p className="text-[#5C5A55]">{CONNECTOR_MODES.find((m) => m.key === mode)?.detail} It sees only what your own role can see.</p>
-            <p className="mt-3 rounded-lg bg-[#FBF9F5] p-3 text-sm text-[#5C5A55]"><b>Never shared with any AI</b>, Boardroom’s own or yours: executive-session records, draft minutes, unapproved financials, and how any director voted.</p>
-          </Card>
+          <section aria-labelledby="bound-h">
+            <h2 id="bound-h" className={T.section}>What your assistant can read</h2>
+            <p className="mb-4 mt-1 text-[#5C5A55]">It sees only what {demo ? 'the director’s' : 'your'} own role can see, within your club’s setting below.</p>
+            <div className="overflow-hidden rounded-xl border border-[#E4DDD0] bg-white">
+              <table className="w-full table-fixed text-left text-[15px]">
+                <thead className="bg-[#FBF9F5] text-[14px]">
+                  <tr><th scope="col" className="px-4 py-3 font-semibold text-[#2F5D45] md:px-6">✓ Can access, if permitted</th><th scope="col" className="border-l border-[#EFE9DE] px-4 py-3 font-semibold text-[#8E3A28] md:px-6">✕ Never shared</th></tr>
+                </thead>
+                <tbody className="divide-y divide-[#EFE9DE]">
+                  {can.map((c, i) => (
+                    <tr key={c.what} className="align-top">
+                      <td className="px-4 py-3 md:px-6"><span className="text-[#0B1B2B]">{c.what}</span>{c.note && <span className="block text-[14px] text-[#6B675F]">{c.note}</span>}</td>
+                      <td className="border-l border-[#EFE9DE] px-4 py-3 text-[#0B1B2B] md:px-6">{never[i]}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p className="mt-3 text-[14px] text-[#6B675F]">Also the agenda, open votes (counts only) and assignments. The never-shared records are kept from every AI, Boardroom’s own included, whatever a person’s role or the club’s setting.</p>
+          </section>
         </>
       )}
 
@@ -110,8 +177,10 @@ export default async function Connect() {
       </Card>
 
       <Card title="Club setting: how much may personal AI read?">
-        <ConnectorSetting initial={mode} canEdit={s.can.manage} demo={s.org.is_demo} />
+        <ConnectorSetting initial={mode} canEdit={s.can.manage} demo={demo} />
       </Card>
+
+      <p className="border-t border-[#E4DDD0] pt-5 text-[15px] text-[#5C5A55]">Connecting is optional. Boardroom works fully without an outside assistant, and <a href="/boardroom/app/ask" className={link}>Ask the Club</a> answers the same questions right here.</p>
     </div>
   );
 }

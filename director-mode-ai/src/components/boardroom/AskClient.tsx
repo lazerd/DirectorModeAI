@@ -1,8 +1,8 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useRef, useState } from 'react';
-import { act, Badge } from './ui';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { act, Badge, T, btnCls } from './ui';
 import { scrubInternal } from '@/lib/boardroom/boundary';
 import { wantsVerbatim } from '@/lib/boardroom/verbatim';
 
@@ -14,9 +14,16 @@ type Turn = { q: string; a: Answer | null; error?: string };
 
 const STATUS: Record<string, [string, string]> = {
   supported: ['green', 'Backed by your records'], partial: ['amber', 'Partly established'], not_found: ['gray', 'Unavailable to Ask'], review_required: ['amber', 'Secretary or counsel should confirm'],
-  restricted: ['gray', 'Restricted record'],
+  restricted: ['purple', 'Restricted record'],
 };
 const KIND: Record<string, string> = { bylaws: 'Governing document', statute: 'State law (ClubMode summary, not the official text)', decision: 'Decision', minutes: 'Approved minutes', finance: 'Financials', business: 'Current board business', packet: 'Board packet' };
+
+const SUGGESTIONS: [string, string[]][] = [
+  ['Governance', ['Can we raise dues 6%?', 'What requires a member vote?']],
+  ['Decisions', ['Have we approved resurfacing?', 'What did we decide about pickleball?']],
+  ['Financials', ['Can we afford the court project?', 'Why is payroll over budget?']],
+];
+const PLACEHOLDER = 'Ask about a decision, a rule or your club’s finances…';
 
 export default function AskClient({ initialQ, history }: { initialQ: string; history: { q: string; a: Answer }[] }) {
   const [turns, setTurns] = useState<Turn[]>(history);
@@ -24,6 +31,7 @@ export default function AskClient({ initialQ, history }: { initialQ: string; his
   const [busy, setBusy] = useState(false);
   const started = useRef(false);
   const end = useRef<HTMLDivElement>(null);
+  const empty = turns.length === 0;
 
   async function ask(question: string) {
     if (!question.trim() || busy) return;
@@ -37,50 +45,99 @@ export default function AskClient({ initialQ, history }: { initialQ: string; his
     } finally { setBusy(false); }
   }
   useEffect(() => { if (initialQ && !started.current) { started.current = true; ask(initialQ); } }, [initialQ]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { end.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }); }, [turns]);
+  useEffect(() => { if (turns.length) end.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }); }, [turns]);
+
+  const input = <AskInput value={q} onChange={setQ} onSubmit={() => ask(q)} busy={busy} big={empty} />;
 
   return (
     <div className="mx-auto max-w-3xl">
-      {turns.length === 0 && (
-        <div className="mb-6 grid gap-2 sm:grid-cols-2">
-          {['Can the board raise dues 6% on its own?', 'What does it take to amend the bylaws?', 'Who can call a special board meeting, and with how much notice?', 'Have we ever voted on pickleball courts?', 'What are the biggest financial risks right now?', 'Can a member transfer their membership?'].map((e) => (
-            <button key={e} onClick={() => ask(e)} className="rounded-xl border border-[#E4DDD0] bg-white px-4 py-3 text-left text-sm hover:border-[#B08D57]">{e}</button>
-          ))}
-        </div>
+      <div className={empty ? 'mb-6 sm:mt-4' : 'mb-6'}>
+        <h1 className={T.page}>Ask the Club</h1>
+        <p className={empty ? 'mt-2 font-br-serif text-xl text-[#3D3B37] sm:text-2xl' : 'mt-1 text-base text-[#55534E]'}>What would you like to know about your club?</p>
+      </div>
+
+      {empty && (
+        <>
+          {input}
+          <div className="mt-8 grid gap-6 sm:grid-cols-3">
+            {SUGGESTIONS.map(([group, qs]) => (
+              <div key={group}>
+                <h2 className="mb-2 text-sm font-semibold text-[#55534E]">{group}</h2>
+                <ul className="space-y-2">
+                  {qs.map((e) => (
+                    <li key={e}><button type="button" onClick={() => ask(e)} className="min-h-[44px] w-full rounded-lg border border-[#E4DDD0] bg-white px-4 py-2.5 text-left text-base text-[#0B1B2B] hover:border-[#B08D57] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#B08D57]">{e}</button></li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+        </>
       )}
+
       <div className="space-y-8">
         {turns.map((t, i) => (
           <div key={i}>
-            <p className="ml-auto w-fit max-w-[85%] rounded-2xl rounded-br-sm bg-[#0B1B2B] px-4 py-2.5 text-sm text-white">{t.q}</p>
-            <div className="mt-3 rounded-2xl rounded-tl-sm border border-[#E4DDD0] bg-white p-5">
-              {t.error ? <p className="text-sm text-[#8E3A28]">{t.error}</p> : !t.a ? <Thinking /> : <AnswerView a={t.a} q={t.q} />}
+            <p className="ml-auto w-fit max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-sm bg-[#0B1B2B] px-4 py-2.5 text-base text-white">{t.q}</p>
+            <div className="mt-3 rounded-2xl rounded-tl-sm border border-[#E4DDD0] bg-white p-4 sm:p-6">
+              {t.error ? <p role="alert" className="text-base text-[#8E3A28]">{t.error}</p> : !t.a ? <Thinking /> : <AnswerView a={t.a} q={t.q} />}
             </div>
           </div>
         ))}
       </div>
       <div ref={end} />
-      <form onSubmit={(e) => { e.preventDefault(); ask(q); }} className="sticky bottom-4 mt-8 flex gap-2 rounded-2xl border border-[#E4DDD0] bg-white p-2 shadow-lg">
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Ask about your bylaws, past decisions, minutes or finances. Say “in one sentence” or “explain in detail” if you like." className="flex-1 rounded-xl px-3 py-2.5 text-sm outline-none" />
-        <button disabled={busy} className="rounded-xl bg-[#0B1B2B] px-5 text-sm font-semibold text-white disabled:opacity-50">{busy ? '…' : 'Ask'}</button>
-      </form>
-      <p className="mt-3 text-center text-xs text-[#8A857B]">Boardroom answers from your club’s own records and quotes them exactly. It isn’t legal or tax advice; ask the secretary, counsel or your CPA to confirm anything consequential.</p>
+      {!empty && <div className="sticky bottom-[calc(72px+env(safe-area-inset-bottom))] z-30 mt-8 lg:bottom-4">{input}</div>}
+      <p className="mt-4 text-center text-[13px] text-[#6B675F]">Boardroom answers from your club’s own records and quotes them exactly. It isn’t legal or tax advice; ask the secretary, counsel or your CPA to confirm anything consequential.</p>
     </div>
   );
 }
 
-/** Older answers were one block of text: show its first paragraph as the headline, the rest on request. */
+/** A large input that grows with the question. Enter asks; Shift+Enter starts a new line. */
+function AskInput({ value, onChange, onSubmit, busy, big }: { value: string; onChange: (v: string) => void; onSubmit: () => void; busy: boolean; big: boolean }) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
+  }, [value]);
+  return (
+    <form onSubmit={(e) => { e.preventDefault(); onSubmit(); }} className={`flex items-end gap-2 rounded-2xl border bg-white p-2 ${big ? 'border-[#CFC6B5] shadow-sm' : 'border-[#E4DDD0] shadow-lg'} focus-within:border-[#B08D57] focus-within:ring-2 focus-within:ring-[#B08D57]/25`}>
+      <label htmlFor="ask-q" className="sr-only">Your question</label>
+      <textarea
+        id="ask-q" ref={ref} rows={big ? 2 : 1} value={value} enterKeyHint="send"
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); onSubmit(); } }}
+        onFocus={(e) => { const el = e.currentTarget; setTimeout(() => el.scrollIntoView({ block: 'nearest' }), 300); }}
+        placeholder={PLACEHOLDER}
+        className={`min-h-[44px] min-w-0 flex-1 resize-none rounded-xl bg-transparent px-3 py-2.5 text-base leading-relaxed text-[#0B1B2B] outline-none placeholder:text-[#6B675F] ${big ? 'sm:text-lg' : ''}`}
+      />
+      <button type="submit" disabled={busy || !value.trim()} className={btnCls('primary', 'shrink-0 px-5')}>{busy ? 'Asking…' : 'Ask'}</button>
+    </form>
+  );
+}
+
+/** Older answers were one block of text: show its first paragraph as the answer, the rest as the explanation. */
 function shape(a: Answer) {
   if (a.headline) return { headline: scrubInternal(a.headline), why: scrubInternal(a.why ?? ''), next: scrubInternal(a.next_step ?? ''), detail: scrubInternal(a.detail ?? ''), conflict: scrubInternal(a.conflict ?? '') };
   const paras = scrubInternal(a.answer ?? '').split(/\n\s*\n/).map((x) => x.trim()).filter(Boolean);
   return { headline: paras[0] ?? '', why: '', next: '', detail: paras.slice(1).join('\n\n'), conflict: '' };
 }
 
-function Quote({ c, big }: { c: Answer['citations'][number]; big?: boolean }) {
+function Quote({ c, featured }: { c: Answer['citations'][number]; featured?: boolean }) {
   return (
-    <figure className="rounded-lg bg-[#FBF9F5] px-4 py-3">
-      <blockquote className={`font-br-serif italic leading-snug text-[#2A3340] ${big ? 'text-[17px]' : 'text-[15px]'}`}>“{c.quote}”</blockquote>
-      <figcaption className="mt-1.5 text-xs text-[#7A766C]">{KIND[c.kind ?? ''] ?? 'Source'} · {c.href ? <Link href={c.href} className="font-semibold text-[#7A5C2E] hover:underline">{scrubInternal(c.label ?? '')}</Link> : scrubInternal(c.label ?? '')}</figcaption>
+    <figure className={featured ? 'rounded-r-lg border-l-4 border-[#B08D57] bg-[#FBF9F5] py-3 pl-4 pr-4' : 'rounded-lg bg-[#FBF9F5] px-4 py-3'}>
+      <blockquote className={`font-br-serif leading-snug text-[#2A3340] ${featured ? 'text-lg' : 'text-base italic'}`}>“{c.quote}”</blockquote>
+      <figcaption className="mt-1.5 text-[13px] text-[#55534E]">{KIND[c.kind ?? ''] ?? 'Source'} · {c.href ? <Link href={c.href} className="font-semibold text-[#7A5C2E] hover:underline">{scrubInternal(c.label ?? '')}</Link> : scrubInternal(c.label ?? '')}</figcaption>
     </figure>
+  );
+}
+
+function Section({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="mt-4 first:mt-0">
+      <p className="text-[13px] font-semibold text-[#55534E]">{label}</p>
+      <div className="mt-1">{children}</div>
+    </div>
   );
 }
 
@@ -88,46 +145,85 @@ function AnswerView({ a, q }: { a: Answer; q?: string }) {
   const x = shape(a);
   const cites = a.citations ?? [];
   const unresolved = a.rule_resolved === false || !!x.conflict;
+  const [copied, setCopied] = useState(false);
   // Asked for the exact words: the verified quotation comes first, in full view; the rest stay below.
   const verbatim = wantsVerbatim(q) && cites.length > 0;
   const lead = verbatim ? cites.filter((c) => c.kind !== 'business' && c.kind !== 'packet').slice(0, 2) : [];
   const shown = lead.length ? lead : verbatim ? cites.slice(0, 1) : [];
   const rest = cites.filter((c) => !shown.includes(c));
+  const source = cites.find((c) => c.href);
+  const next = x.next.replace(/^next step:\s*/i, '');
+
+  async function copy() {
+    const text = [
+      ...shown.map((c) => `“${c.quote}” (${scrubInternal(c.label ?? '')})`),
+      x.headline, x.why, x.detail, x.conflict ? `The documents disagree. ${x.conflict}` : '', next ? `Next step: ${next}` : '',
+      cites.length ? `Sources: ${cites.map((c) => scrubInternal(c.label ?? '')).filter(Boolean).join('; ')}` : '',
+    ].filter(Boolean).join('\n\n');
+    try { await navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch { /* clipboard blocked: nothing to do */ }
+  }
+
   return (
     <>
       {shown.length > 0 && (
-        <div className="mb-4">
-          <p className="mb-2 text-xs font-semibold text-[#3E6B54]">Exact wording, checked word for word against the club’s record</p>
-          <div className="space-y-2">{shown.map((c, j) => <Quote key={j} c={c} big />)}</div>
+        <div className="mb-5">
+          <p className="mb-2 text-[13px] font-semibold text-[#2F5D45]">Exact wording, checked word for word against the club’s record</p>
+          <div className="space-y-3">{shown.map((c, j) => <Quote key={j} c={c} featured />)}</div>
         </div>
       )}
-      <p className="text-[17px] font-semibold leading-snug text-[#0B1B2B]">{x.headline}</p>
-      {x.why && <p className="mt-2 text-[15px] leading-relaxed text-[#2A3340]">{x.why}</p>}
-      {x.detail && <div className="mt-3 whitespace-pre-wrap text-[15px] leading-relaxed text-[#2A3340]">{x.detail}</div>}
+      <Section label="Answer"><p className="text-lg font-semibold leading-snug text-[#0B1B2B] sm:text-xl">{x.headline}</p></Section>
+      {(x.why || x.detail) && (
+        <Section label="Why">
+          {x.why && <p className="text-base leading-relaxed text-[#2A3340]">{x.why}</p>}
+          {x.detail && <div className={`whitespace-pre-wrap text-base leading-relaxed text-[#2A3340] ${x.why ? 'mt-2' : ''}`}>{x.detail}</div>}
+        </Section>
+      )}
       {x.conflict && (
-        <p className="mt-3 rounded-lg bg-[#FBF0D9] px-3 py-2 text-sm text-[#6B4A00]"><b>The documents disagree.</b> {x.conflict} The secretary or counsel should confirm which one applies.</p>
+        <p className="mt-4 rounded-lg bg-[#FBF0D9] px-3 py-2 text-base text-[#5E4100]"><b>The documents disagree.</b> {x.conflict} The secretary or counsel should confirm which one applies.</p>
       )}
-      {x.next && <p className="mt-3 text-[15px]"><span className="font-semibold">Next step:</span> {x.next.replace(/^next step:\s*/i, '')}</p>}
-      {a.warnings?.map((w, j) => <p key={j} className="mt-3 rounded-lg bg-[#FBF0D9] px-3 py-2 text-xs text-[#8A5A00]">{w}</p>)}
+      {next && <Section label="Next step"><p className="text-base text-[#0B1B2B]">{next}</p></Section>}
+      {a.warnings?.map((w, j) => <p key={j} className="mt-4 rounded-lg bg-[#FBF0D9] px-3 py-2 text-sm text-[#5E4100]">{w}</p>)}
+
+      {(a.status !== 'supported' || unresolved) && (
+        <div className="mt-4 flex flex-wrap items-center gap-2">
+          {a.status !== 'supported' && <Badge tone={STATUS[a.status]?.[0]}>{STATUS[a.status]?.[1] ?? 'Answer'}</Badge>}
+          {cites.length > 0 && unresolved && <Badge tone="amber">Which rule applies isn’t settled</Badge>}
+        </div>
+      )}
+
       <div className="mt-4 flex flex-wrap items-center gap-2">
-        <Badge tone={STATUS[a.status]?.[0]}>{STATUS[a.status]?.[1] ?? 'Answer'}</Badge>
-        {cites.length > 0 && <Badge tone="green">Source quotations verified</Badge>}
-        {cites.length > 0 && unresolved && <Badge tone="amber">Which rule applies isn’t settled</Badge>}
+        <button type="button" onClick={copy} className={btnCls('secondary', 'text-sm')} aria-live="polite">{copied ? 'Copied' : 'Copy answer'}</button>
+        {source?.href && <Link href={source.href} className={btnCls('secondary', 'text-sm')}>Open source</Link>}
       </div>
-      {rest.length > 0 && (
-        <details className="group mt-3 border-t border-[#EFE9DE] pt-3">
-          <summary className="cursor-pointer list-none text-sm font-semibold text-[#7A5C2E] hover:underline">
-            <span className="group-open:hidden">View {rest.length}{shown.length ? ' more' : ''} supporting record{rest.length === 1 ? '' : 's'} ▾</span>
-            <span className="hidden group-open:inline">Hide supporting records ▴</span>
-          </summary>
-          <p className="mt-3 text-xs text-[#6B675F]">Each quotation below was checked word for word against the club’s record.</p>
-          <div className="mt-2 space-y-2">{rest.map((c, j) => <Quote key={j} c={c} />)}</div>
-        </details>
-      )}
+
+      <div className="mt-4 border-t border-[#EFE9DE] pt-1">
+        <div>
+          {cites.length > 0 && rest.length === 0 ? (
+            <p className="flex min-h-[44px] flex-wrap items-center gap-x-2 text-sm">
+              <span className="inline-flex items-center gap-1 font-semibold text-[#2F5D45]"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M3.5 8.5l3 3 6-7" /></svg>Source quotations verified</span>
+              <span aria-hidden className="text-[#8F8A80]">·</span>
+              <span className="text-[#55534E]">{cites.length} supporting record{cites.length === 1 ? '' : 's'}, quoted above</span>
+            </p>
+          ) : cites.length > 0 ? (
+            <details className="group">
+              <summary className="flex min-h-[44px] cursor-pointer list-none flex-wrap items-center gap-x-2 text-sm [&::-webkit-details-marker]:hidden">
+                <span className="inline-flex items-center gap-1 font-semibold text-[#2F5D45]"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M3.5 8.5l3 3 6-7" /></svg>Source quotations verified</span>
+                <span aria-hidden className="text-[#8F8A80]">·</span>
+                <span className="font-semibold text-[#7A5C2E] group-hover:underline">{rest.length}{shown.length ? ' more' : ''} supporting record{rest.length === 1 ? '' : 's'}</span>
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="#7A5C2E" strokeWidth="2" aria-hidden className="transition-transform group-open:rotate-180"><path d="M3.5 6l4.5 4.5L12.5 6" /></svg>
+              </summary>
+              <div className="pb-2">
+                <p className="mt-1 text-[13px] text-[#55534E]">Each quotation below was checked word for word against the club’s record.</p>
+                <div className="mt-2 space-y-2">{rest.map((c, j) => <Quote key={j} c={c} />)}</div>
+              </div>
+            </details>
+          ) : <span className="text-sm text-[#55534E]">No club record quoted</span>}
+        </div>
+      </div>
     </>
   );
 }
 
 function Thinking() {
-  return <p className="flex items-center gap-2 text-sm text-[#7A766C]"><span className="h-2 w-2 animate-pulse rounded-full bg-[#B08D57]" /> Reading the bylaws, decisions and minutes…</p>;
+  return <p className="flex items-center gap-2 text-base text-[#55534E]"><span className="h-2 w-2 animate-pulse rounded-full bg-[#B08D57] motion-reduce:animate-none" /> Reading the bylaws, decisions and minutes…</p>;
 }

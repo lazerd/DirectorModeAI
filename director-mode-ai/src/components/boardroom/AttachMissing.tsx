@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import { ATTACHMENT_KIND } from '@/lib/boardroom/packet';
 import { DEMO_PAPERS } from '@/lib/boardroom/demo/visible';
 
-const btn = 'inline-flex items-center justify-center rounded-lg px-3.5 py-2 text-sm font-semibold transition disabled:opacity-50';
+const btn = 'inline-flex min-h-[44px] items-center justify-center rounded-lg px-4 py-2 text-[15px] font-semibold transition disabled:opacity-50';
 const input = 'w-full rounded-lg border border-[#D9D1C2] bg-white px-3 py-2 text-sm text-[#0B1B2B] outline-none focus:border-[#B08D57] focus:ring-2 focus:ring-[#B08D57]/20';
 
 async function post(body: Record<string, unknown> | FormData) {
@@ -39,7 +39,7 @@ export function AttachForAssignment({ motionId, sourceKey, kind, motionTitle, mo
 
   if (mode === 'none') return null;
   if (mode === 'demo_hint') {
-    return demo && ownerName ? <p className="mt-1 text-xs text-[#7A766C]">On the sample club, switch to {ownerName} at the top of the page to attach a sample {what} and watch this close.</p> : null;
+    return demo && ownerName ? <p className="mt-1 text-[13px] text-[#6B675F]">On the sample club, switch to {ownerName} at the top of the page to attach a sample {what} and watch this close.</p> : null;
   }
   if (mode === 'demo') {
     if (!demo) return null;
@@ -50,14 +50,14 @@ export function AttachForAssignment({ motionId, sourceKey, kind, motionTitle, mo
           try { await post({ op: 'demo_attach', motion_id: motionId, source_key: sourceKey }); setDone(true); router.refresh(); }
           catch (e: any) { setError(e.message); } finally { setBusy(false); }
         }}>{busy ? 'Attaching…' : demo.button}</button>
-        {!compact && !done && <p className="mt-1 text-xs text-[#7A766C]">Sample club: only you will see it. The readiness check, this assignment and the packet update straight away.</p>}
-        {done && <p className="mt-1 text-xs text-[#2F5D45]">Attached. Only you see it; “Reset sample” at the top takes it off again.</p>}
-        {error && <p role="alert" className="mt-1 text-xs text-[#8E3A28]">{error}</p>}
+        {!compact && !done && <p className="mt-1 text-[13px] text-[#6B675F]">Sample club: only you will see it. The readiness check, this assignment and the packet update straight away.</p>}
+        {done && <p className="mt-1 text-[13px] text-[#2F5D45]">Attached. Only you see it; “Reset sample” at the top takes it off again.</p>}
+        {error && <p role="alert" className="mt-1 text-[13px] text-[#8E3A28]">{error}</p>}
       </div>
     );
   }
 
-  if (!open) return <button type="button" onClick={() => setOpen(true)} className={`${compact ? 'mt-1 text-xs' : 'mt-2 text-sm'} font-semibold text-[#7A5C2E] hover:underline`}>{compact ? 'Attach now' : `Attach the ${what}`}</button>;
+  if (!open) return <button type="button" onClick={() => setOpen(true)} className={`${compact ? 'mt-1 text-[13px]' : 'mt-2 text-sm'} font-semibold text-[#7A5C2E] hover:underline`}>{compact ? 'Attach now' : `Attach the ${what}`}</button>;
   const save = async () => {
     setBusy(true); setError(null);
     try {
@@ -85,7 +85,7 @@ export function AttachForAssignment({ motionId, sourceKey, kind, motionTitle, mo
       <label className="block text-sm"><span className="mb-1 block font-semibold text-[#5C5A55]">Or a short summary</span>
         <textarea rows={3} className={input} value={f.body} onChange={(e) => setF({ ...f, body: e.target.value })} />
       </label>
-      <p className="text-xs text-[#7A766C]">An uploaded file is read and its text is kept in the packet, so directors and Ask can read it.</p>
+      <p className="text-[13px] text-[#6B675F]">An uploaded file is read and its text is kept in the packet, so directors and Ask can read it.</p>
       <div className="flex gap-2">
         <button type="button" disabled={busy || !f.title || (!file && !f.url && !f.body)} onClick={save} className={`${btn} bg-[#0B1B2B] text-white hover:bg-[#1A2F45]`}>{busy ? 'Attaching…' : 'Attach'}</button>
         <button type="button" onClick={() => setOpen(false)} className={`${btn} text-[#0B1B2B] hover:bg-[#F3EFE7]`}>Cancel</button>

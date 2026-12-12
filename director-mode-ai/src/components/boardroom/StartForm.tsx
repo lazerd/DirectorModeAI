@@ -40,7 +40,7 @@ export default function StartForm({ email }: { email: string }) {
             <option value="501c6">501(c)(6)</option><option value="taxable">Taxable</option><option value="other">Other</option></select></Field>
         </div>
       </details>
-      <p className="text-xs text-[#7A766C]">You’re signed in as <b>{email}</b>. That’s the email you’ll use for the board.</p>
+      <p className="text-[13px] text-[#6B675F]">You’re signed in as <b>{email}</b>. That’s the email you’ll use for the board.</p>
       <button disabled={busy} className="w-full rounded-lg bg-[#0B1B2B] py-3 font-semibold text-white disabled:opacity-50">{busy ? 'Setting it up…' : 'Create our Boardroom'}</button>
       {err && <p className="text-sm text-[#8E3A28]">{err}</p>}
     </form>

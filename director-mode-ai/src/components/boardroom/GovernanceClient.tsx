@@ -5,7 +5,7 @@ import { Button, ErrorLine, Field, inputCls, useAct } from './ui';
 
 export function RuleVerify({ id }: { id: string }) {
   const { run, busy } = useAct();
-  return <button disabled={!!busy} onClick={() => run('rule_verify', { id })} className="mt-2 text-xs font-semibold text-[#7A5C2E]">I checked the quote: mark verified</button>;
+  return <Button kind="link" busy={!!busy} onClick={() => run('rule_verify', { id })} className="mt-1 text-sm">I checked the quote: mark verified</Button>;
 }
 
 export function RulesExtract({ versionId }: { versionId: string }) {
@@ -13,8 +13,8 @@ export function RulesExtract({ versionId }: { versionId: string }) {
   const [msg, setMsg] = useState<string | null>(null);
   return (
     <div className="text-right">
-      <Button kind="brass" busy={!!busy} onClick={async () => { const r = await run('rules_extract', { version_id: versionId }); if (r) setMsg(`${r.found} rules found${r.dropped ? `, ${r.dropped} dropped (quote didn’t match)` : ''}.`); }}>Find rules with AI</Button>
-      {msg && <p className="mt-1 text-xs text-[#2F5D45]">{msg}</p>}
+      <Button kind="secondary" busy={!!busy} onClick={async () => { const r = await run('rules_extract', { version_id: versionId }); if (r) setMsg(`${r.found} rules found${r.dropped ? `, ${r.dropped} dropped (quote didn’t match)` : ''}.`); }}>Find rules with AI</Button>
+      {msg && <p className="mt-1 text-[13px] text-[#2F5D45]">{msg}</p>}
       <ErrorLine error={error} />
     </div>
   );
@@ -28,7 +28,7 @@ export function ConflictForm({ current }: { current: string }) {
     <div className="space-y-2">
       <Field label="Your disclosure" hint="Businesses, family or financial ties with the club or its vendors. Write “None” if none."><textarea rows={3} className={inputCls} value={t} onChange={(e) => setT(e.target.value)} /></Field>
       <Button busy={!!busy} disabled={!t.trim()} onClick={async () => { if (await run('conflict_disclose', { disclosure: t })) setSaved(true); }}>{current ? 'Update disclosure' : 'File disclosure'}</Button>
-      {saved && <span className="ml-2 text-xs text-[#2F5D45]">Filed.</span>}
+      {saved && <span className="ml-2 text-[13px] text-[#2F5D45]">Filed.</span>}
       <ErrorLine error={error} />
     </div>
   );
@@ -67,12 +67,12 @@ export function DocUpload({ docs }: { docs: { id: string; title: string }[] }) {
     <div className="space-y-3">
       <label className="flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-[#D9D1C2] bg-[#FBF9F5] px-4 py-8 text-center hover:border-[#B08D57]">
         <span className="font-semibold">{reading ? `Reading ${reading}…` : 'Choose the bylaws file'}</span>
-        <span className="text-xs text-[#7A766C]">PDF or Word (.docx). Or paste the text below.</span>
+        <span className="text-[13px] text-[#6B675F]">PDF or Word (.docx). Or paste the text below.</span>
         <input type="file" accept=".pdf,.docx,.txt,.md" className="hidden" disabled={!!reading} onChange={(e) => { const x = e.target.files?.[0]; e.target.value = ''; if (x) onFile(x); }} />
       </label>
       {msg && <p className="text-sm text-[#5C5A55]">{msg}</p>}
-      <Field label="Text" hint="Each heading on its own line. Earlier versions are kept and stay searchable by date."><textarea rows={f.text ? 10 : 4} className={`${inputCls} font-mono text-xs`} value={f.text} onChange={(e) => setF({ ...f, text: e.target.value })} /></Field>
-      <button type="button" onClick={() => setDetails((v) => !v)} className="text-xs font-semibold text-[#7A5C2E]">{details ? 'Hide details' : 'Details (optional): which document, version, dates'}</button>
+      <Field label="Text" hint="Each heading on its own line. Earlier versions are kept and stay searchable by date."><textarea rows={f.text ? 10 : 4} className={`${inputCls} font-mono text-[13px]`} value={f.text} onChange={(e) => setF({ ...f, text: e.target.value })} /></Field>
+      <button type="button" aria-expanded={details} onClick={() => setDetails((v) => !v)} className="inline-flex min-h-[44px] items-center text-sm font-semibold text-[#7A5C2E] hover:underline">{details ? 'Hide details' : 'Details (optional): which document, version, dates'}</button>
       {details && (
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Document"><select className={inputCls} value={f.document_id} onChange={(e) => setF({ ...f, document_id: e.target.value })}>{docs.map((d) => <option key={d.id} value={d.id}>{d.title}: new version</option>)}<option value="">A new document</option></select></Field>

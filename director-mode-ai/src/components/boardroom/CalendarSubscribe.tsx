@@ -20,7 +20,7 @@ export default function CalendarSubscribe({ club }: { club: string }) {
   return (
     <div className="w-full rounded-xl border border-[#E4DDD0] bg-[#FBF9F5] p-4 text-sm sm:w-[26rem]">
       <p className="font-semibold">Board meetings, vote deadlines and your assignments, on your own calendar.</p>
-      <p className="mt-1 text-xs text-[#7A766C]">It updates itself. Pick yours:</p>
+      <p className="mt-1 text-[13px] text-[#6B675F]">It updates itself. Pick yours:</p>
       <div className="mt-3 flex flex-wrap gap-2">
         <A href={`https://calendar.google.com/calendar/r?cid=${encodeURIComponent(webcal)}`}>Google</A>
         <A href={`https://outlook.office.com/calendar/0/addfromweb?url=${https}&name=${name}`}>Outlook (work)</A>
@@ -28,10 +28,10 @@ export default function CalendarSubscribe({ club }: { club: string }) {
         <A href={webcal}>Apple / iPhone</A>
       </div>
       <div className="mt-3 flex items-center gap-2">
-        <input readOnly value={url} className="min-w-0 flex-1 rounded border border-[#E4DDD0] bg-white px-2 py-1 font-mono text-[11px]" onFocus={(e) => e.target.select()} />
-        <button className="text-xs font-semibold text-[#7A5C2E]" onClick={() => { navigator.clipboard.writeText(url); setCopied(true); }}>{copied ? 'Copied' : 'Copy'}</button>
+        <input readOnly value={url} className="min-h-[44px] min-w-0 flex-1 rounded-md border border-[#E4DDD0] bg-white px-2 py-1 font-mono text-[13px]" onFocus={(e) => e.target.select()} />
+        <button className="inline-flex min-h-[44px] items-center px-2 text-sm font-semibold text-[#7A5C2E]" onClick={() => { navigator.clipboard.writeText(url); setCopied(true); }}>{copied ? 'Copied' : 'Copy'}</button>
       </div>
-      <p className="mt-2 text-[11px] text-[#7A766C]">This link is private to you. Shared it by mistake? <button className="font-semibold underline" onClick={() => get(true)}>Make a new one</button> and the old one stops working.</p>
+      <p className="mt-2 text-[13px] text-[#6B675F]">This link is private to you. Shared it by mistake? <button className="font-semibold underline" onClick={() => get(true)}>Make a new one</button> and the old one stops working.</p>
     </div>
   );
 }

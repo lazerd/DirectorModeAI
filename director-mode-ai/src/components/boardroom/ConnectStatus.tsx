@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { act } from './ui';
 import { CONNECTOR_MODES, type ConnectorMode } from '@/lib/boardroom/boundary';
 
@@ -65,11 +65,36 @@ export function ConnectorSetting({ initial, canEdit, demo }: { initial: Connecto
           </label>
         ))}
       </fieldset>
-      <p className="mt-3 text-xs text-[#7A766C]">
+      <p className="mt-3 text-[14px] text-[#6B675F]">
         {demo ? 'The sample club shows the widest setting so you can try everything.' : canEdit ? 'Only the president, secretary or an administrator can change this.' : 'The president, secretary or an administrator chooses this for the club.'}
         {' '}Whatever the setting, executive-session records, draft minutes, unapproved financials and how anyone voted are never shared with any AI.
       </p>
       {msg && <p className="mt-2 text-sm text-[#5C5A55]">{msg}</p>}
+    </div>
+  );
+}
+
+/**
+ * The example conversation, in ChatGPT or Claude. The provider cards above link to
+ * #conversation-chatgpt / #conversation-claude; following either link picks that tab.
+ */
+export function ConversationSwitch({ chatgpt, claude }: { chatgpt: ReactNode; claude: ReactNode }) {
+  const [host, setHost] = useState<'chatgpt' | 'claude'>('chatgpt');
+  useEffect(() => {
+    const read = () => { const h = window.location.hash; if (h === '#conversation-chatgpt') setHost('chatgpt'); else if (h === '#conversation-claude') setHost('claude'); };
+    read();
+    window.addEventListener('hashchange', read);
+    return () => window.removeEventListener('hashchange', read);
+  }, []);
+  const tab = (k: 'chatgpt' | 'claude', label: string) => (
+    <button type="button" role="tab" aria-selected={host === k} aria-controls={`conv-${k}`} onClick={() => setHost(k)}
+      className={`inline-flex min-h-[44px] items-center rounded-lg px-4 text-sm font-semibold ${host === k ? 'bg-[#0B1B2B] text-white' : 'text-[#3F3D39] hover:bg-[#F3EFE7]'}`}>{label}</button>
+  );
+  return (
+    <div>
+      <div role="tablist" aria-label="Show the conversation in" className="mb-4 flex gap-1">{tab('chatgpt', 'In ChatGPT')}{tab('claude', 'In Claude')}</div>
+      <div id="conv-chatgpt" role="tabpanel" hidden={host !== 'chatgpt'}>{chatgpt}</div>
+      <div id="conv-claude" role="tabpanel" hidden={host !== 'claude'}>{claude}</div>
     </div>
   );
 }

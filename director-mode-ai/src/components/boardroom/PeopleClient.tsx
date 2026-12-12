@@ -8,7 +8,7 @@ export function PersonAdd() {
   const [open, setOpen] = useState(false);
   const [f, setF] = useState({ name: '', email: '', role: 'director', committee: '', term_start: '', term_end: '', invite: true });
   const [note, setNote] = useState('');
-  if (!open) return <div className="flex items-center gap-3">{note && <span className="text-xs text-[#2F5D45]">{note}</span>}<Button onClick={() => { setOpen(true); setNote(''); }}>+ Add a person</Button></div>;
+  if (!open) return <div className="flex items-center gap-3">{note && <span className="text-[13px] text-[#2F5D45]">{note}</span>}<Button onClick={() => { setOpen(true); setNote(''); }}>Add a person</Button></div>;
   return (
     <div className="w-full rounded-xl border border-[#E4DDD0] bg-white p-4">
       <div className="grid gap-3 sm:grid-cols-3">
@@ -37,7 +37,7 @@ export function PersonStatus({ id, invitedAt, joinedAt, connectedAt, client, can
   const [sent, setSent] = useState(false);
   const day = (d: string) => new Date(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
   return (
-    <span className="flex flex-wrap items-center gap-2 text-[11px] text-[#7A766C]">
+    <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[14px] text-[#6B675F]">
       {joinedAt ? <span className="text-[#2F5D45]">✓ Signed in</span> : invitedAt ? <span>Invited {day(invitedAt)}</span> : <span className="text-[#8A5A00]">Not invited</span>}
       {connectedAt ? <span className="text-[#2F5D45]">✓ {client ?? 'AI'} connected</span> : <span>No AI connected</span>}
       {canInvite && !joinedAt && (sent ? <span className="text-[#2F5D45]">Sent</span> : <button disabled={!!busy} onClick={async () => { if (await run('person_invite', { id })) setSent(true); }} className="font-semibold text-[#7A5C2E] hover:underline">{invitedAt ? 'Resend invite' : 'Send invite'}</button>)}
@@ -46,11 +46,42 @@ export function PersonStatus({ id, invitedAt, joinedAt, connectedAt, client, can
   );
 }
 
-export function RoleEnd({ id }: { id: string }) {
-  const { run, busy } = useAct();
-  const [sure, setSure] = useState(false);
-  if (!sure) return <button onClick={() => setSure(true)} className="text-[11px] text-[#7A766C] hover:text-[#8E3A28]">end</button>;
-  return <button disabled={!!busy} onClick={() => run('role_end', { id })} className="text-[11px] font-semibold text-[#8E3A28]">confirm end term</button>;
+/**
+ * The roster's three-dot menu: one explicit "End …" item per role a person holds, each with a
+ * confirmation that says what ending it does. Managers only (the page decides).
+ */
+export function RoleMenu({ name, roles }: { name: string; roles: { id: string; label: string }[] }) {
+  const { run, busy, error } = useAct();
+  const [open, setOpen] = useState(false);
+  const [pick, setPick] = useState<{ id: string; label: string } | null>(null);
+  const close = () => { setOpen(false); setPick(null); };
+  return (
+    <span className="relative inline-block">
+      <button type="button" aria-haspopup="menu" aria-expanded={open} aria-label={`Actions for ${name}`} onClick={() => (open ? close() : setOpen(true))}
+        className="inline-flex h-11 w-11 items-center justify-center rounded-lg text-[20px] leading-none text-[#5C5A55] hover:bg-[#F3EFE7] hover:text-[#0B1B2B]">
+        <span aria-hidden>⋯</span>
+      </button>
+      {open && (
+        <>
+          <button type="button" aria-label="Close menu" tabIndex={-1} onClick={close} className="fixed inset-0 z-40 cursor-default" />
+          <div role="menu" aria-label={`Actions for ${name}`} className="absolute right-0 z-50 mt-1 w-72 rounded-xl border border-[#E4DDD0] bg-white p-2 text-left shadow-[0_8px_24px_rgba(11,27,43,0.12)]">
+            {!pick ? roles.map((r) => (
+              <button key={r.id} type="button" role="menuitem" onClick={() => setPick(r)} className="flex min-h-[44px] w-full items-center rounded-lg px-3 text-left text-[15px] text-[#8E3A28] hover:bg-[#FBF1EE]">{r.label}</button>
+            )) : (
+              <div className="space-y-3 p-2">
+                <p className="text-[15px] text-[#3F3D39]"><b>{pick.label} for {name}, as of today?</b> Their access to board-only material through this role ends; the record of their votes stays.</p>
+                <div className="flex gap-2">
+                  <button type="button" disabled={!!busy} onClick={async () => { if (await run('role_end', { id: pick.id })) close(); }} className="inline-flex min-h-[44px] items-center rounded-lg bg-white px-3.5 text-sm font-semibold text-[#8E3A28] ring-1 ring-[#E3B9AD] hover:bg-[#FBF1EE] disabled:opacity-50">{busy ? 'Ending…' : 'End term'}</button>
+                  <button type="button" onClick={() => setPick(null)} className="inline-flex min-h-[44px] items-center rounded-lg px-3.5 text-sm font-semibold text-[#0B1B2B] hover:bg-[#F3EFE7]">Cancel</button>
+                </div>
+                {error && <p role="alert" className="text-[14px] text-[#8E3A28]">{error}</p>}
+              </div>
+            )}
+          </div>
+        </>
+      )}
+    </span>
+  );
 }
 
 export function OnboardingBrief() {
@@ -59,7 +90,7 @@ export function OnboardingBrief() {
   return (
     <div>
       <p className="text-sm text-[#5C5A55]">A first-week briefing built from your governing rules, the decisions in force, open assignments, the latest Treasurer’s Brief and the calendar. Useful for every new director, and a good refresher.</p>
-      <Button className="mt-3" kind="brass" busy={!!busy} onClick={async () => setR(await run('gen_onboarding', {}, { refresh: false }))}>Write my brief</Button>
+      <Button className="mt-3" busy={!!busy} onClick={async () => setR(await run('gen_onboarding', {}, { refresh: false }))}>Write my brief</Button>
       {r && (
         <div className="mt-4 space-y-4 text-sm">
           {r.text && <div className="whitespace-pre-wrap leading-relaxed">{r.text}</div>}
@@ -79,7 +110,7 @@ export function CommitteeTool() {
       <p className="text-sm text-[#5C5A55]">Turn a committee’s working notes into a one-page recommendation the board can act on: the ask, options considered, costs, risks, and a draft motion.</p>
       <Field label="Committee"><input className={inputCls} value={f.committee} onChange={(e) => setF({ ...f, committee: e.target.value })} /></Field>
       <Field label="Notes"><textarea rows={4} className={inputCls} value={f.notes} onChange={(e) => setF({ ...f, notes: e.target.value })} placeholder="Three bids for court resurfacing: $121,200, $128,500, $109,900 (no warranty)…" /></Field>
-      <Button kind="brass" busy={!!busy} disabled={f.notes.length < 20} onClick={async () => setR(await run('gen_committee', f, { refresh: false }))}>Draft the recommendation</Button>
+      <Button busy={!!busy} disabled={f.notes.length < 20} onClick={async () => setR(await run('gen_committee', f, { refresh: false }))}>Draft the recommendation</Button>
       {r && (
         <div className="space-y-2 rounded-lg bg-[#FBF9F5] p-4 text-sm">
           {r.problem && <p><b>The question:</b> {r.problem}</p>}
@@ -105,8 +136,8 @@ export function PollCreate() {
       <Field label="Options (one per line)"><textarea rows={3} className={inputCls} value={f.options} onChange={(e) => setF({ ...f, options: e.target.value })} /></Field>
       <div className="sm:col-span-2">
         <Button busy={!!busy} disabled={!f.question} onClick={async () => { if (await run('poll_create', { question: f.question, options: f.options.split('\n').map((x) => x.trim()).filter(Boolean), anonymous: true })) { setOk(true); setF({ ...f, question: '' }); } }}>Ask the board</Button>
-        {ok && <span className="ml-2 text-xs text-[#2F5D45]">Posted to every director’s home page.</span>}
-        <p className="mt-2 text-xs text-[#7A766C]">Anonymous and non-binding. Formal decisions are motions.</p>
+        {ok && <span className="ml-2 text-[13px] text-[#2F5D45]">Posted to every director’s home page.</span>}
+        <p className="mt-2 text-[13px] text-[#6B675F]">Anonymous and non-binding. Formal decisions are motions.</p>
       </div>
       <ErrorLine error={error} />
     </div>

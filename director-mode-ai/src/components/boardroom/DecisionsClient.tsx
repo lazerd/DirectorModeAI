@@ -7,8 +7,9 @@ export function PendingDecision({ d }: { d: any }) {
   const { run, busy, error } = useAct();
   return (
     <li className="rounded-lg border border-[#F1DDB0] bg-[#FFFBF2] p-3">
-      <p className="font-semibold">{d.title} <span className="text-xs font-normal text-[#7A766C]">· {fmtDate(d.decided_on)} · {d.status}</span></p>
-      <p className="text-sm">{d.resolution}</p>
+      <p className="text-base font-semibold">{d.title}</p>
+      <p className="text-[13px] text-[#6B675F]">{fmtDate(d.decided_on)}, {d.status}</p>
+      <p className="mt-1 text-[15px]">{d.resolution}</p>
       {d.source_excerpt && <p className="mt-1 font-br-serif text-sm italic text-[#5C5A55]">From the minutes: “{d.source_excerpt}”</p>}
       <div className="mt-2 flex gap-2">
         <Button busy={busy === 'approve'} onClick={() => run('decision_review', { id: d.id }, { key: 'approve' })}>Approve into the log</Button>
@@ -50,9 +51,9 @@ export function DecisionActions({ d, canWrite, canStatus, others }: { d: { id: s
   const [st, setSt] = useState({ status: d.status, superseded_by: '' });
   return (
     <div className="mt-2">
-      <div className="flex gap-3 text-xs font-semibold text-[#7A5C2E]">
-        {canWrite && !d.restricted && <button onClick={() => setOpenComm(!openComm)}>Write the member letter</button>}
-        {canStatus && <button onClick={() => setOpenStatus(!openStatus)}>Change status</button>}
+      <div className="flex flex-wrap gap-x-4">
+        {canWrite && !d.restricted && <Button kind="link" className="text-sm" aria-expanded={openComm} onClick={() => setOpenComm(!openComm)}>Write the member letter</Button>}
+        {canStatus && <Button kind="link" className="text-sm" aria-expanded={openStatus} onClick={() => setOpenStatus(!openStatus)}>Change status</Button>}
       </div>
       {openStatus && (
         <div className="mt-2 flex flex-wrap items-end gap-2 rounded-lg bg-[#FBF9F5] p-3">
@@ -64,14 +65,14 @@ export function DecisionActions({ d, canWrite, canStatus, others }: { d: { id: s
       {openComm && (
         <div className="mt-2 space-y-2 rounded-lg bg-[#FBF9F5] p-3">
           <Field label="Anything else members should know (optional)"><textarea rows={2} className={inputCls} value={facts} onChange={(e) => setFacts(e.target.value)} placeholder="Work starts March 3; courts 1–4 first, 5–8 two weeks later." /></Field>
-          <Button kind="brass" busy={!!busy} onClick={async () => setComm(await run('gen_member_comm', { decision_id: d.id, facts }, { refresh: false }))}>Draft the email and FAQ</Button>
+          <Button busy={!!busy} onClick={async () => setComm(await run('gen_member_comm', { decision_id: d.id, facts }, { refresh: false }))}>Draft the email and FAQ</Button>
           {comm && (
             <div className="mt-3 space-y-3 rounded-lg bg-white p-4 ring-1 ring-[#EFE9DE]">
-              <p className="text-xs font-semibold text-[#6B675F]">Subject</p><p className="font-semibold">{comm.subject}</p>
-              <p className="text-xs font-semibold text-[#6B675F]">Email</p><p className="whitespace-pre-wrap text-sm">{comm.email}</p>
-              {comm.faq?.length > 0 && <><p className="text-xs font-semibold text-[#6B675F]">FAQ</p><dl className="space-y-2 text-sm">{comm.faq.map((x: any, i: number) => <div key={i}><dt className="font-semibold">{x.q}</dt><dd className="text-[#5C5A55]">{x.a}</dd></div>)}</dl></>}
+              <p className="text-[13px] font-semibold text-[#6B675F]">Subject</p><p className="font-semibold">{comm.subject}</p>
+              <p className="text-[13px] font-semibold text-[#6B675F]">Email</p><p className="whitespace-pre-wrap text-sm">{comm.email}</p>
+              {comm.faq?.length > 0 && <><p className="text-[13px] font-semibold text-[#6B675F]">FAQ</p><dl className="space-y-2 text-sm">{comm.faq.map((x: any, i: number) => <div key={i}><dt className="font-semibold">{x.q}</dt><dd className="text-[#5C5A55]">{x.a}</dd></div>)}</dl></>}
               <Button kind="secondary" onClick={() => navigator.clipboard.writeText(`${comm.subject}\n\n${comm.email}\n\n${(comm.faq ?? []).map((x: any) => `${x.q}\n${x.a}`).join('\n\n')}`)}>Copy</Button>
-              <p className="text-xs text-[#7A766C]">A draft for the GM to edit and send from the club’s own email. Boardroom never emails members.</p>
+              <p className="text-[13px] text-[#6B675F]">A draft for the GM to edit and send from the club’s own email. Boardroom never emails members.</p>
             </div>
           )}
         </div>

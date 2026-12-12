@@ -1,6 +1,5 @@
 import { getSession } from '@/lib/boardroom/access';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
-import { PageHead } from '@/components/boardroom/kit';
 import AskClient from '@/components/boardroom/AskClient';
 import { aiSafeText, answerReferencesRestricted } from '@/lib/boardroom/boundary';
 import { rosterNames } from '@/lib/boardroom/knowledge';
@@ -29,7 +28,6 @@ export default async function AskPage({ searchParams }: { searchParams: { q?: st
   const history = (data ?? []).filter((r) => r.answer && !answerReferencesRestricted({ q: r.question, a: r.answer }, restricted ?? [])).slice(0, 6).reverse();
   return (
     <div>
-      <PageHead eyebrow="Ask the Club" title="What do our rules and records say?" />
       <AskClient initialQ={searchParams.q ?? ''} history={history.map((r) => ({ q: r.question, a: safe(r.answer) }))} />
     </div>
   );

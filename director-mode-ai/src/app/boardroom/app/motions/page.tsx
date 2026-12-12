@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { getSession, votingDirectors } from '@/lib/boardroom/access';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { tallyFor } from '@/lib/boardroom/motions';
-import { Badge, Card, consentCount, Empty, PageHead, STATUS_TONE, fmtDate, forDecision, label, usd, whenDecided } from '@/components/boardroom/kit';
+import { Badge, Card, consentCount, Empty, PageHead, STATUS_TONE, fmtDate, forDecision, label, sentence, usd, whenDecided } from '@/components/boardroom/kit';
 import NewMotion from '@/components/boardroom/NewMotion';
 import RoomVote from '@/components/boardroom/RoomVote';
 import { CATEGORIES } from '@/lib/boardroom/preflight';
@@ -32,22 +32,22 @@ export default async function Motions() {
   ];
   return (
     <div className="space-y-6">
-      <PageHead eyebrow="Motions & Votes" title="Motions">{s.can.manage && <RoomVote voters={voters.map((v) => ({ id: v.id, name: v.name }))} meetings={(held ?? []).map((m) => ({ id: m.id, label: `${m.title} · ${fmtDate(m.starts_at)}` }))} categories={CATEGORIES as any} />}</PageHead>
+      <PageHead title="Motions & votes">{s.can.manage && <RoomVote voters={voters.map((v) => ({ id: v.id, name: v.name }))} meetings={(held ?? []).map((m) => ({ id: m.id, label: `${m.title} · ${fmtDate(m.starts_at)}` }))} categories={CATEGORIES as any} />}</PageHead>
       {(s.can.vote || s.can.manage || s.can.gm) && <NewMotion meetings={(meetings ?? []).map((m) => ({ id: m.id, label: `${m.title} · ${fmtDate(m.starts_at)}` }))} canRestricted={s.can.restricted} />}
       {groups.map(([title, list]) => (
         <Card key={title} title={title}>
           {list.length === 0 ? <Empty>None.</Empty> : (
             <ul className="divide-y divide-[#EFE9DE]">
               {list.map((m) => (
-                <li key={m.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
-                  <div className="min-w-0">
-                    <Link href={`/boardroom/app/motions/${m.id}`} className="font-semibold hover:underline">{m.title}</Link>
-                    {m.restricted && <span className="ml-2"><Badge tone="red">Executive session</Badge></span>}
-                    <p className="text-xs text-[#7A766C]">{CAT[m.category] ?? m.category}{m.amount_cents ? ` · ${usd(m.amount_cents)}` : ''} · {label(m.method)}{m.responded != null ? (m.atMeeting && m.method !== 'secret_ballot' ? ` · ${m.responded} of ${voters.length} advance indications (not votes)${(m as any).br_meetings?.starts_at ? ` · ${forDecision((m as any).br_meetings.starts_at).replace(/^For/, 'for')}` : ''}` : ` · ${m.method === 'written_consent' ? consentCount(m.responded, voters.length) : `${m.responded} of ${voters.length} responded`} · ${whenDecided(m.closes_at, (m as any).br_meetings?.starts_at)}`) : m.decided_at ? ` · ${fmtDate(m.decided_at)}` : ''}{m.version > 1 ? ` · v${m.version}` : ''}</p>
+                <li key={m.id} className="flex flex-wrap items-center justify-between gap-3 py-4">
+                  <div className="min-w-0 flex-1">
+                    <Link href={`/boardroom/app/motions/${m.id}`} className="text-base font-semibold hover:underline">{m.title}</Link>
+                    {m.restricted && <span className="ml-2"><Badge status="executive" /></span>}
+                    <p className="mt-0.5 text-[13px] text-[#6B675F]">{CAT[m.category] ?? m.category}{m.amount_cents ? ` · ${usd(m.amount_cents)}` : ''} · {sentence(label(m.method))}{m.responded != null ? (m.atMeeting && m.method !== 'secret_ballot' ? ` · ${m.responded} of ${voters.length} advance indications (not votes)${(m as any).br_meetings?.starts_at ? ` · ${forDecision((m as any).br_meetings.starts_at).replace(/^For/, 'for')}` : ''}` : ` · ${m.method === 'written_consent' ? consentCount(m.responded, voters.length) : `${m.responded} of ${voters.length} responded`} · ${whenDecided(m.closes_at, (m as any).br_meetings?.starts_at)}`) : m.decided_at ? ` · ${fmtDate(m.decided_at)}` : ''}{m.version > 1 ? ` · version ${m.version}` : ''}</p>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     {m.preflight && m.status === 'draft' && <Badge tone={STATUS_TONE[m.preflight.status]}>{PF_STATUS_LABEL[m.preflight.status] ?? label(m.preflight.status)}</Badge>}
-                    <Badge tone={STATUS_TONE[m.status]}>{m.status}</Badge>
+                    <Badge status={m.status === 'open' ? (m.method === 'written_consent' ? 'awaiting_consent' : m.atMeeting ? 'awaiting_meeting' : 'open') : m.status} />
                   </div>
                 </li>
               ))}
@@ -57,7 +57,7 @@ export default async function Motions() {
       ))}
       {s.can.secretary && (
         <Card title="Who sees how directors voted">
-          <p className="mb-3 text-sm text-[#5C5A55]">A club setting. Advance indications are non-binding and can invite lobbying before the meeting, so the default shows names only to the director, the president and the secretary. Everyone else, including the GM, sees counts.</p>
+          <p className="mb-4 text-[15px] text-[#55534E]">A club setting. Advance indications are non-binding and can invite lobbying before the meeting, so the default shows names only to the director, the president and the secretary. Everyone else, including the GM, sees counts.</p>
           <VoteVisibilityForm value={voteVisibility(s.org.settings)} />
         </Card>
       )}

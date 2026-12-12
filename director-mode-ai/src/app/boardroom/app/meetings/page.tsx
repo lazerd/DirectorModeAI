@@ -3,7 +3,7 @@ import { getSession, votingDirectors } from '@/lib/boardroom/access';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { orgRules } from '@/lib/boardroom/motions';
 import { quorumRequired } from '@/lib/boardroom/rules';
-import { Badge, Card, Empty, PageHead, STATUS_TONE, fmtDate, fmtDateTime, label } from '@/components/boardroom/kit';
+import { Badge, Card, Empty, PageHead, fmtDate, fmtDateTime, label, linkCls, sentence } from '@/components/boardroom/kit';
 import CalendarSubscribe from '@/components/boardroom/CalendarSubscribe';
 import { AgendaAdd, MeetingCreate, MinutesDraft, MinutesItem } from '@/components/boardroom/MeetingsClient';
 import { AttendanceMark, RsvpButtons } from '@/components/boardroom/VotingClient';
@@ -43,19 +43,20 @@ export default async function Meetings() {
     const planning = voters.filter((v) => rsvp.get(v.id) === 'attending').length;
     const RSVP_LABEL: Record<string, string> = { attending: 'plans to attend', not_attending: 'can’t attend', unsure: 'not sure' };
     return (
-      <Card id={`m-${m.id}`} title={<>{m.title} <span className="text-sm font-normal text-[#7A766C]">· {fmtDateTime(m.starts_at)}</span></>} action={<span className="flex items-center gap-3">{(m.kind !== 'executive' || s.can.restricted) && <Link href={`/boardroom/app/meetings/${m.id}/packet`} className="text-sm font-semibold text-[#7A5C2E] hover:underline">Board packet</Link>}<Badge tone={m.kind === 'executive' ? 'red' : 'gray'}>{m.kind}</Badge></span>}>
-        <p className="text-sm text-[#5C5A55]">{m.location}</p>
+      <Card id={`m-${m.id}`} title={m.title} action={<span className="flex flex-wrap items-center gap-3">{(m.kind !== 'executive' || s.can.restricted) && <Link href={`/boardroom/app/meetings/${m.id}/packet`} className={`text-sm ${linkCls}`}>View board packet</Link>}{m.kind === 'executive' ? <Badge status="executive" /> : <Badge tone="gray">{sentence(m.kind)}</Badge>}</span>}>
+        <p className="text-base font-semibold">{fmtDateTime(m.starts_at)}</p>
+        <p className="text-sm text-[#55534E]">{m.location}</p>
         <div className="mt-4 grid gap-6 lg:grid-cols-5">
           <div className="lg:col-span-3">
-            <p className="mb-2 text-xs font-semibold text-[#6B675F]">Agenda</p>
+            <p className="mb-2 text-[13px] font-semibold text-[#6B675F]">Agenda</p>
             {items.length === 0 ? <Empty>No agenda items yet.</Empty> : (
               <ol className="space-y-2">
                 {items.map((a, i) => (
                   <li key={a.id} className="flex gap-3 rounded-lg border border-[#EFE9DE] p-3">
-                    <span className="font-br-serif text-lg text-[#B08D57]">{i + 1}</span>
+                    <span className="font-br-serif text-lg text-[#7A5C2E]">{i + 1}</span>
                     <div className="min-w-0 flex-1">
-                      <p className="font-semibold">{a.title} {a.restricted && <Badge tone="red">Executive session</Badge>}</p>
-                      <p className="text-xs text-[#7A766C]">{label(a.kind)}{a.presenter ? ` · ${a.presenter}` : ''}</p>
+                      <p className="flex flex-wrap items-center gap-2 text-base font-semibold">{a.title} {a.restricted && <Badge status="executive" />}</p>
+                      <p className="text-[13px] text-[#6B675F]">{sentence(label(a.kind))}{a.presenter ? `, ${a.presenter}` : ''}</p>
                       {a.body && <p className="mt-1 text-sm text-[#5C5A55]">{a.body}</p>}
                     </div>
                   </li>
@@ -64,8 +65,8 @@ export default async function Meetings() {
             )}
             {(m.br_motions as any[]).filter((x) => !x.restricted || s.can.restricted).length > 0 && (
               <div className="mt-4">
-                <p className="mb-2 text-xs font-semibold text-[#6B675F]">Motions on this meeting</p>
-                <ul className="space-y-1 text-sm">{(m.br_motions as any[]).filter((x) => !x.restricted || s.can.restricted).map((x) => <li key={x.id}><Link className="font-semibold hover:underline" href={`/boardroom/app/motions/${x.id}`}>{x.title}</Link> <Badge tone={STATUS_TONE[x.status]}>{x.status}</Badge></li>)}</ul>
+                <p className="mb-2 text-[13px] font-semibold text-[#6B675F]">Motions on this meeting</p>
+                <ul className="space-y-2 text-[15px]">{(m.br_motions as any[]).filter((x) => !x.restricted || s.can.restricted).map((x) => <li key={x.id} className="flex flex-wrap items-center gap-2"><Link className="font-semibold hover:underline" href={`/boardroom/app/motions/${x.id}`}>{x.title}</Link> <Badge status={x.status === 'open' && open ? 'awaiting_meeting' : x.status} /></li>)}</ul>
               </div>
             )}
             {open && s.can.manage && <AgendaAdd meetingId={m.id} />}
@@ -73,20 +74,20 @@ export default async function Meetings() {
           <div className="lg:col-span-2">
             {started ? (
               <>
-                <p className="mb-2 text-xs font-semibold text-[#6B675F]">Attendance and quorum</p>
+                <p className="mb-2 text-[13px] font-semibold text-[#6B675F]">Attendance and quorum</p>
                 <p className={`mb-2 rounded-lg px-3 py-2 text-sm ${presentVoters >= qNeed ? 'bg-[#E7F0EA] text-[#2F5D45]' : 'bg-[#FBF1EE] text-[#8E3A28]'}`}>{presentVoters} of {voters.length} directors present · quorum is {qNeed} {presentVoters >= qNeed ? '✓' : attBy.size ? '(not met)' : '(take attendance)'}</p>
                 <ul className="space-y-1 text-sm">
-                  {voters.map((v) => <li key={v.id} className="flex items-center justify-between gap-2"><span>{v.name}</span>{s.can.manage ? <AttendanceMark meetingId={m.id} personId={v.id} state={attBy.get(v.id) ?? null} /> : <span className="text-xs text-[#7A766C]">{attBy.get(v.id) === 'left' ? 'left during the meeting' : attBy.get(v.id) ?? 'not marked'}</span>}</li>)}
+                  {voters.map((v) => <li key={v.id} className="flex items-center justify-between gap-2"><span>{v.name}</span>{s.can.manage ? <AttendanceMark meetingId={m.id} personId={v.id} state={attBy.get(v.id) ?? null} /> : <span className="text-[13px] text-[#6B675F]">{attBy.get(v.id) === 'left' ? 'left during the meeting' : attBy.get(v.id) ?? 'not marked'}</span>}</li>)}
                 </ul>
-                <p className="mt-2 text-xs text-[#7A766C]">Mark a director “Left” if they leave before a vote. Quorum is rechecked for each vote.</p>
+                <p className="mt-2 text-[13px] text-[#6B675F]">Mark a director “Left” if they leave before a vote. Quorum is rechecked for each vote.</p>
               </>
             ) : (
               <>
-                <p className="mb-2 text-xs font-semibold text-[#6B675F]">Who plans to attend</p>
+                <p className="mb-2 text-[13px] font-semibold text-[#6B675F]">Who plans to attend</p>
                 <p className="mb-2 rounded-lg bg-[#F3F0EA] px-3 py-2 text-sm text-[#5C5A55]">{planning} of {voters.length} directors plan to attend · quorum is {qNeed}. Attendance is taken when the meeting starts; plans don’t count toward quorum.</p>
                 {voters.some((v) => v.id === s.person.id) && <div className="mb-2"><RsvpButtons meetingId={m.id} current={rsvp.get(s.person.id) ?? null} /></div>}
                 <ul className="space-y-1 text-sm">
-                  {voters.map((v) => <li key={v.id} className="flex items-center justify-between"><span>{v.name}</span><span className="text-xs text-[#7A766C]">{RSVP_LABEL[rsvp.get(v.id) ?? ''] ?? 'no reply'}</span></li>)}
+                  {voters.map((v) => <li key={v.id} className="flex items-center justify-between"><span>{v.name}</span><span className="text-[13px] text-[#6B675F]">{RSVP_LABEL[rsvp.get(v.id) ?? ''] ?? 'no reply'}</span></li>)}
                 </ul>
               </>
             )}
@@ -99,8 +100,8 @@ export default async function Meetings() {
 
   return (
     <div className="space-y-6">
-      <PageHead eyebrow="Meetings & Minutes" title="Meetings"><div className="flex flex-wrap items-start gap-2">{s.realPerson && <CalendarSubscribe club={s.org.name} />}{s.can.manage && <MeetingCreate />}</div></PageHead>
-      {notice && <p className="text-xs text-[#7A766C]">Notice rule: “{notice.quote}”{notice.section_ref ? ` (${notice.section_ref})` : ''}</p>}
+      <PageHead eyebrow="Meetings and minutes" title="Meetings"><div className="flex flex-wrap items-start gap-2">{s.realPerson && <CalendarSubscribe club={s.org.name} />}{s.can.manage && <MeetingCreate />}</div></PageHead>
+      {notice && <p className="text-[13px] text-[#6B675F]">Notice rule: “{notice.quote}”{notice.section_ref ? ` (${notice.section_ref})` : ''}</p>}
       {upcoming.length === 0 ? <Empty>No upcoming meetings.</Empty> : upcoming.map((m) => <MeetingCard key={m.id} m={m} open />)}
 
       <Card title="Minutes" id="minutes">
@@ -112,7 +113,7 @@ export default async function Meetings() {
       </Card>
       {past.length > 0 && (
         <Card title="Past meetings">
-          <ul className="divide-y divide-[#EFE9DE] text-sm">{past.map((m) => <li key={m.id} className="py-2">{m.title} · {fmtDate(m.starts_at)}</li>)}</ul>
+          <ul className="divide-y divide-[#EFE9DE] text-[15px]">{past.map((m) => <li key={m.id} className="flex flex-wrap justify-between gap-x-4 py-2.5"><span>{m.title}</span><span className="tabular-nums text-[#6B675F]">{fmtDate(m.starts_at)}</span></li>)}</ul>
         </Card>
       )}
     </div>
