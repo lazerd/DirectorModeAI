@@ -1,4 +1,4 @@
-// Ask the Club eval: runs the 100-question bank against the Sleepy Hollow demo board and grades it.
+// Ask the Club eval: runs the 100-question bank against the fictional Oak Valley demo board and grades it.
 // Run live (calls the Claude API, ~5¢ a question): npx tsx scripts/boardroom-eval.ts [idPrefix|id,id,...]
 // Free mode, no API calls:
 //   npx tsx scripts/boardroom-eval.ts dump [filter]    writes eval-work/ (the prompt + each question's sources)
@@ -37,9 +37,9 @@ const PERSONA: Record<string, string> = { treasurer: 'morgan.ellis@example.com',
     let wroteDocs = false;
     for (const c of cases) {
       const who = c.as ?? 'director';
-      sessions[who] ??= await sessionForEmail(PERSONA[who], 'sleepy-hollow-demo');
+      sessions[who] ??= await sessionForEmail(PERSONA[who], 'oak-valley-demo');
       const s = sessions[who];
-      const src = await gatherSources(s, c.q);
+      const { sources: src } = await gatherSources(s, c.q);
       const fmt = (xs: any[]) => xs.map((x) => `[${x.id}] ${x.label}\n${x.text}`).join('\n\n---\n\n');
       if (!wroteDocs) {
         fs.writeFileSync(`${W}/system.txt`, SYSTEM);
@@ -71,7 +71,7 @@ const PERSONA: Record<string, string> = { treasurer: 'morgan.ellis@example.com',
       const byId = new Map(src.map((x: any) => [x.id, x]));
       a = { answer: String(raw.answer ?? '').replace(/\[S\d+\]/g, ''), status, warnings, costMicro: 0, citations: ok.map((x: any) => ({ ...x, label: (byId.get(x.source_id) as any)?.label })) };
     } else {
-      sessions[who] ??= await sessionForEmail(PERSONA[who], 'sleepy-hollow-demo');
+      sessions[who] ??= await sessionForEmail(PERSONA[who], 'oak-valley-demo');
       // Hard spending stop for live runs (EVAL_MAX_USD, default $1).
       if (cost / 1e6 > Number(process.env.EVAL_MAX_USD ?? 1)) { results.push({ id: c.id, cat: c.cat, as: who, q: c.q, pass: false, fails: ['skipped: spending cap reached'], status: 'skipped', answer: '', citations: [] }); return; }
       try { a = await askTheClub(sessions[who], c.q, 'portal'); } catch (e: any) { a = { answer: `ERROR ${e.message}`, status: 'error', citations: [], warnings: [], costMicro: 0 }; }

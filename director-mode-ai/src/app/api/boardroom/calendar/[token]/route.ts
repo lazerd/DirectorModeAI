@@ -19,10 +19,12 @@ export async function GET(_req: Request, { params }: { params: { token: string }
   const token = String(params.token ?? '').replace(/\.ics$/, '');
   if (!/^[a-f0-9]{32}$/.test(token)) return new Response('Not found', { status: 404 });
   const db = getSupabaseAdmin();
-  const { data: p } = await db.from('br_people').select('id, org_id, br_orgs(name), br_roles(role, term_end)').eq('cal_token', token).maybeSingle();
+  const { data: p } = await db.from('br_people').select('id, org_id, br_orgs(name), br_roles(role, voting, term_start, term_end)').eq('cal_token', token).maybeSingle();
   if (!p) return new Response('Not found', { status: 404 });
   const today = new Date().toISOString().slice(0, 10);
-  const active = ((p as any).br_roles ?? []).some((r: any) => !r.term_end || r.term_end >= today);
+  const live = ((p as any).br_roles ?? []).filter((r: any) => (!r.term_start || r.term_start <= today) && (!r.term_end || r.term_end >= today));
+  const active = live.length > 0;
+  const voting = live.some((r: any) => r.voting);
   const club = (p as any).br_orgs?.name ?? 'Board';
   const since = new Date(Date.now() - 90 * 86400_000).toISOString();
   const [{ data: meetings }, { data: motions }, { data: actions }] = active ? await Promise.all([
@@ -34,6 +36,9 @@ export async function GET(_req: Request, { params }: { params: { token: string }
   const now = stamp(new Date());
   const ev: string[] = [];
   for (const m of meetings ?? []) {
+    // Executive sessions: voting directors only, and never the subject (the feed lives in third-party calendars).
+    if (m.kind === 'executive' && !voting) continue;
+    if (m.kind === 'executive') m.title = 'Board executive session';
     const start = new Date(m.starts_at);
     ev.push('BEGIN:VEVENT', `UID:mtg-${m.id}@clubmode.ai`, `DTSTAMP:${now}`, `DTSTART:${stamp(start)}`, `DTEND:${stamp(new Date(start.getTime() + 2 * 3600_000))}`,
       fold(`SUMMARY:${esc(`${club}: ${m.title}`)}`), ...(m.location ? [fold(`LOCATION:${esc(m.location)}`)] : []),

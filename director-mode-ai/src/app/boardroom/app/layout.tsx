@@ -34,24 +34,26 @@ export default async function AppLayout({ children }: { children: React.ReactNod
 
   return (
     <div className="flex min-h-screen">
-      <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col overflow-y-auto border-r border-[#E4DDD0] bg-[#0B1B2B] text-white lg:flex">
+      <aside data-print-hide className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col overflow-y-auto border-r border-[#E4DDD0] bg-[#0B1B2B] text-white lg:flex">
         <Link href="/boardroom/app" className="flex items-center gap-2.5 px-5 pb-4 pt-6">
           <Mark />
           <span className="leading-tight"><span className="block font-br-serif text-lg font-semibold">Boardroom</span><span className="block text-[10px] uppercase tracking-[0.2em] text-[#C9B48C]">by ClubMode</span></span>
         </Link>
         <div className="px-3"><OrgSwitcher orgs={s.orgs} current={s.org.id} /></div>
+        {s.org.is_demo && <p className="mx-5 mt-2 rounded-md border border-[#C9B48C]/40 px-2 py-1 text-[11px] text-[#E8DCC3]">Sample club — all records are fictional</p>}
         <BoardNav finance={s.can.finance} />
         <div className="mt-auto border-t border-white/10 px-5 py-4 text-xs">
           <p className="font-semibold">{s.person.name}</p>
           <p className="text-white/60">{roleText}</p>
-          <Link href="/boardroom/app/connect" className="mt-2 inline-block text-[#C9B48C] hover:underline">Connect Claude or ChatGPT →</Link>
+          <Link href="/boardroom/app/connect" className="mt-2 inline-block text-[#C9B48C] hover:underline">Connect Claude or ChatGPT</Link>
+          <p className="mt-3 text-white/50"><Link href="/boardroom/privacy" className="hover:underline">Privacy</Link> · <Link href="/boardroom/terms" className="hover:underline">Terms</Link></p>
         </div>
       </aside>
-      <div className="min-w-0 flex-1 lg:pl-64">
-        <div className="lg:hidden"><BoardNav finance={s.can.finance} mobile /></div>
+      <div data-app-content className="min-w-0 flex-1 lg:pl-64">
+        <div data-print-hide className="lg:hidden"><BoardNav finance={s.can.finance} mobile /></div>
         {s.org.is_demo && (
-          <div className="border-b border-[#E3D2B0] bg-[#F3EAD9] px-6 py-2 text-xs text-[#6B4F22]">
-            <b>Demo board.</b> {s.org.settings?.demo_note ?? 'Fictional board members and records.'}
+          <div data-print-hide className="border-b border-[#E3D2B0] bg-[#F3EAD9] px-6 py-2 text-xs text-[#6B4F22]">
+            <b>{s.org.settings?.sample_label ?? 'Sample club — all records are fictional'}.</b> {s.org.settings?.demo_note ?? 'Fictional board members and records.'}
             {personas.length > 0 && <ActAsBar personas={personas} acting={s.actingAs ? s.person.id : null} />}
           </div>
         )}

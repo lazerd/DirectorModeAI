@@ -87,8 +87,8 @@ function LoginForm() {
 
   return (
     <div className="bg-white rounded-xl border border-gray-200 p-6 shadow-sm">
-      <h2 className="font-semibold text-2xl mb-2 text-slate-900">Sign in</h2>
-      <p className="text-gray-500 mb-6">Enter your credentials to continue</p>
+      <h2 className="font-semibold text-2xl mb-2 text-slate-900">{redirectTo?.startsWith('/boardroom') ? 'Sign in to Boardroom' : 'Sign in'}</h2>
+      <p className="text-gray-500 mb-6">{redirectTo?.startsWith('/boardroom') ? 'Use the email address your club’s board has on file. New here? Create an account below to start your club’s Boardroom.' : 'Enter your credentials to continue'}</p>
 
       {linkFailed && (
         <div className="bg-amber-50 text-amber-800 p-3 rounded-lg text-sm mb-4">

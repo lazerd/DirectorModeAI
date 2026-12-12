@@ -1,12 +1,12 @@
-// Seed (or reset) the Sleepy Hollow demo board. Run: npx tsx --conditions=react-server scripts/boardroom-seed.ts
+// Seed (or reset) the fictional Oak Valley demo board. Run: npx tsx --conditions=react-server scripts/boardroom-seed.ts
+// The sample bylaws live in the repo (src/lib/boardroom/demo/oakValleyBylaws.ts); nothing is read from outside it.
 import { readFileSync } from 'fs';
 for (const l of readFileSync('.env.local', 'utf8').split('\n')) { const i = l.indexOf('='); if (i < 1) continue; process.env[l.slice(0, i).trim()] = l.slice(i + 1).trim().replace(/^"|"$/g, ''); }
-const BYLAWS = 'C:/Users/darri/OneDrive/Documents/Sleepy Hollow Bylaws/Bylaws_Approved_2020-11-17.txt';
 (async () => {
-  const { seedSleepyHollowDemo } = await import('../src/lib/boardroom/demo/seed');
+  const { seedDemoBoard } = await import('../src/lib/boardroom/demo/seed');
   const { buildBrief } = await import('../src/lib/boardroom/brief');
   const { getSupabaseAdmin } = await import('../src/lib/supabase/admin');
-  const r = await seedSleepyHollowDemo(readFileSync(BYLAWS, 'utf8'));
+  const r = await seedDemoBoard();
   const briefId = await buildBrief(r.orgId, r.periodId);
   const db = getSupabaseAdmin();
   const { data: tres } = await db.from('br_people').select('id').eq('org_id', r.orgId).eq('name', 'Morgan Ellis').single();

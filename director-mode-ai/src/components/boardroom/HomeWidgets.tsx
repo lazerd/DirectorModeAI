@@ -1,7 +1,8 @@
 'use client';
 
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Badge, Button, ErrorLine, inputCls, useAct } from './ui';
 
 export function AskBox() {
@@ -54,5 +55,33 @@ export function PollCard({ poll, canAnswer, canManage, voters }: { poll: any; ca
       {canManage && poll.status === 'open' && <button onClick={() => run('poll_close', { id: poll.id })} className="mt-3 text-xs font-semibold text-[#7A5C2E]">Close check</button>}
       <ErrorLine error={error} />
     </div>
+  );
+}
+
+/**
+ * "Take your boardroom with you." Shown on Home until the person connects their own AI or says not now.
+ * Dismissal is stored per person (and in this browser, for sample-club visitors who share a login).
+ */
+export function ConnectCard({ club }: { club: string }) {
+  const [hidden, setHidden] = useState(false);
+  useEffect(() => { try { if (localStorage.getItem('br_connect_card_dismissed')) setHidden(true); } catch { /* private mode */ } }, []);
+  if (hidden) return null;
+  async function dismiss() {
+    setHidden(true);
+    try { localStorage.setItem('br_connect_card_dismissed', '1'); } catch { /* private mode */ }
+    fetch('/api/boardroom/act', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ op: 'connect_card_dismiss' }) }).catch(() => {});
+  }
+  return (
+    <section aria-label="Connect your AI assistant" className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#E3D2B0] bg-[#FBF6EC] px-5 py-4">
+      <div className="max-w-xl">
+        <p className="font-br-serif text-lg font-semibold">Take your boardroom with you: connect ChatGPT or Claude</p>
+        <p className="text-sm text-[#5C5A55]">Ask your own AI assistant about {club.replace(' (Sample)', '')}’s bylaws, decisions and next meeting, wherever you are. Optional: everything also works right here in Boardroom.</p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Link href="/boardroom/app/connect#chatgpt" className="rounded-lg bg-[#0B1B2B] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#1A2F45]">Connect ChatGPT</Link>
+        <Link href="/boardroom/app/connect#claude" className="rounded-lg bg-[#0B1B2B] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#1A2F45]">Connect Claude</Link>
+        <button type="button" onClick={dismiss} className="px-2 text-sm text-[#7A766C] underline hover:text-[#0B1B2B]">Not now</button>
+      </div>
+    </section>
   );
 }

@@ -2,15 +2,19 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { getSession } from '@/lib/boardroom/access';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
-import { evaluateMotion, preflightFor } from '@/lib/boardroom/motions';
+import { evaluateMotion, readinessFor } from '@/lib/boardroom/motions';
+import { authoritySummary, CATEGORIES } from '@/lib/boardroom/preflight';
+import { canSeeNamedChoices, isMeetingMotion, legalReviewMissing, voteVisibility } from '@/lib/boardroom/voting';
 import { Badge, Card, PageHead, STATUS_TONE, fmtDateTime, label, usd } from '@/components/boardroom/kit';
-import PreflightPanel from '@/components/boardroom/PreflightPanel';
+import PreflightPanel, { AuthorityPanel, ReadinessPanel } from '@/components/boardroom/PreflightPanel';
 import MotionControls from '@/components/boardroom/MotionControls';
 import RoomVote from '@/components/boardroom/RoomVote';
-import { CATEGORIES } from '@/lib/boardroom/preflight';
+import { LegalReviewForm } from '@/components/boardroom/VotingClient';
 
 export const dynamic = 'force-dynamic';
 const CAT = Object.fromEntries(CATEGORIES);
+const OUTCOME_LABEL: Record<string, string> = { carried: 'Carried', failed: 'Failed', pending: 'Pending', no_quorum: 'No quorum', review_required: 'Needs review', disputed: 'No quorum (disputed)', withdrawn: 'Withdrawn' };
+const choiceTone = (c: string) => (c === 'yes' ? 'green' : c === 'no' ? 'red' : 'gray');
 
 export default async function MotionPage({ params }: { params: { id: string } }) {
   const s = await getSession();
@@ -20,19 +24,32 @@ export default async function MotionPage({ params }: { params: { id: string } })
   if (!m || (m.restricted && !s.can.restricted)) notFound();
   const [{ data: versions }, { data: meeting }, { data: recusals }, { data: nudges }] = await Promise.all([
     db.from('br_motion_versions').select('version, title, body, amount_cents, created_at').eq('motion_id', m.id).order('version', { ascending: false }),
-    m.meeting_id ? db.from('br_meetings').select('id, title, starts_at').eq('id', m.meeting_id).maybeSingle() : Promise.resolve({ data: null }),
+    m.meeting_id ? db.from('br_meetings').select('id, title, starts_at, status').eq('id', m.meeting_id).maybeSingle() : Promise.resolve({ data: null }),
     db.from('br_recusals').select('person_id, reason').eq('motion_id', m.id),
     db.from('br_nudges').select('created_at, sent').eq('motion_id', m.id).order('created_at', { ascending: false }).limit(1),
   ]);
-  const pf = m.status === 'draft' ? await preflightFor(s.org.id, m) : m.preflight ?? (await preflightFor(s.org.id, m));
   const ev = await evaluateMotion(m, m.status !== 'open');
-  const isVoter = ev.voters.some((v) => v.id === s.person.id);
-  const myChoice = m.method === 'secret_ballot' ? (ev.voted.has(s.person.id) ? 'cast' : null) : ev.choices.get(s.person.id) ?? null;
+  const pf = ev.pf;
+  const live = ['draft', 'open'].includes(m.status);
+  const readiness = live ? await readinessFor(s.org.id, m) : null;
+  const authority = authoritySummary(pf, ev.voters.length);
+  const vis = voteVisibility(s.org.settings);
+  const viewer = { roles: s.roles.map((r) => r.role), voting: s.can.vote, owner: s.can.owner };
+  const seeAdvanceNames = canSeeNamedChoices('advance', vis, viewer);
+  const seeFinalNames = canSeeNamedChoices('final', vis, viewer);
+
+  const meetingMotion = isMeetingMotion(m);
+  const consent = m.method === 'written_consent';
   const secret = m.method === 'secret_ballot';
+  const isVoter = ev.voters.some((v) => v.id === s.person.id);
+  const myChoice = secret ? (ev.voted.has(s.person.id) ? 'cast' : null) : (meetingMotion ? ev.advance.choices.get(s.person.id) : ev.choices.get(s.person.id)) ?? null;
   const recused = new Set((recusals ?? []).map((r) => r.person_id));
-  const outcome = m.status === 'open' ? ev.result.outcome : m.status;
-  const { data: att } = meeting ? await db.from('br_attendance').select('person_id').eq('meeting_id', meeting.id).eq('present', false) : { data: [] as any[] };
-  const absent = new Set((att ?? []).map((a: any) => a.person_id));
+  const { data: att } = meeting ? await db.from('br_attendance').select('person_id, present, left_at').eq('meeting_id', meeting.id) : { data: [] as any[] };
+  const attState = new Map<string, 'present' | 'absent' | 'left'>(((att ?? []) as any[]).map((a) => [a.person_id, !a.present ? 'absent' : a.left_at ? 'left' : 'present']));
+  const outcome = m.status === 'open' || m.status === 'draft' ? ev.result.outcome : m.status;
+  const lrMissing = legalReviewMissing(pf, m.params);
+  const advanceCount = ev.advance.voted.size;
+  const at = ev.advance.tally;
 
   return (
     <div className="space-y-6">
@@ -48,65 +65,111 @@ export default async function MotionPage({ params }: { params: { id: string } })
             <p className="font-br-serif text-lg leading-relaxed">{m.body}</p>
             <dl className="mt-4 grid grid-cols-2 gap-3 text-sm">
               {m.amount_cents != null && <div><dt className="text-[#7A766C]">Amount</dt><dd className="font-semibold">{usd(m.amount_cents)}</dd></div>}
-              {meeting && <div><dt className="text-[#7A766C]">Meeting</dt><dd className="font-semibold">{meeting.title}, {fmtDateTime(meeting.starts_at)}</dd></div>}
-              {m.closes_at && <div><dt className="text-[#7A766C]">Voting closes</dt><dd className="font-semibold">{fmtDateTime(m.closes_at)}</dd></div>}
+              {meeting && <div><dt className="text-[#7A766C]">Decided at</dt><dd className="font-semibold">{meeting.title}, {fmtDateTime(meeting.starts_at)}</dd></div>}
+              {consent && m.closes_at && <div><dt className="text-[#7A766C]">Consents due</dt><dd className="font-semibold">{fmtDateTime(m.closes_at)}</dd></div>}
               {m.params?.rationale && <div className="col-span-2"><dt className="text-[#7A766C]">Why</dt><dd>{m.params.rationale}</dd></div>}
             </dl>
             {(versions?.length ?? 0) > 1 && (
               <details className="mt-4 text-sm"><summary className="cursor-pointer font-semibold text-[#7A5C2E]">Earlier versions</summary>
                 {versions!.slice(1).map((v) => <div key={v.version} className="mt-2 rounded-md bg-[#FBF9F5] p-3"><p className="text-xs text-[#7A766C]">Version {v.version} · {fmtDateTime(v.created_at)}</p><p>{v.body}</p></div>)}
-                <p className="mt-2 text-xs text-[#7A766C]">Votes on earlier versions are kept as history only. Directors vote again on the current text.</p>
+                <p className="mt-2 text-xs text-[#7A766C]">{consent ? 'Consents to earlier versions are kept as history only. Every director consents again to the current text.' : 'Advance indications on earlier versions are kept as history only. The vote is taken on the final text.'}</p>
               </details>
             )}
           </Card>
 
-          {s.can.manage && ['draft', 'open'].includes(m.status) && m.method !== 'written_consent' && meeting && new Date(meeting.starts_at).getTime() <= Date.now() && (
-            <Card title="Voted at the meeting?">
-              <p className="mb-3 text-sm text-[#5C5A55]">If the board voted on this in the room, enter the vote here. It replaces any online votes, files the decision and closes the motion.</p>
-              <RoomVote voters={ev.voters.map((v) => ({ id: v.id, name: v.name }))} meetings={[]} categories={CATEGORIES as any} motion={{ id: m.id, title: m.title, method: m.method }} />
+          {pf.legalReview && live && (
+            <Card title={pf.legalReview.kind === 'discipline' ? 'Legal review of the discipline procedure' : 'Review: which amendment provision governs'}>
+              <LegalReviewForm motionId={m.id} need={pf.legalReview} competing={pf.competing ?? null} existing={m.params?.legal_review ?? null} canRecord={s.can.secretary} />
             </Card>
           )}
+
+          {s.can.manage && live && meetingMotion && !consent && ev.phase === 'in_meeting' && (
+            <Card title="At the meeting">
+              {lrMissing ? <p className="text-sm text-[#8A5A00]">{lrMissing}</p> : (
+                <>
+                  <p className="mb-3 text-sm text-[#5C5A55]">The meeting has started. Record the vote as it was taken in the room: mark every director, and confirm each vote on the final text (version {m.version}). Advance indications prefill the form but don’t count until confirmed.</p>
+                  <RoomVote voters={ev.voters.map((v) => ({ id: v.id, name: v.name }))} meetings={[]} categories={CATEGORIES as any}
+                    motion={{ id: m.id, title: m.title, method: m.method, version: m.version, body: m.body }}
+                    prefill={seeAdvanceNames ? Object.fromEntries(ev.advance.choices) : {}}
+                    attendance={Object.fromEntries(attState)} />
+                </>
+              )}
+            </Card>
+          )}
+
           <MotionControls
-            motion={{ id: m.id, status: m.status, version: m.version, method: m.method, title: m.title, body: m.body, amount: m.amount_cents ? String(m.amount_cents / 100) : '' }}
+            motion={{ id: m.id, status: m.status, version: m.version, method: m.method, title: m.title, body: m.body, amount: m.amount_cents ? String(m.amount_cents / 100) : '', meetingMotion, phase: ev.phase }}
             canVote={isVoter && m.status === 'open'} myChoice={myChoice} canManage={s.can.manage} canEdit={s.can.manage || m.created_by === s.person.id}
-            outstanding={ev.voters.length - ev.voted.size} lastNudge={nudges?.[0]?.created_at ?? null}
+            outstanding={ev.voters.length - (meetingMotion && !secret ? advanceCount : ev.voted.size)} lastNudge={nudges?.[0]?.created_at ?? null}
           />
 
-          <Card title="Tally">
-            <div className="grid grid-cols-4 gap-3 text-center">
-              {(['yes', 'no', 'abstain', 'recuse'] as const).map((k) => (
-                <div key={k} className="rounded-lg bg-[#FBF9F5] p-3"><p className="font-br-serif text-2xl font-semibold tabular-nums">{ev.tally[k]}</p><p className="text-xs uppercase tracking-wide text-[#7A766C]">{k}</p></div>
-              ))}
-            </div>
-            <div className="mt-4 rounded-lg border border-[#EFE9DE] p-3 text-sm">
-              <p><b>{ev.result.requiredYes}</b> yes vote{ev.result.requiredYes === 1 ? '' : 's'} needed{pf.threshold ? `: ${pf.threshold}` : ''}.</p>
-              {ev.present != null && m.method !== 'written_consent' && <p className="mt-1 text-[#5C5A55]">{ev.present} of {ev.voters.length} directors present{ev.result.quorum.required ? `; quorum is ${ev.result.quorum.required}` : ''}.</p>}
-              <p className="mt-1">Result so far: <Badge tone={STATUS_TONE[outcome]}>{label(outcome)}</Badge></p>
-              {ev.result.notes.map((n, i) => <p key={i} className="mt-2 text-xs text-[#8A5A00]">{n}</p>)}
-              {m.status === 'open' && meeting && m.method !== 'written_consent' && <p className="mt-2 text-xs text-[#5C5A55]">Directors can record their votes ahead of time. The motion is decided at the meeting: the chair records the result once attendance is taken.</p>}
-            </div>
-            <ul className="mt-4 divide-y divide-[#EFE9DE] text-sm">
-              {ev.voters.map((v) => {
-                const c = ev.choices.get(v.id);
-                return (
-                  <li key={v.id} className="flex items-center justify-between py-2">
-                    <span>{v.name}{recused.has(v.id) && <span className="ml-2 text-xs text-[#8A5A00]">recused</span>}</span>
-                    {secret ? <span className="text-xs text-[#7A766C]">{ev.voted.has(v.id) ? 'Ballot cast' : 'Not yet'}</span>
-                      : c ? <Badge tone={c === 'yes' ? 'green' : c === 'no' ? 'red' : 'gray'}>{c}</Badge> : <span className="text-xs text-[#7A766C]">{m.result?.recordedFromMeeting && absent.has(v.id) ? 'Absent' : 'No response'}</span>}
-                  </li>
-                );
-              })}
-            </ul>
-            {secret && <p className="mt-3 text-xs text-[#7A766C]">Secret ballot: ClubMode records who has voted separately from the choices, with no link between them, so no one (including administrators) can see how anyone voted.</p>}
+          {/* Before / during the meeting: advance indications are shown apart from votes, and never as a result. */}
+          {live && meetingMotion && !secret && (
+            <Card title="Advance indications (not votes)">
+              <p className="text-sm text-[#5C5A55]">{advanceCount} of {ev.voters.length} directors have given a non-binding advance indication on version {m.version}. Nothing is decided until the vote is taken at the meeting{ev.phase === 'before_meeting' && meeting ? `, ${fmtDateTime(meeting.starts_at)}` : ''}.</p>
+              <div className="mt-3 grid grid-cols-4 gap-3 text-center">
+                {([['yes', 'Leaning yes'], ['no', 'Leaning no'], ['abstain', 'Abstain'], ['recuse', 'Recused']] as const).map(([k, l]) => (
+                  <div key={k} className="rounded-lg bg-[#FBF9F5] p-3"><p className="font-br-serif text-2xl font-semibold tabular-nums">{at[k]}</p><p className="text-xs text-[#7A766C]">{l}</p></div>
+                ))}
+              </div>
+              {seeAdvanceNames ? (
+                <ul className="mt-4 divide-y divide-[#EFE9DE] text-sm">
+                  {ev.voters.map((v) => { const c = ev.advance.choices.get(v.id); return (
+                    <li key={v.id} className="flex items-center justify-between py-2"><span>{v.name}</span>{c ? <Badge tone={choiceTone(c)}>{c}</Badge> : <span className="text-xs text-[#7A766C]">No indication</span>}</li>
+                  ); })}
+                </ul>
+              ) : <p className="mt-3 text-xs text-[#7A766C]">{myChoice ? `Yours: ${myChoice}. ` : ''}Individual indications are visible only to {vis.advance === 'self' ? 'each director for their own' : vis.advance === 'directors' ? 'voting directors' : 'the director, the president and the secretary'} (a club setting).</p>}
+            </Card>
+          )}
+
+          <Card title={consent ? 'Written consents' : live && meetingMotion && ev.phase === 'before_meeting' ? 'Result' : 'Votes'}>
+            {live && meetingMotion && ev.phase === 'before_meeting' ? (
+              <p className="text-sm">Not decided. The board votes at the meeting. Attendance is taken once it starts; quorum and the result are worked out from the directors actually present.</p>
+            ) : (
+              <>
+                <div className="grid grid-cols-4 gap-3 text-center">
+                  {(consent ? [['yes', 'Consented'], ['no', 'Declined'], ['recuse', 'Conflict'], ['abstain', 'Abstained']] as const : [['yes', 'Yes'], ['no', 'No'], ['abstain', 'Abstain'], ['recuse', 'Recused']] as const).map(([k, l]) => (
+                    <div key={k} className="rounded-lg bg-[#FBF9F5] p-3"><p className="font-br-serif text-2xl font-semibold tabular-nums">{ev.tally[k]}</p><p className="text-xs text-[#7A766C]">{l}</p></div>
+                  ))}
+                </div>
+                <div className="mt-4 rounded-lg border border-[#EFE9DE] p-3 text-sm">
+                  {consent ? <p>{ev.tally.yes} of {ev.voters.length} directors have consented. It takes all {ev.voters.length}{s.org.state === 'CA' ? ' (Corp. Code §7211(b))' : ''}.</p>
+                    : <p><b>{ev.result.requiredYes}</b> yes vote{ev.result.requiredYes === 1 ? '' : 's'} needed{pf.threshold ? `: ${pf.threshold}` : ''}.</p>}
+                  {ev.present != null && !consent && <p className="mt-1 text-[#5C5A55]">{ev.present} of {ev.voters.length} directors present for the vote{ev.presentAtStart != null && ev.presentAtStart > ev.present ? ` (${ev.presentAtStart - ev.present} left during the meeting)` : ''}{ev.result.quorum.required ? `; quorum is ${ev.result.quorum.required}` : ''}.</p>}
+                  <p className="mt-1">{live ? 'Result so far' : 'Result'}: <Badge tone={STATUS_TONE[outcome] ?? 'amber'}>{OUTCOME_LABEL[outcome] ?? label(outcome)}</Badge></p>
+                  {ev.result.notes.map((n, i) => <p key={i} className="mt-2 text-xs text-[#8A5A00]">{n}</p>)}
+                </div>
+                {secret ? (
+                  <p className="mt-3 text-xs text-[#7A766C]">{m.result?.paper ? `Paper secret ballot. Counted by ${m.result.paper.counted_by}; ${m.result.paper.total_ballots} ballots; totals attested by ${m.result.paper.attested_by}, ${fmtDateTime(m.result.paper.attested_at)}.` : 'Digital secret ballot: ClubMode records who has voted separately from the choices, with no link between them, so no one (including administrators) can see how anyone voted.'}</p>
+                ) : (consent ? (live ? seeAdvanceNames : seeFinalNames) : seeFinalNames) ? (
+                  <ul className="mt-4 divide-y divide-[#EFE9DE] text-sm">
+                    {ev.voters.map((v) => {
+                      const c = ev.choices.get(v.id);
+                      const a = attState.get(v.id);
+                      return (
+                        <li key={v.id} className="flex items-center justify-between py-2">
+                          <span>{v.name}{recused.has(v.id) && <span className="ml-2 text-xs text-[#8A5A00]">recused</span>}</span>
+                          {c ? <Badge tone={choiceTone(c)}>{consent && c === 'yes' ? 'consented' : c}</Badge> : <span className="text-xs text-[#7A766C]">{a === 'absent' ? 'Absent' : a === 'left' ? 'Left before the vote' : consent ? 'Not yet' : 'Not recorded'}</span>}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : <p className="mt-3 text-xs text-[#7A766C]">Totals only. How each director voted is visible to {vis.final === 'directors' ? 'voting directors, the president and the secretary' : 'the director, the president and the secretary'} (a club setting).</p>}
+              </>
+            )}
           </Card>
         </div>
 
         <div className="space-y-6 lg:col-span-2">
-          <Card title="Preflight"><PreflightPanel pf={pf} /></Card>
+          <Card title="Who decides"><AuthorityPanel a={authority} /></Card>
+          {readiness && <Card title="Ready to decide?"><ReadinessPanel r={readiness} /></Card>}
+          <Card title="Rules check"><PreflightPanel pf={pf} /></Card>
           {m.result && (
             <Card title="Recorded result">
-              <p className="text-sm">Closed by {m.result.closedBy} · {fmtDateTime(m.decided_at)}</p>
-              {m.result.names && <p className="mt-2 text-xs text-[#5C5A55]">Recorded by name for the minutes.</p>}
+              <p className="text-sm">Recorded by {m.result.closedBy} · {fmtDateTime(m.decided_at)}{m.result.version ? ` · on version ${m.result.version}` : ''}</p>
+              {m.result.legal_review && <p className="mt-2 text-xs text-[#5C5A55]">Legal review recorded by {m.result.legal_review.by} before the result.</p>}
+              {m.result.minutes_id && <p className="mt-2 text-xs"><Link className="font-semibold text-[#7A5C2E]" href={`/boardroom/app/meetings#minutes-${m.result.minutes_id}`}>Filed with the minutes</Link></p>}
+              {m.result.names && seeFinalNames && <p className="mt-2 text-xs text-[#5C5A55]">Recorded by name for the minutes.</p>}
             </Card>
           )}
         </div>

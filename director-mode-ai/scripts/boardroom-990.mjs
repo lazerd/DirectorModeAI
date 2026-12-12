@@ -1,5 +1,5 @@
 // Seed Boardroom peer benchmarks from public IRS Form 990 data (ProPublica Nonprofit Explorer API).
-// 501(c)(7) social clubs only. Usage: node scripts/boardroom-990.mjs [maxOrgs]   or   node scripts/boardroom-990.mjs ein:941348860,123456789
+// 501(c)(7) social clubs only. Usage: node scripts/boardroom-990.mjs [maxOrgs]   or   node scripts/boardroom-990.mjs ein:123456789,987654321
 import pg from 'pg';
 import { readFileSync } from 'fs';
 

@@ -2,21 +2,20 @@ import { headers } from 'next/headers';
 import { getSession } from '@/lib/boardroom/access';
 import { Card, PageHead } from '@/components/boardroom/kit';
 import { CopyUrl } from '@/components/boardroom/CopyUrl';
-import { ConnectStatus } from '@/components/boardroom/ConnectStatus';
+import { ConnectStatus, ConnectorSetting } from '@/components/boardroom/ConnectStatus';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
+import { connectorMode, CONNECTOR_MODES } from '@/lib/boardroom/boundary';
 
 export const dynamic = 'force-dynamic';
 
-const TOOLS = [
-  ['get_context', 'Who you are on the board, the next meeting, what’s waiting on you'],
-  ['ask_the_club', 'A governance question answered from your records, quotes checked word for word'],
-  ['search_rules · get_section · list_sections', 'The bylaws and policies in force (or on any past date)'],
-  ['check_authority', 'Who can approve an action: board, unanimous consent, members, or management'],
-  ['search_decisions · get_decision', 'The decision log and what replaced what'],
-  ['search_minutes', 'Approved minutes only'],
-  ['get_meeting · list_open_votes · list_my_actions', 'The agenda, votes waiting on you, your assignments'],
-  ['get_brief · get_capital_plan · model_project · get_benchmarks', 'Treasurer’s Brief, reserves, project funding and peer clubs (finance roles)'],
-];
+/**
+ * Connect ChatGPT or Claude: short, plain steps for someone who has never added a connector.
+ * Steps follow the providers' help pages as of December 2026:
+ *   ChatGPT: https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt
+ *   Claude:  https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp
+ */
+const OPENAI_HELP = 'https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt';
+const CLAUDE_HELP = 'https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp';
 
 export default async function Connect() {
   const s = await getSession();
@@ -26,35 +25,78 @@ export default async function Connect() {
   const proto = h.get('x-forwarded-proto') ?? (host.startsWith('localhost') ? 'http' : 'https');
   const url = `${proto}://${host}/api/boardroom/mcp`;
   const { data: me } = s.realPerson ? await getSupabaseAdmin().from('br_people').select('mcp_connected_at, mcp_client').eq('id', s.realPerson.id).maybeSingle() : { data: null };
+  const mode = connectorMode(s.org);
+  const off = mode === 'boardroom_only';
+  const email = s.realPerson?.email ?? s.email;
+  const Step = ({ n, children }: { n: number; children: React.ReactNode }) => (
+    <li className="flex gap-3"><span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#0B1B2B] text-sm font-semibold text-white">{n}</span><span className="pt-0.5">{children}</span></li>
+  );
+
   return (
-    <div className="space-y-6">
-      <PageHead eyebrow="Your AI, your board" title="Connect Claude or ChatGPT" />
-      <p className="max-w-3xl text-[#5C5A55]">Use the AI assistant you already use, with your club’s record behind it. Ask Claude or ChatGPT about the bylaws, past decisions, the agenda or the Treasurer’s Brief, and it answers from {s.org.name}’s own documents. It is read-only: voting and everything else stays here, on the website.</p>
-      <Card title="Status"><ConnectStatus initialAt={me?.mcp_connected_at ?? null} initialClient={me?.mcp_client ?? null} demo={s.org.is_demo} /></Card>
-      <Card title="Your connector address"><CopyUrl url={url} /><p className="mt-2 text-xs text-[#7A766C]">When it asks you to sign in, use <b>{s.realPerson?.email ?? s.email}</b>. You’ll get a 6-digit code by email. No password.</p></Card>
-      <div className="grid gap-6 lg:grid-cols-2">
-        <Card title="Claude">
-          <ol className="list-decimal space-y-2 pl-5 text-sm">
-            <li>In Claude (web or desktop), open <b>Settings → Connectors</b>.</li>
-            <li>Choose <b>Add custom connector</b>. Name it <b>ClubMode Boardroom</b> and paste the address above.</li>
-            <li>Press <b>Connect</b>, enter your email, then the code we send.</li>
-            <li>In any chat, ask: <i>“What does our board need to decide at the next meeting?”</i></li>
-          </ol>
-          <p className="mt-3 text-xs text-[#7A766C]">Claude through your employer (a Team or Enterprise plan)? Only its owner can add connectors there. Use a personal Claude account, or ask them to add this address.</p>
+    <div className="max-w-3xl space-y-6 text-[16px] leading-relaxed">
+      <PageHead eyebrow="Optional" title="Connect ChatGPT or Claude" />
+      <p className="text-[#3F3D39]">
+        You don’t need to do this. Everything works inside Boardroom, including <a href="/boardroom/app/ask" className="font-semibold text-[#7A5C2E] underline">Ask the Club</a>.
+        Connecting simply lets you ask your own ChatGPT or Claude about {s.org.name.replace(' (Sample)', '')}’s bylaws, decisions and next meeting from wherever you use it. It can read, never vote or change anything.
+      </p>
+
+      {off ? (
+        <Card title="Your club keeps its records inside Boardroom">
+          <p className="text-[#5C5A55]">{s.org.name} has chosen not to share board records with personal AI assistants. Please use Ask the Club inside Boardroom instead.</p>
         </Card>
-        <Card title="ChatGPT">
-          <ol className="list-decimal space-y-2 pl-5 text-sm">
-            <li>In ChatGPT, open <b>Settings → Apps &amp; Connectors → Advanced</b> and turn on <b>Developer mode</b>.</li>
-            <li>Under <b>Connectors</b>, choose <b>Create</b>. Name it <b>ClubMode Boardroom</b>, paste the address above, authentication <b>OAuth</b>.</li>
-            <li>Sign in with your email and the code we send.</li>
-            <li>In a chat, turn on the connector from the <b>+</b> menu and ask away.</li>
-          </ol>
-          <p className="mt-3 text-xs text-[#7A766C]">Developer mode needs a paid ChatGPT plan. On a work account (Business or Enterprise), your company’s ChatGPT admin may have to allow custom connectors first.</p>
-        </Card>
-      </div>
-      <Card title="What your assistant can read">
-        <ul className="divide-y divide-[#EFE9DE] text-sm">{TOOLS.map(([t, d]) => <li key={t} className="flex flex-wrap justify-between gap-2 py-2"><code className="text-xs text-[#7A5C2E]">{t}</code><span className="text-[#5C5A55]">{d}</span></li>)}</ul>
-        <p className="mt-4 rounded-lg bg-[#FBF9F5] p-3 text-xs text-[#5C5A55]"><b>Never shared with any AI connector:</b> executive-session material, draft minutes, unapproved financials, and how any director voted. Each director connects with their own email, so the assistant sees only what that director can see.</p>
+      ) : (
+        <>
+          <Card title="Is it connected?"><ConnectStatus initialAt={me?.mcp_connected_at ?? null} initialClient={me?.mcp_client ?? null} demo={s.org.is_demo} /></Card>
+
+          <Card title="First, copy this address">
+            <CopyUrl url={url} />
+            <p className="mt-3 text-[#5C5A55]">You’ll paste it into ChatGPT or Claude. When it asks you to sign in, use <b>{email}</b>. We email you a 6-digit code. There’s no password.</p>
+          </Card>
+
+          <Card id="claude" title="Claude">
+            <ol className="space-y-3">
+              <Step n={1}>Open Claude on the web (claude.ai) or in the Claude desktop app.</Step>
+              <Step n={2}>Click <b>Customize</b>, then <b>Connectors</b>.</Step>
+              <Step n={3}>Click <b>+ Add</b>, then <b>Add custom connector</b>.</Step>
+              <Step n={4}>Paste the address you copied and click <b>Continue</b>. Leave the sign-in choice as it is and click <b>Add</b>.</Step>
+              <Step n={5}>Click <b>Connect</b>, enter your email, then the 6-digit code we send you.</Step>
+              <Step n={6}>Start a new chat, click <b>+</b>, choose <b>Connectors</b> and switch on <b>ClubMode Boardroom</b>. Then ask, for example: <i>“What does our board decide at the next meeting?”</i></Step>
+            </ol>
+            <p className="mt-4 text-sm text-[#7A766C]">The free Claude plan allows one custom connector. If your Claude account comes through work (a Team or Enterprise plan), the account owner adds it under <b>Organization settings → Connectors</b>; you then click <b>Connect</b> under Customize → Connectors. <a href={CLAUDE_HELP} target="_blank" rel="noreferrer" className="underline">Claude’s help page</a></p>
+          </Card>
+
+          <Card id="chatgpt" title="ChatGPT">
+            <ol className="space-y-3">
+              <Step n={1}>On a computer, go to <b>chatgpt.com</b> and open <b>Plugins</b> (chatgpt.com/plugins). This isn’t available in the phone app.</Step>
+              <Step n={2}>Click <b>+</b>, then <b>Add custom MCP server</b>.</Step>
+              <Step n={3}>Name it <b>ClubMode Boardroom</b>. Under <b>Connection</b>, paste the address you copied. For sign-in, choose <b>OAuth</b>.</Step>
+              <Step n={4}>Tick <b>I understand and want to continue</b>, click <b>Create as a plugin</b>, then install it. Sign in with your email and the 6-digit code we send.</Step>
+              <Step n={5}>Start a new chat, type <b>@</b> and pick <b>ClubMode Boardroom</b>, then ask your question.</Step>
+            </ol>
+            <p className="mt-4 text-sm text-[#7A766C]">
+              Whether you can add your own connector depends on your ChatGPT plan, and OpenAI changes this often. Right now OpenAI offers it on Business, Enterprise and Edu workspaces, where an admin or owner may need to add it for you.
+              On a personal plan, look under <b>Settings → Apps → Advanced settings</b>; if there’s no way to add one, use Claude or Ask the Club instead. <a href={OPENAI_HELP} target="_blank" rel="noreferrer" className="underline">OpenAI’s help page</a>
+            </p>
+          </Card>
+
+          <Card title="What your assistant can read">
+            <p className="text-[#5C5A55]">{CONNECTOR_MODES.find((m) => m.key === mode)?.detail} It sees only what your own role can see.</p>
+            <p className="mt-3 rounded-lg bg-[#FBF9F5] p-3 text-sm text-[#5C5A55]"><b>Never shared with any AI</b>, Boardroom’s own or yours: executive-session records, draft minutes, unapproved financials, and how any director voted.</p>
+          </Card>
+        </>
+      )}
+
+      <Card title="Before you connect: where the information goes">
+        <ul className="list-disc space-y-2 pl-5 text-[#3F3D39]">
+          <li>Whatever your assistant reads from Boardroom becomes part of your chat history in your own ChatGPT or Claude account, under that company’s privacy terms, not ours.</li>
+          <li><b>ChatGPT (personal accounts):</b> OpenAI may use content from connected apps to train its models if your “Improve the model for everyone” setting is on. You can turn it off under Settings → Data controls.</li>
+          <li><b>Claude:</b> Anthropic doesn’t train on what a connector returns by default, but anything you paste or type into a chat yourself may be included if your model-training setting is on.</li>
+          <li><b>Disconnecting stops future access, nothing more.</b> When you disconnect, or your term on the board ends, your assistant can’t read anything new from Boardroom. It can’t erase what’s already in your past chats, files or memory; delete those in your ChatGPT or Claude account if you want them gone.</li>
+        </ul>
+      </Card>
+
+      <Card title="Club setting: how much may personal AI read?">
+        <ConnectorSetting initial={mode} canEdit={s.can.manage} demo={s.org.is_demo} />
       </Card>
     </div>
   );

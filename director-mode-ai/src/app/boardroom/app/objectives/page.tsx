@@ -32,7 +32,7 @@ export default async function Objectives() {
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             {Object.entries(STATUS).map(([k, v]) => (
               <div key={k} className="rounded-xl border border-[#E4DDD0] bg-white px-4 py-3">
-                <p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-[#6B675F]"><span className={`h-2.5 w-2.5 rounded-full ${v.dot}`} />{v.label}</p>
+                <p className="flex items-center gap-2 text-xs font-semibold text-[#6B675F]"><span className={`h-2.5 w-2.5 rounded-full ${v.dot}`} />{v.label}</p>
                 <p className="mt-1 font-br-serif text-2xl font-semibold">{count(k)}</p>
               </div>
             ))}

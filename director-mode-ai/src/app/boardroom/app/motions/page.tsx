@@ -6,6 +6,9 @@ import { Badge, Card, Empty, PageHead, STATUS_TONE, fmtDate, label, usd, whenDec
 import NewMotion from '@/components/boardroom/NewMotion';
 import RoomVote from '@/components/boardroom/RoomVote';
 import { CATEGORIES } from '@/lib/boardroom/preflight';
+import { voteVisibility } from '@/lib/boardroom/voting';
+import { PF_STATUS_LABEL } from '@/components/boardroom/PreflightPanel';
+import { VoteVisibilityForm } from '@/components/boardroom/VotingClient';
 
 export const dynamic = 'force-dynamic';
 const CAT = Object.fromEntries(CATEGORIES);
@@ -21,9 +24,9 @@ export default async function Motions() {
   const { data: held } = await db.from('br_meetings').select('id, title, starts_at').eq('org_id', s.org.id).neq('status', 'cancelled').lte('starts_at', new Date().toISOString()).order('starts_at', { ascending: false }).limit(24);
   const voters = await votingDirectors(s.org.id);
   const visible = (motions ?? []).filter((m) => !m.restricted || s.can.restricted);
-  const withCounts = await Promise.all(visible.map(async (m) => ({ ...m, responded: m.status === 'open' ? (await tallyFor(m.id, m.version, m.method)).voted.size : null })));
+  const withCounts = await Promise.all(visible.map(async (m) => ({ ...m, responded: m.status === 'open' ? (await tallyFor(m.id, m.version, m.method)).voted.size : null, atMeeting: m.method !== 'written_consent' && !!m.meeting_id })));
   const groups: [string, typeof withCounts][] = [
-    ['Open for voting', withCounts.filter((m) => m.status === 'open')],
+    ['Open', withCounts.filter((m) => m.status === 'open')],
     ['Drafts', withCounts.filter((m) => m.status === 'draft')],
     ['Decided', withCounts.filter((m) => !['open', 'draft'].includes(m.status))],
   ];
@@ -40,10 +43,10 @@ export default async function Motions() {
                   <div className="min-w-0">
                     <Link href={`/boardroom/app/motions/${m.id}`} className="font-semibold hover:underline">{m.title}</Link>
                     {m.restricted && <span className="ml-2"><Badge tone="red">Executive session</Badge></span>}
-                    <p className="text-xs text-[#7A766C]">{CAT[m.category] ?? m.category}{m.amount_cents ? ` · ${usd(m.amount_cents)}` : ''} · {label(m.method)}{m.responded != null ? ` · ${m.responded} of ${voters.length} responded · ${whenDecided(m.closes_at, (m as any).br_meetings?.starts_at)}` : m.decided_at ? ` · ${fmtDate(m.decided_at)}` : ''}{m.version > 1 ? ` · v${m.version}` : ''}</p>
+                    <p className="text-xs text-[#7A766C]">{CAT[m.category] ?? m.category}{m.amount_cents ? ` · ${usd(m.amount_cents)}` : ''} · {label(m.method)}{m.responded != null ? (m.atMeeting && m.method !== 'secret_ballot' ? ` · ${m.responded} of ${voters.length} advance indications (not votes) · decided at the meeting, ${fmtDate((m as any).br_meetings?.starts_at)}` : ` · ${m.responded} of ${voters.length} responded · ${whenDecided(m.closes_at, (m as any).br_meetings?.starts_at)}`) : m.decided_at ? ` · ${fmtDate(m.decided_at)}` : ''}{m.version > 1 ? ` · v${m.version}` : ''}</p>
                   </div>
                   <div className="flex items-center gap-2">
-                    {m.preflight && m.status === 'draft' && <Badge tone={STATUS_TONE[m.preflight.status]}>{label(m.preflight.status)}</Badge>}
+                    {m.preflight && m.status === 'draft' && <Badge tone={STATUS_TONE[m.preflight.status]}>{PF_STATUS_LABEL[m.preflight.status] ?? label(m.preflight.status)}</Badge>}
                     <Badge tone={STATUS_TONE[m.status]}>{m.status}</Badge>
                   </div>
                 </li>
@@ -52,6 +55,12 @@ export default async function Motions() {
           )}
         </Card>
       ))}
+      {s.can.secretary && (
+        <Card title="Who sees how directors voted">
+          <p className="mb-3 text-sm text-[#5C5A55]">A club setting. Advance indications are non-binding and can invite lobbying before the meeting, so the default shows names only to the director, the president and the secretary. Everyone else, including the GM, sees counts.</p>
+          <VoteVisibilityForm value={voteVisibility(s.org.settings)} />
+        </Card>
+      )}
     </div>
   );
 }

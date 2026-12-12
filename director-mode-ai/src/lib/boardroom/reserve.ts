@@ -1,18 +1,31 @@
 /**
  * Reserve study math: component lifecycles, fully funded balance, percent funded, a 30-year
- * cash projection, and per-membership funding scenarios. Integer cents throughout; per-unit
- * charges round UP to the next cent so a scenario never under-collects.
+ * cash projection, and funding plans. Integer cents throughout; per-unit charges round UP to the
+ * next cent so a scenario never under-collects.
+ *
+ * One projection, used everywhere. Every number the board sees (the chart, the reconciliation
+ * table, the "can we afford it" answers and every funding option) comes from projectReserves()
+ * with the same settings, and every funding option is proved by rerunning it.
+ *
+ * Timing assumptions (stated on the page):
+ *  - The plan starts January 1 of the plan year with reserve cash less commitments.
+ *  - Contributions for a year arrive during that year; a one-time assessment is collected before
+ *    the first project of the plan year is paid.
+ *  - Interest is earned on the balance at the start of the year (after any assessment).
+ *  - Balances are tested at each year end against the board's floor.
+ *  - Component costs are in their cost year's dollars and grow with construction inflation; a
+ *    contractor quote is a fixed price and is not inflated.
  */
 
 export type Component = {
   id: string; name: string; category: string;
   install_year: number; useful_life: number; remaining_life_override: number | null;
-  cost_cents: number; condition?: string | null;
+  cost_cents: number; condition?: string | null; cost_year?: number | null;
 };
 
 export type ReserveSettings = {
   reserve_cents: number; committed_cents: number; annual_contribution_cents: number; floor_cents: number;
-  inflation_pct: number; interest_pct: number; member_units: number;
+  inflation_pct: number; interest_pct: number; member_units: number; as_of?: string | null;
 };
 
 export function remainingLife(c: Component, year: number): number {
@@ -20,10 +33,32 @@ export function remainingLife(c: Component, year: number): number {
   return Math.max(0, c.install_year + c.useful_life - year);
 }
 
+/** Past its rated useful life by the calendar (or an inspection says replace now). Elapsed life alone is not a confirmed need. */
 export function isOverdue(c: Component, year: number): boolean {
   if (c.remaining_life_override != null) return c.remaining_life_override <= 0;
   return c.install_year + c.useful_life < year;
 }
+
+export type DueStatus = 'inspected_due' | 'past_life_poor' | 'past_life' | 'due_soon' | 'ok';
+
+/**
+ * Why a component is (or isn't) due. "Past rated life" only means the calendar says so; it is a
+ * verified need only when an inspection set the remaining life to zero. A poor or critical
+ * condition rating supports the need but is not an inspection.
+ */
+export function dueStatus(c: Component, year: number): DueStatus {
+  if (c.remaining_life_override != null && c.remaining_life_override <= 0) return 'inspected_due';
+  if (isOverdue(c, year)) return c.condition === 'poor' || c.condition === 'critical' ? 'past_life_poor' : 'past_life';
+  return remainingLife(c, year) <= 2 ? 'due_soon' : 'ok';
+}
+
+export const DUE_LABEL: Record<DueStatus, string> = {
+  inspected_due: 'Inspection says replace now',
+  past_life_poor: 'Past rated life, condition poor',
+  past_life: 'Past rated life (not inspected)',
+  due_soon: 'Due within 2 years',
+  ok: 'On schedule',
+};
 
 export function fullyFundedBalance(cs: Component[], year: number): number {
   let s = 0;
@@ -39,27 +74,63 @@ export function deferredCents(cs: Component[], year: number): number {
   return cs.filter((c) => isOverdue(c, year)).reduce((a, c) => a + c.cost_cents, 0);
 }
 
-export type YearRow = { year: number; start: number; contribution: number; interest: number; spend: number; end: number; items: string[] };
+export type Spend = { name: string; cents: number; componentId: string | null; basis: string };
+export type YearRow = { year: number; start: number; oneTime: number; contribution: number; interest: number; spend: number; end: number; items: string[]; spends: Spend[] };
 
-export function projectReserves(cs: Component[], s: ReserveSettings, year: number, years = 30, contribution = s.annual_contribution_cents): YearRow[] {
+/** A contractor quote. Linked to a component, it replaces that component's next replacement (counted once). */
+export type ProjectQuote = { cents: number; componentId: string | null; name?: string };
+
+export type ProjectionOptions = {
+  /** Level contribution, or one per year (index 0 = plan year). Defaults to the settings' contribution. */
+  contribution?: number | ((year: number, index: number) => number);
+  /** Collected at the start of the plan year, before its first project is paid. */
+  oneTime?: number;
+  /** Component id → years its next replacement is pushed back. */
+  deferrals?: Record<string, number>;
+  quote?: ProjectQuote | null;
+};
+
+const usdText = (c: number) => `${c < 0 ? '−' : ''}$${Math.round(Math.abs(c) / 100).toLocaleString('en-US')}`;
+
+export function projectReserves(cs: Component[], s: ReserveSettings, year: number, years = 30, opts: number | ProjectionOptions = {}): YearRow[] {
+  const o: ProjectionOptions = typeof opts === 'number' ? { contribution: opts } : opts;
+  const contrib = o.contribution ?? s.annual_contribution_cents;
+  const contributionFor = typeof contrib === 'function' ? contrib : () => contrib;
+  const infl = 1 + Number(s.inflation_pct) / 100;
+  const rate = Number(s.interest_pct) / 100;
+  const quote = o.quote && o.quote.cents > 0 ? o.quote : null;
+  const linked = quote?.componentId ? cs.find((c) => c.id === quote.componentId && c.useful_life > 0) ?? null : null;
+  const next = new Map(cs.map((c) => [c.id, year + remainingLife(c, year) + Math.max(0, o.deferrals?.[c.id] ?? 0)]));
+  if (linked) next.set(linked.id, year); // the quoted work is done in the plan year, replacing its scheduled replacement
+  let quotePending = !!linked;
+
   const rows: YearRow[] = [];
   let bal = s.reserve_cents - s.committed_cents;
-  const infl = 1 + s.inflation_pct / 100;
-  const next = new Map(cs.map((c) => [c.id, year + remainingLife(c, year)]));
-  for (let y = year; y < year + years; y++) {
+  for (let i = 0; i < years; i++) {
+    const y = year + i;
     const start = bal;
-    let spend = 0;
-    const items: string[] = [];
+    const oneTime = i === 0 ? Math.max(0, o.oneTime ?? 0) : 0;
+    const spends: Spend[] = [];
+    if (i === 0 && quote && !linked) spends.push({ name: quote.name || 'Quoted project', cents: quote.cents, componentId: null, basis: 'Contractor quote (fixed price)' });
     for (const c of cs) {
-      if (next.get(c.id) === y && c.useful_life > 0) {
-        spend += Math.round(c.cost_cents * Math.pow(infl, y - year));
-        items.push(c.name);
-        next.set(c.id, y + c.useful_life);
+      if (next.get(c.id) !== y || c.useful_life <= 0) continue;
+      if (quotePending && linked && c.id === linked.id) {
+        spends.push({ name: c.name, cents: quote!.cents, componentId: c.id, basis: 'Contractor quote (fixed price), replaces the component estimate' });
+        quotePending = false;
+      } else {
+        const base = c.cost_year ?? year;
+        const n = Math.max(0, y - base);
+        const cents = Math.round(c.cost_cents * Math.pow(infl, n));
+        const def = o.deferrals?.[c.id] && y === year + remainingLife(c, year) + o.deferrals[c.id] ? `, deferred ${o.deferrals[c.id]} yr` : '';
+        spends.push({ name: c.name, cents, componentId: c.id, basis: n > 0 ? `${usdText(c.cost_cents)} in ${base} dollars + ${s.inflation_pct}% a year for ${n} yr${def}` : `${usdText(c.cost_cents)} estimate${def}` });
       }
+      next.set(c.id, y + c.useful_life);
     }
-    const interest = Math.round(Math.max(0, start) * (s.interest_pct / 100));
-    bal = start + contribution + interest - spend;
-    rows.push({ year: y, start, contribution, interest, spend, end: bal, items });
+    const spend = spends.reduce((a, x) => a + x.cents, 0);
+    const contribution = Math.round(contributionFor(y, i));
+    const interest = Math.round(Math.max(0, start + oneTime) * rate);
+    bal = start + oneTime + contribution + interest - spend;
+    rows.push({ year: y, start, oneTime, contribution, interest, spend, end: bal, items: spends.map((x) => x.name), spends });
   }
   return rows;
 }
@@ -68,15 +139,161 @@ export function firstYearBelow(rows: YearRow[], floor: number): number | null {
   return rows.find((r) => r.end < floor)?.year ?? null;
 }
 
-/** Smallest level annual contribution that keeps every year at or above the floor (binary search, $100 steps). */
-export function requiredContribution(cs: Component[], s: ReserveSettings, year: number, years = 30): number {
-  let lo = 0, hi = 1_000_000_000_00;
-  if (firstYearBelow(projectReserves(cs, s, year, years, hi), s.floor_cents) != null) return hi;
-  while (hi - lo > 10_000) {
-    const mid = Math.floor((lo + hi) / 2);
-    if (firstYearBelow(projectReserves(cs, s, year, years, mid), s.floor_cents) == null) hi = mid; else lo = mid;
+export type Check = { firstShort: number | null; worstYear: number | null; minBalance: number | null; gap: number; yearsBelow: number; spend: number; contributions: number; interest: number; passes: boolean };
+
+/** Worst year, minimum year-end balance and the gap to the floor, over the rows given. */
+export function checkRows(rows: YearRow[], floor: number): Check {
+  if (!rows.length) return { firstShort: null, worstYear: null, minBalance: null, gap: 0, yearsBelow: 0, spend: 0, contributions: 0, interest: 0, passes: true };
+  let worst = rows[0];
+  for (const r of rows) if (r.end < worst.end) worst = r;
+  const sum = (k: 'spend' | 'contribution' | 'interest') => rows.reduce((a, r) => a + r[k], 0);
+  return {
+    firstShort: firstYearBelow(rows, floor), worstYear: worst.year, minBalance: worst.end, gap: Math.max(0, floor - worst.end),
+    yearsBelow: rows.filter((r) => r.end < floor).length, spend: sum('spend'), contributions: sum('contribution'), interest: sum('interest'),
+    passes: rows.every((r) => r.end >= floor),
+  };
+}
+
+const STEP = 10_000; // $100
+/** Smallest x ≥ lo (in $100 steps) for which ok(x) holds, assuming ok is monotone. null if none below $10 billion. */
+function smallest(ok: (x: number) => boolean, lo = 0): number | null {
+  lo = Math.max(0, Math.floor(lo / STEP) * STEP);
+  if (ok(lo)) return lo;
+  let hi = Math.max(lo + STEP, 1_000_000);
+  while (!ok(hi)) { hi = lo + (hi - lo) * 2; if (hi > 1_000_000_000_000) return null; }
+  while (hi - lo > STEP) {
+    const mid = lo + Math.floor((hi - lo) / 2 / STEP) * STEP;
+    if (mid <= lo) break;
+    if (ok(mid)) hi = mid; else lo = mid;
   }
-  return Math.ceil(hi / 10_000) * 10_000;
+  return Math.ceil(hi / STEP) * STEP;
+}
+
+/** Smallest level annual contribution (from the plan year) that keeps every year at or above the floor. Verified by rerunning the projection. */
+export function requiredContribution(cs: Component[], s: ReserveSettings, year: number, years = 30): number | null {
+  return smallest((c) => checkRows(projectReserves(cs, s, year, years, { contribution: c }), s.floor_cents).passes);
+}
+
+export type PlanOption = {
+  id: 'contribution' | 'assessment' | 'assessment_and_contribution' | 'deferral';
+  title: string;
+  /** What the board would adopt, in one or two sentences. */
+  summary: string;
+  firstYearContribution: number;
+  laterContribution: number;
+  oneTime: number;
+  oneTimePerUnit: number | null;
+  increasePerUnitPerYear: number | null;
+  deferred: { name: string; from: number; to: number; condition: string | null }[];
+  rows: YearRow[];
+  check: Check;
+};
+
+export type ReservePlan = {
+  planYear: number; years: number; floor: number; startCash: number; currentContribution: number; units: number;
+  today: { cashAfterCommitments: number; quote: number; cashAfterProject: number; gap: number } | null;
+  quote: ProjectQuote | null; quoteComponent: string | null;
+  baseline: { rows: YearRow[]; check: Check; fiveYear: Check };
+  /** Year-end shortfall in the plan year itself at the current contribution: money that has to exist in the first year. */
+  firstYearGap: number;
+  options: PlanOption[];
+  assumptions: string[];
+};
+
+/**
+ * The three questions, from one projection:
+ *  1. Can we afford this one project today? (cash now, before any new contributions)
+ *  2. Can we afford everything scheduled over the next 5 years (and 30) at the current contribution?
+ *  3. Which contributions, assessments and deferrals keep every year at or above the floor? Each
+ *     option is proved by rerunning projectReserves with it.
+ */
+export function reservePlan(cs: Component[], s: ReserveSettings, planYear: number, o: { years?: number; quote?: ProjectQuote | null; deferYears?: number } = {}): ReservePlan {
+  const years = o.years ?? 30;
+  const floor = s.floor_cents;
+  const quote = o.quote && o.quote.cents > 0 ? o.quote : null;
+  const quoteComp = quote?.componentId ? cs.find((c) => c.id === quote.componentId) ?? null : null;
+  const cur = s.annual_contribution_cents;
+  const units = s.member_units > 0 ? s.member_units : 0;
+  const run = (p: ProjectionOptions) => projectReserves(cs, s, planYear, years, { quote, ...p });
+  const perUnit = (c: number) => (units ? Math.ceil(c / units) : null);
+
+  const baseRows = run({});
+  const baseline = { rows: baseRows, check: checkRows(baseRows, floor), fiveYear: checkRows(baseRows.slice(0, 5), floor) };
+  const firstYearGap = Math.max(0, floor - baseRows[0].end);
+  const startCash = s.reserve_cents - s.committed_cents;
+  const today = quote ? { cashAfterCommitments: startCash, quote: quote.cents, cashAfterProject: startCash - quote.cents, gap: Math.max(0, floor - (startCash - quote.cents)) } : null;
+
+  const options: PlanOption[] = [];
+  const mk = (id: PlanOption['id'], title: string, p: { first: number; later: number; oneTime: number; deferrals?: Record<string, number> }, summary: string): PlanOption => {
+    const rows = run({ contribution: (_y, i) => (i === 0 ? p.first : p.later), oneTime: p.oneTime, deferrals: p.deferrals });
+    const deferred = Object.entries(p.deferrals ?? {}).map(([id, n]) => {
+      const c = cs.find((x) => x.id === id)!;
+      const from = planYear + remainingLife(c, planYear);
+      return { name: c.name, from, to: from + n, condition: c.condition ?? null };
+    });
+    return { id, title, summary, firstYearContribution: p.first, laterContribution: p.later, oneTime: p.oneTime, oneTimePerUnit: p.oneTime ? perUnit(p.oneTime) : null, increasePerUnitPerYear: p.later > cur ? perUnit(p.later - cur) : null, deferred, rows, check: checkRows(rows, floor) };
+  };
+
+  if (!baseline.check.passes) {
+    // A. Contributions alone, level from the plan year.
+    const cA = smallest((c) => checkRows(run({ contribution: c }), floor).passes, cur);
+    if (cA != null) options.push(mk('contribution', 'Raise the annual contribution only', { first: cA, later: cA, oneTime: 0 },
+      `Contribute ${usdText(cA)} a year starting in ${planYear} (now ${usdText(cur)}).${firstYearGap > 0 ? ` Most of the increase is needed to cover ${planYear} alone; the same amount then continues every year.` : ''}`));
+
+    // B. A one-time assessment alone, contribution unchanged.
+    const aB = smallest((a) => checkRows(run({ oneTime: a }), floor).passes);
+    if (aB != null) options.push(mk('assessment', 'One-time assessment only', { first: cur, later: cur, oneTime: aB },
+      `Collect ${usdText(aB)} once, before the first ${planYear} project is paid, and keep the contribution at ${usdText(cur)}.`));
+
+    // C. Assessment for the first-year gap, then the smallest contribution that holds every later year.
+    const combo = (deferrals?: Record<string, number>) => {
+      const y1 = run({ deferrals })[0];
+      const a = Math.ceil(Math.max(0, floor - y1.end) / STEP) * STEP;
+      const c = smallest((x) => checkRows(run({ oneTime: a, deferrals, contribution: (_y, i) => (i === 0 ? cur : x) }), floor).passes, cur);
+      return c == null ? null : { a, c };
+    };
+    const cC = combo();
+    // Only worth showing when the later years need more than today's contribution (otherwise B already covers it).
+    if (cC && cC.c > cur) options.push(mk('assessment_and_contribution', 'Assessment for the first-year gap, then a higher contribution', { first: cur, later: cC.c, oneTime: cC.a },
+      `${cC.a ? `Collect ${usdText(cC.a)} once to cover ${planYear}` : `No assessment needed in ${planYear}`}, then contribute ${usdText(cC.c)} a year from ${planYear + 1} (now ${usdText(cur)}).`));
+
+    // D. Defer first-year work that is due only by the calendar (condition good or fair, no inspection), then as C.
+    const deferYears = o.deferYears ?? 2;
+    const firstYear = baseRows[0].spends.map((x) => x.componentId).filter(Boolean) as string[];
+    const eligible = cs.filter((c) => firstYear.includes(c.id) && c.id !== quote?.componentId && c.remaining_life_override == null && (c.condition === 'good' || c.condition === 'fair'));
+    if (eligible.length) {
+      const deferrals = Object.fromEntries(eligible.map((c) => [c.id, deferYears]));
+      const cD = combo(deferrals);
+      if (cD) options.push(mk('deferral', `Defer calendar-only work ${deferYears} years, plus funding`, { first: cur, later: cD.c, oneTime: cD.a, deferrals },
+        `Defer ${eligible.map((c) => c.name).join(' and ')} to ${planYear + deferYears}${cD.a ? `, collect ${usdText(cD.a)} once` : ''}, and contribute ${usdText(cD.c)} a year from ${planYear + 1}. Only work whose condition is good or fair and that no inspection has called for is deferred; get a condition check before relying on it.`));
+    }
+  }
+
+  const asOf = s.as_of ? String(s.as_of).slice(0, 10) : null;
+  const assumptions = [
+    `Starting cash on January 1, ${planYear}: ${usdText(startCash)} (reserve cash ${usdText(s.reserve_cents)}${asOf ? ` as of ${asOf}` : ''} less ${usdText(s.committed_cents)} already committed). Assumes no other reserve spending or deposits before then.`,
+    `Contributions arrive during each year, the first in January ${planYear}. A one-time assessment is collected before the first ${planYear} project is paid.`,
+    `Interest: ${s.interest_pct}% on the balance at the start of each year. Construction inflation: ${s.inflation_pct}% a year from each estimate's cost year. A quote is a fixed price and is not inflated.`,
+    `Each year's closing balance is tested against the ${usdText(floor)} floor. Spending within a year is not timed: if a project is paid before that year's contributions arrive, cash dips lower during the year.`,
+    quote ? (quoteComp ? `The ${usdText(quote.cents)} quote replaces the ${quoteComp.name} estimate, so it is counted once.` : `The ${usdText(quote.cents)} quote is not linked to a component, so it is added on top of the scheduled work in ${planYear}.`) : '',
+  ].filter(Boolean);
+
+  return { planYear, years, floor, startCash, currentContribution: cur, units, today, quote, quoteComponent: quoteComp?.name ?? null, baseline, firstYearGap, options, assumptions };
+}
+
+/** Plain-text summary of a plan, for the AI connector and Ask the Club. Same figures as the page. */
+export function planText(p: ReservePlan): string {
+  const b = p.baseline;
+  const y1 = b.rows[0];
+  const lines = [
+    `Plan starts January 1, ${p.planYear} with ${usdText(p.startCash)}; floor ${usdText(p.floor)}; current contribution ${usdText(p.currentContribution)} a year.`,
+    `${p.planYear}: begins ${usdText(y1.start)}, contributions ${usdText(y1.contribution)}, interest ${usdText(y1.interest)}, spending ${usdText(y1.spend)} (${y1.spends.map((x) => `${x.name} ${usdText(x.cents)}`).join('; ') || 'none'}), closes ${usdText(y1.end)}.`,
+    b.check.passes ? `At the current contribution every year through ${p.planYear + p.years - 1} stays at or above the floor (lowest ${usdText(b.check.minBalance ?? 0)} in ${b.check.worstYear}).`
+      : `At the current contribution the reserve first falls below the floor in ${b.check.firstShort}; the worst year is ${b.check.worstYear} at ${usdText(b.check.minBalance ?? 0)}, ${usdText(b.check.gap)} below the floor. Next 5 years: lowest ${usdText(b.fiveYear.minBalance ?? 0)} in ${b.fiveYear.worstYear}.`,
+    p.firstYearGap > 0 ? `${p.planYear} alone is ${usdText(p.firstYearGap)} short of the floor, so that money has to exist in ${p.planYear} (a contribution raise collected that year, an assessment, or deferring work).` : '',
+    ...p.options.map((x) => `Option, ${x.title}: ${x.summary} Verified by rerunning the projection: ${x.check.passes ? `every year stays at or above the floor (lowest ${usdText(x.check.minBalance ?? 0)} in ${x.check.worstYear})` : 'still falls short'}.`),
+  ];
+  return lines.filter(Boolean).join('\n');
 }
 
 export type FundingScenario = {
@@ -90,7 +307,7 @@ export function fundingScenario(i: { reserve_cents: number; committed_cents: num
   const cashAfterCommitments = i.reserve_cents - i.committed_cents;
   const cashAfterProject = cashAfterCommitments - i.quote_cents;
   const gap = Math.max(0, i.floor_cents - cashAfterProject);
-  const notes = ['Hypothetical. Assumes collection before the contractor is paid; excludes financing, fees and defaults. Not an approval.'];
+  const notes = ['Hypothetical. Paying for this project alone from today’s cash, before any new contributions; other scheduled work is in the 5-year answer. Assumes collection before the contractor is paid; excludes financing, fees and defaults. Not an approval.'];
   if (!(i.units > 0) || !(i.months > 0) || !Number.isInteger(i.months)) {
     notes.push('Membership units and months must be positive, so no per-member cost is shown.');
     return { cashAfterCommitments, cashAfterProject, gap, oneTimePerUnit: null, monthlyPerUnit: null, state: 'review_required', notes };
@@ -98,4 +315,16 @@ export function fundingScenario(i: { reserve_cents: number; committed_cents: num
   const oneTime = Math.ceil(gap / i.units);
   const monthly = Math.ceil(oneTime / i.months);
   return { cashAfterCommitments, cashAfterProject, gap, oneTimePerUnit: oneTime, monthlyPerUnit: monthly, state: 'ok', notes };
+}
+
+/** A quote that matches a component (by amount, or by name) is probably the same work: suggest linking it so it counts once. */
+export function guessQuoteComponent(cs: Component[], quoteCents: number, name?: string | null): string | null {
+  const byAmount = cs.filter((c) => c.cost_cents === quoteCents);
+  if (byAmount.length === 1) return byAmount[0].id;
+  if (name) {
+    const words = name.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 3);
+    const hit = cs.find((c) => words.some((w) => c.name.toLowerCase().includes(w)));
+    if (hit) return hit.id;
+  }
+  return null;
 }

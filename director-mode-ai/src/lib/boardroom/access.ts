@@ -3,6 +3,7 @@ import { cookies } from 'next/headers';
 import { createClient } from '@/lib/supabase/server';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { isPlatformOwnerEmail } from '@/lib/platformOwner';
+import { DEMO_VISITOR_COOKIE } from './demo/sample';
 
 /**
  * Who is this, which board are they on, and what may they see?
@@ -33,6 +34,8 @@ export type Session = {
   org: Org;
   person: Person;          // who is acting (a persona on demo boards when "acting as")
   realPerson: Person | null;
+  /** Demo boards only: this visitor's own id (visitors share one login). Null for the platform owner and on real boards. */
+  demoVisitor?: string | null;
   roles: Role[];
   actingAs: boolean;
   orgs: { id: string; name: string; slug: string }[];
@@ -41,23 +44,8 @@ export type Session = {
   };
 };
 
-export const todayISO = () => new Date().toISOString().slice(0, 10);
-export const activeRole = (r: { term_start: string; term_end: string | null }, day = todayISO()) => r.term_start <= day && (!r.term_end || r.term_end >= day);
-
-export function capabilities(roles: Role[], owner: boolean) {
-  const has = (...k: string[]) => roles.some((r) => k.includes(r.role));
-  const vote = roles.some((r) => r.voting);
-  return {
-    vote,
-    manage: owner || has('president', 'secretary', 'admin'),
-    finance: owner || has('president', 'vice_president', 'treasurer', 'director', 'gm', 'secretary', 'admin'),
-    restricted: owner || vote,                 // executive session: voting directors only
-    secretary: owner || has('secretary', 'president', 'admin'),
-    treasurer: owner || has('treasurer', 'admin'),
-    gm: owner || has('gm', 'admin'),
-    owner,
-  };
-}
+import { activeRole, capabilities, pickBoard, todayISO } from './boundary';
+export { activeRole, capabilities, todayISO };
 
 async function rolesFor(personId: string): Promise<Role[]> {
   const { data } = await getSupabaseAdmin().from('br_roles').select('role, voting, committee, term_start, term_end').eq('person_id', personId);
@@ -115,7 +103,8 @@ export async function getSession(): Promise<Session | null> {
   }
   // A guest on a demo board sees everything read-only, but never real executive-session material.
   const can = capabilities(roles, owner && !actingAs);
-  return { userId: user.id, email: user.email, org, person, realPerson, roles, actingAs, orgs: orgs.map(({ id, name, slug }) => ({ id, name, slug })), can };
+  const demoVisitor = org.is_demo && !owner ? (jar.get(DEMO_VISITOR_COOKIE)?.value || `u:${user.id}`) : null;
+  return { userId: user.id, email: user.email, org, person, realPerson, demoVisitor, roles, actingAs, orgs: orgs.map(({ id, name, slug }) => ({ id, name, slug })), can };
 }
 
 export async function audit(s: Session, action: string, target?: string, detail?: Record<string, unknown>) {
@@ -144,25 +133,26 @@ export async function sessionForEmail(emailRaw: string, orgHint?: string | null)
   const db = getSupabaseAdmin();
   const owner = isPlatformOwnerEmail(email);
   const { data: people } = await db.from('br_people').select('id, org_id, name, email, is_demo_persona').ilike('email', email);
-  const memberships: { person: Person; orgId: string; roles: Role[] }[] = [];
-  for (const p of people ?? []) {
-    const roles = await rolesFor(p.id);
-    if (roles.length) memberships.push({ person: p, orgId: p.org_id, roles });
-  }
-  let orgIds = memberships.map((m) => m.orgId);
-  if (owner) {
-    const { data: demos } = await db.from('br_orgs').select('id').eq('is_demo', true);
-    orgIds = Array.from(new Set([...orgIds, ...(demos ?? []).map((d) => d.id)]));
-  }
-  if (!orgIds.length) return null;
-  const { data: orgRows } = await db.from('br_orgs').select('*').in('id', orgIds).order('name');
-  const orgs = (orgRows ?? []) as Org[];
+  const ids = (people ?? []).map((p) => p.id);
+  const { data: roleRows } = ids.length ? await db.from('br_roles').select('person_id, role, voting, committee, term_start, term_end').in('person_id', ids) : { data: [] as any[] };
+  const seatOrgIds = Array.from(new Set((people ?? []).map((p) => p.org_id)));
+  let demoIds: string[] = [];
+  if (owner) { const { data: demos } = await db.from('br_orgs').select('id').eq('is_demo', true); demoIds = (demos ?? []).map((d) => d.id); }
+  const allIds = Array.from(new Set([...seatOrgIds, ...demoIds]));
+  if (!allIds.length) return null;
+  const { data: orgRows } = await db.from('br_orgs').select('*').in('id', allIds).order('name');
+  const orgsAll = (orgRows ?? []) as Org[];
+  // Only seats whose term is running today count: a former director's connector gets nothing.
+  const seat = pickBoard({ people: (people ?? []) as (Person & { org_id: string })[], roles: (roleRows ?? []) as any[], orgs: orgsAll, hint: orgHint });
+  const seatOrgs = orgsAll.filter((o) => (people ?? []).some((p) => p.org_id === o.id) && (roleRows ?? []).some((r: any) => (people ?? []).some((p) => p.id === r.person_id && p.org_id === o.id) && activeRole(r)));
+  const orgs = owner ? Array.from(new Map([...seatOrgs, ...orgsAll.filter((o) => o.is_demo)].map((o) => [o.id, o])).values()) : seatOrgs;
+  if (!orgs.length) return null;
   const hint = (orgHint ?? '').trim().toLowerCase();
-  const org = (hint && orgs.find((o) => o.id === hint || o.slug === hint || o.name.toLowerCase().includes(hint))) || orgs[0];
-  if (!org) return null;
-  const mine = memberships.find((m) => m.orgId === org.id);
-  const person: Person = mine?.person ?? { id: '', name: email, email, is_demo_persona: false };
-  const roles: Role[] = mine?.roles ?? [{ role: 'admin', voting: false, committee: null, term_start: '2000-01-01', term_end: null }];
+  const org = (seat && (!hint || seat.org.id === hint || seat.org.slug === hint || seat.org.name.toLowerCase().includes(hint)) ? seat.org : null)
+    ?? ((hint && orgs.find((o) => o.id === hint || o.slug === hint || o.name.toLowerCase().includes(hint))) || seat?.org || orgs[0]);
+  const mine = seat && seat.org.id === org.id ? seat : null;
+  const person: Person = mine ? { id: mine.person.id, name: mine.person.name, email: mine.person.email, is_demo_persona: mine.person.is_demo_persona } : { id: '', name: email, email, is_demo_persona: false };
+  const roles: Role[] = (mine?.roles as Role[]) ?? [{ role: 'admin', voting: false, committee: null, term_start: '2000-01-01', term_end: null }];
   const can = capabilities(roles, owner && !mine);
-  return { userId: '', email, org, person, realPerson: mine?.person ?? null, roles, actingAs: false, orgs: orgs.map(({ id, name, slug }) => ({ id, name, slug })), can };
+  return { userId: '', email, org, person, realPerson: mine ? person : null, roles, actingAs: false, orgs: orgs.map(({ id, name, slug }) => ({ id, name, slug })), can };
 }

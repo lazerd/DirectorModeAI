@@ -5,19 +5,23 @@ import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { APP_URL } from '@/lib/appUrl';
 import { sessionForEmail, todayISO, votingDirectors, ROLE_LABEL, type Session } from './access';
 import { allSections, getDecision, getSection, searchDecisions, searchMinutes, searchSections, bestExcerpt } from './knowledge';
-import { askTheClub } from './ask';
+import { recordsForConnector } from './ask';
+import { aiViewer, connectorMode, CONNECTOR_MODES, decisionForAi, financeForAi, plainTally, redactForAi, RESTRICTED_REPLY, RESTRICTED_NOTICE } from './boundary';
 import { orgRules, preflightFor, tallyFor } from './motions';
 import { CATEGORIES } from './preflight';
 import { capitalSnapshot } from './brief';
-import { fundingScenario, isOverdue, remainingLife } from './reserve';
-import { peerStats, type BenchRow } from './benchmarks';
+import { DUE_LABEL, dueStatus, fundingScenario, guessQuoteComponent, isOverdue, planText, remainingLife, reservePlan } from './reserve';
+import { DATA_NOTES, filingUrl, peerStats, type BenchRow } from './benchmarks';
 
 /**
  * ClubMode Boardroom MCP server: read-only access to a club's governance record for the AI
  * assistant each director already uses (Claude, ChatGPT). It never votes, edits or emails.
  *
  * Never exposed here: executive-session material, draft minutes, unapproved financials, and how
- * any individual voted. Every result carries { as_of, coverage, warnings, data } so the assistant
+ * any individual voted (boundary.ts). The club chooses how much its directors' personal AI may read
+ * (Connect page): nothing, approved governance records, or those plus approved financial summaries.
+ * Every call rebuilds the person's board seat from today's terms, so a director whose term has ended
+ * gets nothing even with a token issued while they served. Every result carries { as_of, coverage, warnings, data } so the assistant
  * knows how complete the answer is.
  */
 
@@ -26,6 +30,9 @@ Rules for using it:
 - Quote governing documents and minutes word for word, and name the section. Never paraphrase a quote or invent a section number.
 - The bylaws outrank past decisions. A past decision shows practice, not authority.
 - If coverage is "partial", "no_authorized_match" or "review_required", say so plainly and suggest the board secretary (governance) or treasurer (finance) confirm.
+- ask_the_club returns the club's relevant records, not a finished answer: you write the answer. Keep it short: a one-line direct answer (Yes, No or It depends, plus the key fact), one or two sentences of why, then a "Next step" line. Give more only if the person asks. Name sources in plain words (for example "Bylaws, Board of Directors, Quorum"), never internal ids or JSON.
+- If two provisions conflict, say both and suggest the secretary or counsel confirm which applies. Quoting the exact words is not the same as knowing which rule governs.
+- Executive-session records, draft minutes, unapproved financials and individual votes are never available here. If asked about them, say they are restricted to the board's own records and can't be discussed through this connector.
 - This connector is read-only. To vote, propose a motion or change anything, the director uses the Boardroom website (link in each result).
 - You are not the club's lawyer or CPA. Flag anything with legal, tax or fiduciary consequences for counsel or the CPA.`;
 
@@ -41,11 +48,16 @@ export function buildBoardroomServer(email: string): McpServer {
   const server = new McpServer({ name: 'clubmode-boardroom', version: '1.0.0' }, { instructions: INSTRUCTIONS });
   const sess = async (hint?: string) => {
     const s = await sessionForEmail(email, hint);
-    if (!s) throw new Error(`${email} isn’t on any club board in ClubMode Boardroom. Ask the board secretary to add this email.`);
+    if (!s) throw new Error(`${email} isn’t on a club board in ClubMode Boardroom right now (or their term has ended). Ask the board secretary if this is a mistake.`);
+    // The club decides whether personal AI may read its records at all.
+    if (connectorMode(s.org) === 'boardroom_only') throw new Error(`${s.org.name} keeps its board records inside Boardroom: personal AI connectors are turned off for this club. Use Ask the Club on the website instead: ${link('/boardroom/app/ask')}`);
     return s;
   };
   const guard = (f: () => Promise<any>) => f().catch((e: any) => fail(e?.message ?? 'Something went wrong.'));
-  const financeOnly = (s: Session) => { if (!s.can.finance) throw new Error('Financial information is limited to directors, officers and the GM.'); };
+  const financeOnly = (s: Session) => {
+    if (!s.can.finance) throw new Error('Financial information is limited to directors, officers and the GM.');
+    if (!financeForAi(aiViewer(s, 'connector'))) throw new Error(`${s.org.name} shares governance records with personal AI, but not financial information. Financials are on the website: ${link('/boardroom/app/financials')}`);
+  };
 
   server.registerTool('get_context', {
     title: 'Who am I on the board', annotations: { title: 'Board context', ...RO },
@@ -64,21 +76,25 @@ export function buildBoardroomServer(email: string): McpServer {
       you: { name: s.person.name, roles: s.roles.map((r) => ({ role: ROLE_LABEL[r.role] ?? r.role, voting: r.voting, committee: r.committee, term_end: r.term_end })) },
       other_boards: s.orgs.filter((o) => o.id !== s.org.id).map((o) => o.name),
       next_meeting: next, open_votes: openVotes ?? 0, your_open_assignments: mine ?? 0,
-      finance_access: s.can.finance, today: todayISO(), website: link('/boardroom/app'),
+      finance_access: financeForAi(aiViewer(s, 'connector')), connector_access: CONNECTOR_MODES.find((m) => m.key === connectorMode(s.org))?.title, today: todayISO(), website: link('/boardroom/app'),
     };
-    const w = s.org.is_demo ? ['Demo board: fictional people and records, real bylaws.'] : [];
+    const w = s.org.is_demo ? ['Sample club: a fictional club with sample bylaws and fictional people and records.'] : [];
     return ok(`${s.person.name} · ${data.you.roles.map((r) => r.role).join(', ')} · ${s.org.name}`, env(data, 'supported', w));
   }));
 
   server.registerTool('ask_the_club', {
     title: 'Ask the Club', annotations: { title: 'Ask the Club', ...RO },
-    description: 'Ask a governance question and get Boardroom\'s answer, built only from the club\'s own documents, decisions, approved minutes and approved financials, with every quotation checked word for word against the source. Use for "can the board…", "what does it take to…", "have we ever…".',
+    description: 'Find the club records that answer a governance question: the governing-document sections, past decisions, approved minutes, current board business and (if the club allows it) approved financial summaries. Returns the records with links; you write the answer from them, quoting word for word. Use for "can the board…", "what does it take to…", "have we ever…".',
     inputSchema: { question: z.string().min(3).max(1000), club },
   }, async (a) => guard(async () => {
     const s = await sess(a.club);
-    const r = await askTheClub(s, a.question, 'mcp');
-    const cov: Coverage = r.status === 'supported' ? 'supported' : r.status === 'partial' ? 'partial' : r.status === 'not_found' ? 'no_authorized_match' : 'review_required';
-    return ok(r.answer, env({ answer: r.answer, citations: r.citations.map((c) => ({ quote: c.quote, source: c.label, url: c.href ? link(c.href) : undefined })) }, cov, r.warnings));
+    // Retrieval only: no call to Boardroom's own AI, so a director's personal assistant never runs up
+    // a bill on the club's or ClubMode's key.
+    const r = await recordsForConnector(s, a.question);
+    await getSupabaseAdmin().from('br_ask_log').insert({ org_id: s.org.id, person_id: s.person.id || null, channel: 'mcp', question: a.question, answer: { retrieved: r.records.length, blocked: r.blocked }, cost_micro: 0 });
+    if (r.blocked) return ok(`${RESTRICTED_REPLY.headline} ${RESTRICTED_REPLY.why}`, env(null, 'no_authorized_match', [RESTRICTED_REPLY.next_step]));
+    const data = { question: a.question, records: r.records.map((x) => ({ kind: x.kind, title: x.title, text: x.text, url: link(x.url_path) })) };
+    return ok(`${r.records.length} record(s) found. Answer from these only, quote word for word, and keep it short.`, env(data, r.records.length ? 'supported' : 'no_authorized_match', r.notice ? [RESTRICTED_NOTICE] : []));
   }));
 
   server.registerTool('search_rules', {
@@ -143,8 +159,9 @@ export function buildBoardroomServer(email: string): McpServer {
     inputSchema: { query: z.string().max(200).optional(), from: z.string().optional().describe('YYYY-MM-DD'), to: z.string().optional().describe('YYYY-MM-DD'), club },
   }, async (a) => guard(async () => {
     const s = await sess(a.club);
-    const ds = await searchDecisions(s.org.id, a.query ?? '', { restricted: false, from: a.from, to: a.to, limit: 20 });
-    return ok(`${ds.length} decision(s).`, env(ds.map((d) => ({ id: d.id, date: d.decided_on, title: d.title, resolution: d.resolution, why: d.rationale, status: d.status, vote: d.tally ? { yes: d.tally.yes, no: d.tally.no, abstain: d.tally.abstain } : null, amount_dollars: d.amount_cents != null ? d.amount_cents / 100 : null, superseded_by: d.superseded_by, url: link(`/boardroom/app/decisions#${d.id}`) })), ds.length ? 'supported' : 'no_authorized_match'));
+    const v = aiViewer(s, 'connector');
+    const ds = (await searchDecisions(s.org.id, a.query ?? '', { restricted: false, from: a.from, to: a.to, limit: 20 })).filter((d) => decisionForAi({ ...d, org_id: s.org.id }, v));
+    return ok(`${ds.length} decision(s).`, env(ds.map((d) => ({ id: d.id, date: d.decided_on, title: d.title, resolution: d.resolution, why: d.rationale, status: d.status, vote: plainTally(d.tally) || null, amount_dollars: d.amount_cents != null ? d.amount_cents / 100 : null, superseded_by: d.superseded_by, url: link(`/boardroom/app/decisions#${d.id}`) })), ds.length ? 'supported' : 'no_authorized_match'));
   }));
 
   server.registerTool('get_decision', {
@@ -154,8 +171,10 @@ export function buildBoardroomServer(email: string): McpServer {
   }, async (a) => guard(async () => {
     const s = await sess(a.club);
     const d = await getDecision(s.org.id, a.id, false);
-    if (!d) return ok('Not found.', env(null, 'no_authorized_match'));
-    return ok(d.decision.title, env(d));
+    // A restricted decision answers exactly like one that doesn't exist: no title, no date.
+    if (!d || !decisionForAi({ ...d.decision, org_id: s.org.id }, aiViewer(s, 'connector'))) return ok('Not found.', env(null, 'no_authorized_match'));
+    const { restricted: _r, review_status: _rs, tally, ...decision } = d.decision as any;
+    return ok(d.decision.title, env({ decision: { ...decision, vote: plainTally(tally) || null }, later: d.later, earlier: d.earlier }));
   }));
 
   server.registerTool('search_minutes', {
@@ -165,7 +184,7 @@ export function buildBoardroomServer(email: string): McpServer {
   }, async (a) => guard(async () => {
     const s = await sess(a.club);
     const ms = await searchMinutes(s.org.id, a.query, { from: a.from, to: a.to, limit: 6 });
-    return ok(`${ms.length} set(s) of minutes.`, env(ms.map((m) => ({ date: m.meeting_date, title: m.title, excerpt: bestExcerpt(m.body, a.query, 1500), url: link(`/boardroom/app/meetings#minutes-${m.id}`) })), ms.length ? 'supported' : 'no_authorized_match'));
+    return ok(`${ms.length} set(s) of minutes.`, env(ms.map((m) => ({ date: m.meeting_date, title: m.title, excerpt: bestExcerpt(redactForAi(m.body), a.query, 1500), url: link(`/boardroom/app/meetings#minutes-${m.id}`) })), ms.length ? 'supported' : 'no_authorized_match'));
   }));
 
   server.registerTool('get_meeting', {
@@ -238,19 +257,25 @@ export function buildBoardroomServer(email: string): McpServer {
 
   server.registerTool('get_capital_plan', {
     title: 'Capital plan & reserves', annotations: { title: 'Capital plan and reserves', ...RO },
-    description: 'Reserve balance, percent funded, deferred maintenance, the year reserves fall below the board\'s floor, components due in the next 5 years, and the 30-year projection summary. Finance roles only.',
+    description: 'Reserve balance, percent funded, components past their rated life, the year reserves fall below the board\'s floor, the worst year and gap, a year-by-year reconciliation (beginning cash, contributions, interest, spending by project, closing cash), and funding options (contribution, assessment, deferral) each verified by rerunning the same projection. Finance roles only.',
     inputSchema: { club },
   }, async (a) => guard(async () => {
     const s = await sess(a.club); financeOnly(s);
     const c = await capitalSnapshot(s.org.id);
     if (!c.settings) return ok('No reserve plan set up.', env(null, 'no_authorized_match'));
     const d = (x: number) => Math.round(x) / 100;
-    const due = c.components.filter((x) => remainingLife(x, c.year) <= 5).map((x: any) => ({ component: x.name, area: x.category, overdue: isOverdue(x, c.year), years_left: remainingLife(x, c.year), replacement_cost: d(x.cost_cents), condition: x.condition }));
+    const due = c.components.filter((x) => remainingLife(x, c.year) <= 5).map((x: any) => ({ component: x.name, area: x.category, past_rated_life: isOverdue(x, c.year), status: DUE_LABEL[dueStatus(x, c.year)], years_left: remainingLife(x, c.year), replacement_cost: d(x.cost_cents), condition: x.condition }));
+    const p = c.plan!;
+    const recon = (rows: typeof c.rows) => rows.map((r) => ({ year: r.year, beginning_cash: d(r.start), assessment: d(r.oneTime), contributions: d(r.contribution), interest: d(r.interest), spending: d(r.spend), projects: r.spends.map((x) => ({ name: x.name, amount: d(x.cents), basis: x.basis })), closing_cash: d(r.end), vs_floor: d(r.end - p.floor) }));
     const data = {
       reserve_cash: d(c.settings.reserve_cents), committed: d(c.settings.committed_cents), annual_contribution: d(c.settings.annual_contribution_cents), floor: d(c.settings.floor_cents),
-      percent_funded: c.percentFunded, deferred_maintenance: d(c.deferred), first_year_below_floor: c.firstShort,
-      due_within_5_years: due, projection: c.rows.slice(0, 30).map((r) => ({ year: r.year, end_balance: d(r.end), spend: d(r.spend) })),
-      assumptions: { inflation_pct: c.settings.inflation_pct, interest_pct: c.settings.interest_pct, membership_units: c.settings.member_units },
+      percent_funded: c.percentFunded, past_rated_life_cost: d(c.deferred), first_year_below_floor: c.firstShort,
+      plan_year: p.planYear, worst_year: p.baseline.check.worstYear, minimum_balance: d(p.baseline.check.minBalance ?? 0), gap_to_floor: d(p.baseline.check.gap), first_year_gap: d(p.firstYearGap),
+      next_5_years: { worst_year: p.baseline.fiveYear.worstYear, minimum_balance: d(p.baseline.fiveYear.minBalance ?? 0), spending: d(p.baseline.fiveYear.spend) },
+      due_within_5_years: due, reconciliation: recon(c.rows),
+      funding_options: p.options.map((o) => ({ option: o.title, summary: o.summary, one_time: d(o.oneTime), one_time_per_membership: o.oneTimePerUnit != null ? d(o.oneTimePerUnit) : null, contribution_first_year: d(o.firstYearContribution), contribution_later_years: d(o.laterContribution), deferred: o.deferred, verified_every_year_at_or_above_floor: o.check.passes, lowest_balance: d(o.check.minBalance ?? 0), lowest_year: o.check.worstYear })),
+      summary: planText(p),
+      assumptions: { inflation_pct: c.settings.inflation_pct, interest_pct: c.settings.interest_pct, membership_units: c.settings.member_units, timing: p.assumptions },
       url: link('/boardroom/app/capital'),
     };
     return ok(`Percent funded ${c.percentFunded != null ? Math.round(c.percentFunded * 100) + '%' : 'n/a'}; deferred maintenance $${d(c.deferred).toLocaleString()}.`, env(data));
@@ -258,16 +283,21 @@ export function buildBoardroomServer(email: string): McpServer {
 
   server.registerTool('model_project', {
     title: 'Can we afford a project', annotations: { title: 'Model a capital project', ...RO },
-    description: 'What a project does to reserves: cash after commitments and the project, the gap to the reserve floor, and the per-membership one-time or monthly charge that would close it. Hypothetical, not an approval. Finance roles only.',
-    inputSchema: { quote_dollars: z.number().positive(), months: z.number().int().min(1).max(60).optional(), club },
+    description: 'Three separate answers for a quoted project: (1) can we pay for it from today\'s cash (cash after commitments and the project, gap to the floor, per-membership charge); (2) with it, can the club afford all scheduled work over the next 5 and 30 years; (3) which contribution, assessment or deferral options keep every year above the floor, each verified by rerunning the projection. If the quote is for a component already in the plan (e.g. court resurfacing) it replaces that estimate and is counted once. Hypothetical, not an approval. Finance roles only.',
+    inputSchema: { quote_dollars: z.number().positive(), months: z.number().int().min(1).max(60).optional(), component: z.string().optional().describe('Name of the planned component this quote replaces, if any'), club },
   }, async (a) => guard(async () => {
     const s = await sess(a.club); financeOnly(s);
     const c = await capitalSnapshot(s.org.id);
     if (!c.settings) return ok('No reserve plan set up.', env(null, 'no_authorized_match'));
     const f = fundingScenario({ reserve_cents: c.settings.reserve_cents, committed_cents: c.settings.committed_cents, quote_cents: Math.round(a.quote_dollars * 100), floor_cents: c.settings.floor_cents, units: c.settings.member_units, months: a.months ?? 12 });
     const d = (x: number | null) => (x == null ? null : x / 100);
-    const data = { cash_after_commitments: d(f.cashAfterCommitments), cash_after_project: d(f.cashAfterProject), gap_to_floor: d(f.gap), one_time_per_membership: d(f.oneTimePerUnit), monthly_per_membership: d(f.monthlyPerUnit), months: a.months ?? 12, notes: f.notes };
-    return ok(f.gap > 0 ? `Short of the floor by $${(f.gap / 100).toLocaleString()}.` : 'Reserves stay above the floor.', env(data, f.state === 'ok' ? 'supported' : 'review_required', f.gap > 0 ? ['A member assessment usually needs member approval: check with check_authority (category "assessment").'] : []));
+    const qc = Math.round(a.quote_dollars * 100);
+    const componentId = guessQuoteComponent(c.components as any, qc, a.component ?? null);
+    const plan = reservePlan(c.components as any, c.settings, c.planYear, { quote: { cents: qc, componentId } });
+    const data = { today: { cash_after_commitments: d(f.cashAfterCommitments), cash_after_project: d(f.cashAfterProject), gap_to_floor: d(f.gap), one_time_per_membership: d(f.oneTimePerUnit), monthly_per_membership: d(f.monthlyPerUnit), months: a.months ?? 12 }, replaces_component: plan.quoteComponent, with_all_scheduled_work: planText(plan), notes: [...f.notes, ...plan.assumptions] };
+    const today = f.gap > 0 ? `Paid from today's cash alone, it leaves reserves $${(f.gap / 100).toLocaleString()} short of the floor.` : 'Paid from today\'s cash alone, reserves stay at or above the floor.';
+    const later = plan.baseline.check.passes ? '' : ` With all scheduled work, the worst year is ${plan.baseline.check.worstYear}, $${(plan.baseline.check.gap / 100).toLocaleString()} below the floor.`;
+    return ok(today + later, env(data, f.state === 'ok' ? 'supported' : 'review_required', f.gap > 0 ? ['A member assessment usually needs member approval: check with check_authority (category "assessment").'] : []));
   }));
 
   server.registerTool('get_benchmarks', {
@@ -284,7 +314,7 @@ export function buildBoardroomServer(email: string): McpServer {
     const type = a.peer_type ?? mine.club_type ?? 'swim_tennis';
     const r = peerStats(rows, mine, { type: type === 'all' ? null : type, revenueBand: mine.revenue ? [mine.revenue / 3, mine.revenue * 3] : null });
     if (r.suppressed) return ok('Peer group too small to show.', env({ peers: r.n }, 'review_required', ['Fewer than 15 peer clubs match; try peer_type "all".']));
-    return ok(`${r.n} peer clubs, tax year ${mine.tax_year}.`, env({ club: mine.name, tax_year: mine.tax_year, peer_type: type, peers: r.n, ratios: r.stats, source: 'IRS Form 990 via ProPublica Nonprofit Explorer', url: link('/boardroom/app/benchmarks') }, 'supported', ['Form 990 expenses include depreciation, so surplus runs lower than an operating margin.']));
+    return ok(`${r.unique} unique peer clubs; club's tax year ${mine.tax_year}.`, env({ club: mine.name, tax_year: mine.tax_year, club_filing: filingUrl(mine.ein), peer_type: type, unique_peers: r.unique, peer_tax_years: r.years, peers_drawn_from: r.universe, excluded: r.excluded, ratios: r.stats.map((x) => ({ id: x.id, label: x.label, club: x.club, p25: x.p25, median: x.median, p75: x.p75, percentile_at_or_below_club: x.percentile, peers_with_figure: x.n, definition: x.definition, reading_it: x.context })), peer_filings: r.peers.map((p) => ({ name: p.name, tax_year: p.tax_year, url: p.url })), source: DATA_NOTES.source, amended_returns: DATA_NOTES.amended, url: link('/boardroom/app/benchmarks') }, 'supported', ['Form 990 expenses include depreciation, so surplus runs lower than an operating margin.', 'Payroll counts employees only; clubs paying coaches as contractors show lower payroll.', 'A percentile is a position, not a grade.']));
   }));
 
   return server;

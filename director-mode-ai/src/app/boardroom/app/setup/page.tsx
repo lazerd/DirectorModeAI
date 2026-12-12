@@ -33,6 +33,22 @@ export default async function Setup() {
           </li>
         ))}
       </ol>
+      {s.can.manage && (
+        <section aria-labelledby="export-h" className="rounded-xl border border-[#E4DDD0] bg-white p-5">
+          <h2 id="export-h" className="font-br-serif text-xl font-semibold">The club’s records</h2>
+          <p className="mt-1 max-w-3xl text-sm text-[#5C5A55]">The records belong to {s.org.name}, not to ClubMode. Download everything at any time: bylaws and every version, rules, decisions and what replaced them, minutes, motions with every version and result, attendance, assignments, financials, reserves, people and terms, and the audit trail.{s.can.restricted ? '' : ' Executive-session records are left out because your role can’t see them.'}</p>
+          <div className="mt-4 flex flex-wrap items-center gap-3">
+            <a href="/api/boardroom/export" className="rounded-lg bg-[#0B1B2B] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1A2F45]">Export everything</a>
+            <span className="text-sm text-[#7A766C]">One file (JSON) with a guide to what each part holds.</span>
+          </div>
+          <p className="mt-4 text-sm text-[#5C5A55]">Or one table at a time, for a spreadsheet:{' '}
+            {[['decisions', 'Decisions'], ['minutes', 'Minutes'], ['motions', 'Motions'], ['votes', 'Votes'], ['attendance', 'Attendance'], ['action_items', 'Assignments'], ['roles', 'Terms of office'], ['fin_lines', 'Financial lines']].map(([k, l], i) => (
+              <span key={k}>{i ? ', ' : ''}<a href={`/api/boardroom/export?format=csv&table=${k}`} className="font-semibold text-[#7A5C2E] underline">{l}</a></span>
+            ))}
+            .
+          </p>
+        </section>
+      )}
     </div>
   );
 }

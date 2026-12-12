@@ -67,9 +67,9 @@ export function DecisionActions({ d, canWrite, canStatus, others }: { d: { id: s
           <Button kind="brass" busy={!!busy} onClick={async () => setComm(await run('gen_member_comm', { decision_id: d.id, facts }, { refresh: false }))}>Draft the email and FAQ</Button>
           {comm && (
             <div className="mt-3 space-y-3 rounded-lg bg-white p-4 ring-1 ring-[#EFE9DE]">
-              <p className="text-xs font-semibold uppercase tracking-wide text-[#6B675F]">Subject</p><p className="font-semibold">{comm.subject}</p>
-              <p className="text-xs font-semibold uppercase tracking-wide text-[#6B675F]">Email</p><p className="whitespace-pre-wrap text-sm">{comm.email}</p>
-              {comm.faq?.length > 0 && <><p className="text-xs font-semibold uppercase tracking-wide text-[#6B675F]">FAQ</p><dl className="space-y-2 text-sm">{comm.faq.map((x: any, i: number) => <div key={i}><dt className="font-semibold">{x.q}</dt><dd className="text-[#5C5A55]">{x.a}</dd></div>)}</dl></>}
+              <p className="text-xs font-semibold text-[#6B675F]">Subject</p><p className="font-semibold">{comm.subject}</p>
+              <p className="text-xs font-semibold text-[#6B675F]">Email</p><p className="whitespace-pre-wrap text-sm">{comm.email}</p>
+              {comm.faq?.length > 0 && <><p className="text-xs font-semibold text-[#6B675F]">FAQ</p><dl className="space-y-2 text-sm">{comm.faq.map((x: any, i: number) => <div key={i}><dt className="font-semibold">{x.q}</dt><dd className="text-[#5C5A55]">{x.a}</dd></div>)}</dl></>}
               <Button kind="secondary" onClick={() => navigator.clipboard.writeText(`${comm.subject}\n\n${comm.email}\n\n${(comm.faq ?? []).map((x: any) => `${x.q}\n${x.a}`).join('\n\n')}`)}>Copy</Button>
               <p className="text-xs text-[#7A766C]">A draft for the GM to edit and send from the club’s own email. Boardroom never emails members.</p>
             </div>

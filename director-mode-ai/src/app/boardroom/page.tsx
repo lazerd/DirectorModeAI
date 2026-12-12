@@ -62,8 +62,8 @@ export default function Landing() {
             <div className="mt-2 rounded-2xl rounded-tl-sm border border-[#E4DDD0] p-4 text-[15px]">
               <p className="leading-relaxed"><strong>No.</strong> The board can raise dues up to 5% a year on its own. A 6% increase needs a majority vote of the members.</p>
               <figure className="mt-3 rounded-lg bg-[#FBF9F5] px-3 py-2.5">
-                <blockquote className="font-br-serif text-[14px] italic leading-snug">“The Board shall not increase the annual dues by more than five percent (5%) in any calendar year, except by the approval of a majority of the active Proprietary Members.”</blockquote>
-                <figcaption className="mt-1 text-xs text-[#7A766C]">Quoted from your bylaws</figcaption>
+                <blockquote className="font-br-serif text-[14px] italic leading-snug">“The Board may increase the annual dues for Regular Memberships by not more than five percent (5%) in any fiscal year. Any larger increase requires the approval of a majority of the votes cast by the Regular Members, at a meeting of members or by written ballot.”</blockquote>
+                <figcaption className="mt-1 text-xs text-[#7A766C]">Quoted word for word from the bylaws (sample club, Section 3.3)</figcaption>
               </figure>
             </div>
           </div>
@@ -88,6 +88,7 @@ export default function Landing() {
           <h2 className="font-br-serif text-4xl font-semibold">One price for the whole board</h2>
           <p className="mt-6 font-br-serif text-6xl font-semibold">$99<span className="text-xl font-normal text-[#7A766C]"> a month</span></p>
           <p className="mt-3 text-[#5C5A55]">or $1,000 a year (save $188). Every director, the GM and committees included. Cancel anytime.</p>
+          <p className="mt-2 text-sm text-[#7A766C]">On the annual plan, that’s about 23 cents per membership per month for a 360-membership club.</p>
         </div>
       </section>
 
@@ -104,7 +105,7 @@ export default function Landing() {
       </section>
 
       <footer className="border-t border-[#E4DDD0] py-10 text-center text-xs text-[#7A766C]">
-        <p>ClubMode Boardroom · <Link href="/" className="underline">clubmode.ai</Link> · <Link href="/privacy" className="underline">Privacy</Link> · <Link href="/terms" className="underline">Terms</Link></p>
+        <p>ClubMode Boardroom · <Link href="/" className="underline">clubmode.ai</Link> · <Link href="/boardroom/privacy" className="underline">Privacy</Link> · <Link href="/boardroom/terms" className="underline">Terms</Link></p>
         <p className="mt-2">Boardroom provides governance tools and information, not legal, tax or accounting advice.</p>
       </footer>
     </div>

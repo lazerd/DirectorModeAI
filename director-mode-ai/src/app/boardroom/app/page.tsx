@@ -3,7 +3,8 @@ import { getSession, todayISO, votingDirectors } from '@/lib/boardroom/access';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { tallyFor } from '@/lib/boardroom/motions';
 import { Badge, Card, Empty, fmtDate, STATUS_TONE, label, meetingParts, SeatPips, usd, whenDecided } from '@/components/boardroom/kit';
-import { AskBox, PollCard } from '@/components/boardroom/HomeWidgets';
+import { AskBox, ConnectCard, PollCard } from '@/components/boardroom/HomeWidgets';
+import { connectorMode } from '@/lib/boardroom/boundary';
 import { setupSteps } from '@/lib/boardroom/onboarding';
 
 export const dynamic = 'force-dynamic';
@@ -45,6 +46,9 @@ export default async function Home() {
   const agendaCount = next ? (next.br_agenda_items as any[]).filter((a) => !a.restricted || s.can.restricted).length : 0;
   const setup = !s.org.is_demo ? (await setupSteps(s)).filter((x) => x.who === 'everyone' || s.can.manage) : [];
   const setupLeft = setup.filter((x) => !x.done);
+  // The "connect your AI" card: until this person connects or dismisses it, and only if the club allows personal AI.
+  const { data: me } = s.realPerson ? await db.from('br_people').select('mcp_connected_at, connect_card_dismissed_at').eq('id', s.realPerson.id).maybeSingle() : { data: null };
+  const showConnect = connectorMode(s.org) !== 'boardroom_only' && !(me as any)?.mcp_connected_at && (s.org.is_demo || !(me as any)?.connect_card_dismissed_at);
 
   return (
     <div className="space-y-6">
@@ -80,7 +84,7 @@ export default async function Home() {
                   <h2 className="font-br-serif text-2xl font-semibold">{next.title}</h2>
                   <p className="text-sm text-white/65">{next.location}, {agendaCount} agenda item{agendaCount === 1 ? '' : 's'}</p>
                 </div>
-                <Link href={`/boardroom/app/meetings#m-${next.id}`} className="rounded-lg bg-[#B08D57] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#9A7843] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D8BE8C]">Open the board packet</Link>
+                <Link href={`/boardroom/app/meetings/${next.id}/packet`} className="rounded-lg bg-[#B08D57] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#9A7843] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D8BE8C]">Open the board packet</Link>
               </div>
               {onDocket.length > 0 && (
                 <div className="mt-6">
@@ -90,10 +94,10 @@ export default async function Home() {
                       <li key={m.id} className="rounded-xl bg-white/[0.06] px-4 py-3 ring-1 ring-white/10">
                         <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
                           <Link href={`/boardroom/app/motions/${m.id}`} className="font-semibold hover:underline">{m.title}{m.amount_cents ? <span className="font-normal text-white/65">, {usd(m.amount_cents)}</span> : null}</Link>
-                          <span className="text-xs text-white/60">{m.votedCount} of {voters.length} have voted in advance{iVote ? (m.iVoted ? ', including you' : '') : ''}</span>
+                          <span className="text-xs text-white/60">{m.votedCount} of {voters.length} advance indications (not votes){iVote ? (m.iVoted ? ', including yours' : '') : ''}</span>
                         </div>
                         <SeatPips voted={m.votedCount} total={voters.length} dark className="mt-2.5" />
-                        {iVote && !m.iVoted && <Link href={`/boardroom/app/motions/${m.id}`} className="mt-3 inline-block text-sm font-semibold text-[#E6D0A6] hover:underline">Read the motion and vote</Link>}
+                        {iVote && !m.iVoted && <Link href={`/boardroom/app/motions/${m.id}`} className="mt-3 inline-block text-sm font-semibold text-[#E6D0A6] hover:underline">Read the motion</Link>}
                       </li>
                     ))}
                   </ul>
@@ -105,6 +109,8 @@ export default async function Home() {
       ) : (
         <Empty>No meeting is scheduled. The secretary can add one under Meetings &amp; Minutes.</Empty>
       )}
+
+      {showConnect && <ConnectCard club={s.org.name} />}
 
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="lg:col-span-2"><AskBox /></div>
@@ -152,7 +158,7 @@ export default async function Home() {
           {pollData.length === 0 ? <Empty>No temperature checks.</Empty> : <div className="space-y-4">{pollData.map((p) => <PollCard key={p.id} poll={p} canAnswer={iVote} canManage={s.can.manage} voters={voters.length} />)}</div>}
           <p className="mt-4 text-xs text-[#8A857B]">Temperature checks show where the board leans before a formal motion. They aren’t decisions, and who chose what is never stored.</p>
         </Card>
-        <Card title="Recent decisions" action={<Link href="/boardroom/app/decisions" className="text-sm font-semibold text-[#7A5C2E] hover:underline">Decision log</Link>}>
+        <Card title="Recent decisions" action={<span className="flex gap-4"><Link href="/boardroom/app/decisions/in-force" className="text-sm font-semibold text-[#7A5C2E] hover:underline">What’s in force now</Link><Link href="/boardroom/app/decisions" className="text-sm font-semibold text-[#7A5C2E] hover:underline">Decision log</Link></span>}>
           <ul className="divide-y divide-[#EFE9DE]">
             {(decisions ?? []).map((d) => (
               <li key={d.id} className="flex items-center justify-between gap-3 py-2.5">

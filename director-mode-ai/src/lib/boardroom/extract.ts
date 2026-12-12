@@ -1,5 +1,6 @@
 import 'server-only';
 import Anthropic from '@anthropic-ai/sdk';
+import { pdfRows, toRefCsv, xlsxRows } from './finImport';
 
 /**
  * Turn an uploaded file into the text Boardroom works from (12/10/26: a GM has the bylaws as a PDF or
@@ -33,17 +34,23 @@ export async function extractFile(name: string, buf: Buffer, purpose: Purpose): 
 
   if (e === 'xlsx') {
     if (purpose === 'bylaws') throw new Error('For bylaws, upload the PDF or Word file.');
-    return { text: await xlsxToCsv(buf) };
+    // Sheet and row references travel with the text, so every imported line can be traced back.
+    return { text: toRefCsv(await xlsxRows(buf)) };
   }
 
   if (e === 'pdf') {
+    if (purpose === 'financials') {
+      // Read the statement's own text layer first: no AI, and each line keeps its page and line number.
+      const rows = await pdfRows(buf);
+      if (rows.filter((r) => r.cells.slice(1).some((c) => /\d/.test(c))).length >= 3) return { text: toRefCsv(rows), note: 'Read from the PDF’s text. Check the import check (totals tied back to the statement) before you rely on it.' };
+    }
     const text = await pdfText(buf);
     const words = text.split(/\s+/).filter(Boolean).length;
     if (words < 80) {
       throw new Error('This PDF looks like a scan (a picture of the pages, with no text in it). Upload the Word version, or ask whoever has the original to export it as a PDF from Word.');
     }
     if (purpose === 'bylaws') return { text: reflow(tidy(text)) };
-    return { text: await statementToCsv(text), note: 'Read from the PDF by AI. Check the numbers against your statement before you import.' };
+    return { text: await statementToCsv(text), note: 'This PDF’s layout couldn’t be read line by line, so AI read it. Line references point to the AI’s reading, not the PDF page: check the numbers and the totals against your statement before you import, or upload the Excel version.' };
   }
 
   throw new Error('Upload a PDF, Word (.docx), Excel (.xlsx) or CSV file.');
@@ -110,29 +117,6 @@ export function reflow(text: string): string {
   return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
-/** Every sheet of a workbook as CSV, one after another (the importer skips headings and totals). */
-async function xlsxToCsv(buf: Buffer): Promise<string> {
-  const ExcelJS = (await import('exceljs')).default;
-  const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(buf as any);
-  const q = (v: string) => (/[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
-  const out: string[] = [];
-  wb.eachSheet((ws) => {
-    ws.eachRow({ includeEmpty: false }, (row) => {
-      const cells: string[] = [];
-      for (let c = 1; c <= ws.columnCount; c++) {
-        const v: any = row.getCell(c).value;
-        const s = v == null ? '' : typeof v === 'object' ? (v.result ?? v.text ?? (v.richText ? v.richText.map((r: any) => r.text).join('') : '')) : v;
-        cells.push(q(String(s ?? '').trim()));
-      }
-      while (cells.length && !cells[cells.length - 1]) cells.pop();
-      if (cells.some(Boolean)) out.push(cells.join(','));
-    });
-    out.push('');
-  });
-  return out.join('\n').trim();
-}
-
 /** A financial statement read out of PDF text into Account,Actual,Budget,Prior Year CSV. */
 async function statementToCsv(text: string): Promise<string> {
   const key = process.env.ANTHROPIC_API_KEY ?? process.env.AI_API_KEY;
@@ -141,7 +125,7 @@ async function statementToCsv(text: string): Promise<string> {
   const res = await client.messages.create({
     model: process.env.AI_MODEL_BOARDROOM ?? 'claude-sonnet-5-5',
     max_tokens: 16000,
-    system: 'You convert a private club’s financial statement (text pulled from a PDF) into CSV. Output ONLY CSV, no commentary, no code fences. Header row exactly: Account,Actual,Budget,Prior Year,Statement. One row per account line. Statement is PL for income statement lines and BS for balance sheet lines. Use the period-to-date (or year-to-date if that is the only period) column for Actual. Numbers as plain digits with a leading minus for negatives (parentheses mean negative), no $ or commas. Leave Budget or Prior Year empty if the statement has no such column. Skip headings, subtotals and totals. Copy account names exactly as written. Never invent a number.',
+    system: 'You convert a private club’s financial statement (text pulled from a PDF) into CSV. Output ONLY CSV, no commentary, no code fences. Header row exactly: Account,Actual,Budget,Prior Year,Statement. One row per account line. Statement is PL for income statement lines and BS for balance sheet lines. Use the period-to-date (or year-to-date if that is the only period) column for Actual. Numbers as plain digits with a leading minus for negatives (parentheses mean negative), no $ or commas. Leave Budget or Prior Year empty if the statement has no such column. Skip headings. Keep subtotal and total rows exactly as printed (their names start with Total) so the importer can tie them back to the lines. Copy account names exactly as written. Never invent a number.',
     messages: [{ role: 'user', content: text.slice(0, 120_000) }],
   });
   const csv = res.content.map((b: any) => (b.type === 'text' ? b.text : '')).join('').replace(/^```[a-z]*\n?|```$/gm, '').trim();

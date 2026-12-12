@@ -1,32 +1,50 @@
 import 'server-only';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { claude, parseJson } from './ai';
-import { allSections, searchDecisions, searchMinutes, searchSections, bestExcerpt } from './knowledge';
+import { allSections, searchMinutes, searchSections } from './knowledge';
 import { verifyQuotes } from './quotes';
 import type { Session } from './access';
 import { lawNotes } from './law';
 import { CAT } from './usfrc';
 import { capitalSnapshot } from './brief';
-import { isOverdue, remainingLife, requiredContribution } from './reserve';
+import { isOverdue, remainingLife, planText } from './reserve';
 import { votingDirectors, todayISO } from './access';
 import { tallyFor } from './motions';
+import {
+  aiViewer, asksAboutRestricted, bestExcerpt, channelOpen, fmtDay, plainSectionLabel, plainTally, retrieveForAi, scrubInternal,
+  RESTRICTED_NOTICE, RESTRICTED_REPLY, type AiChannel, type DecisionRow, type Retrieved,
+} from './boundary';
 
 /**
  * Ask the Club: one question, answered from the club's own bylaws, decisions, minutes and
  * (for people allowed to see them) approved financials. Every quotation is checked against
  * its source before the answer is shown; a quote that isn't verbatim is dropped and flagged.
+ *
+ * The AI boundary (boundary.ts) is applied before anything is retrieved: executive-session
+ * records, draft minutes, unapproved financials and individual votes never reach the model,
+ * even for a president who can read them on the website.
  */
 
 export type Citation = { source_id: string; quote: string; label?: string; kind?: string; href?: string };
 export type AskAnswer = {
+  /** The whole answer as plain text (kept for history and older screens). */
   answer: string;
-  status: 'supported' | 'partial' | 'not_found' | 'review_required';
+  headline?: string;
+  why?: string;
+  next_step?: string;
+  /** Only when the person asked for more, or for a particular length. */
+  detail?: string;
+  /** When two provisions disagree: both, in plain words. */
+  conflict?: string;
+  /** false when the exact words are verified but which rule applies isn't settled. */
+  rule_resolved?: boolean;
+  status: 'supported' | 'partial' | 'not_found' | 'review_required' | 'restricted';
   citations: Citation[];
   warnings: string[];
   costMicro: number;
 };
 
-type Source = { id: string; kind: 'bylaws' | 'decision' | 'minutes' | 'finance' | 'business'; label: string; text: string; href: string };
+export type Source = { id: string; kind: 'bylaws' | 'decision' | 'minutes' | 'finance' | 'business'; label: string; text: string; href: string };
 
 const $ = (cents: number | null | undefined) => (cents == null ? 'n/a' : `${cents < 0 ? '-' : ''}$${Math.round(Math.abs(cents) / 100).toLocaleString('en-US')}`);
 
@@ -35,37 +53,74 @@ You answer ONLY from the SOURCES provided: the club's governing documents, its r
 
 Rules:
 - Every factual claim about what the bylaws say, what was decided, or a number must be backed by a citation: an exact, word-for-word quote copied from one SOURCE (keep each quote short: one sentence or clause). Never paraphrase inside a quote.
-- Read related provisions before concluding (exceptions often sit in another section). If two provisions conflict, say so and say which is stricter.
+- Read related provisions before concluding (exceptions often sit in another section). If two provisions conflict, say both in plain words in "conflict", set "rule_resolved" to false and recommend the secretary or counsel confirm which applies. Quoting the words exactly is not the same as knowing which rule governs.
 - Past decisions show past practice; they do not override the bylaws. Note a decision's status (rescinded, superseded) when it matters.
 - If the sources don't establish the answer, say plainly what you could not establish. Never guess, never say a vote did not happen just because you have no record of it.
+- Executive-session and other confidential board records are deliberately not in your sources. If the question is about one, say it is restricted to the board's own records and can't be discussed here. Never guess at it.
 - If the question needs legal, tax or accounting judgment, give what the documents say and recommend the secretary, counsel or the club's CPA confirm it.
 - For money questions, use the figures in the financial SOURCES and show simple arithmetic when you combine them. Never invent a number or a line item that isn't there; if a figure isn't in the sources, say so.
-- Plain English, short. Lead with the direct answer in one or two sentences, then the reasons.
+- Never write source ids (S1, S12, S59(b)), JSON or internal labels in your text. Refer to a source by its plain name ("the bylaws on quorum", "the May 14, 2025 minutes"). Write vote counts as "7 in favor, 2 opposed".
+
+Format (directors read this in a meeting; short wins):
+- "headline": one line. Start with Yes, No or It depends when the question allows, then the key fact. Under 25 words.
+- "why": one or two plain sentences.
+- "next_step": one short sentence: who should do what next. Empty if there's nothing to do.
+- "detail": an empty string in almost every answer. Fill it ONLY if the person asked for more detail, an explanation, a list, or a particular length. Side points belong in "why" or nowhere. Then put it here, sized to what they asked for. If they asked for something shorter (one sentence, yes or no), keep headline and why to that size and leave detail empty.
+- No markdown, no bold, no bullets in headline or why.
 
 Reply with JSON only:
-{"answer": "plain-text answer, may use short lines starting with - ", "status": "supported|partial|not_found|review_required", "citations": [{"source_id": "S1", "quote": "exact words"}]}`;
+{"headline": "...", "why": "...", "next_step": "...", "detail": "", "conflict": "", "rule_resolved": true, "status": "supported|partial|not_found|review_required", "citations": [{"source_id": "S1", "quote": "exact words"}]}`;
 
-export async function gatherSources(s: Session, question: string, opts: { maxSections?: number } = {}): Promise<Source[]> {
+const decisionLabel = (d: DecisionRow) => `Decision of ${fmtDay(d.decided_on)}: ${d.title}`;
+const decisionText = (d: DecisionRow) => {
+  const vote = plainTally(d.tally);
+  return `Decision (${fmtDay(d.decided_on)}, status: ${d.status}): ${d.title}. Resolution: ${d.resolution}${d.rationale ? ` Rationale: ${d.rationale}` : ''}${vote ? ` Vote: ${vote}.` : ''}${d.amount_cents ? ` Amount: $${(d.amount_cents / 100).toLocaleString('en-US')}` : ''}`;
+};
+
+/**
+ * Everything an AI may see for this question, for this person, on this channel. Restricted rows are
+ * excluded in the queries themselves; retrieveForAi then applies the same rules again in one place.
+ */
+export async function gatherSources(s: Session, question: string, opts: { channel?: AiChannel; maxSections?: number; wholeDocs?: boolean } = {}): Promise<{ sources: Source[]; got: Retrieved }> {
+  const v = aiViewer(s, opts.channel ?? 'native');
+  const blocked: Retrieved = { blocked: true, notice: false, decisions: [], minutes: [], agenda: [], motions: [], finance: false };
+  if (!channelOpen(v) || asksAboutRestricted(question)) return { sources: [], got: blocked };
   const orgId = s.org.id;
+  const db = getSupabaseAdmin();
+
+  const [{ data: decRows }, { data: restrictedRows }, mins, { data: mt }, { data: motionRows }] = await Promise.all([
+    db.from('br_decisions').select('id, org_id, title, resolution, rationale, decided_on, status, review_status, restricted, tally, amount_cents, tags, superseded_by')
+      .eq('org_id', orgId).eq('review_status', 'approved').eq('restricted', false).order('decided_on', { ascending: false }).limit(300),
+    // Only for someone who may read restricted records themselves: lets the answer say "some records are restricted"
+    // without the AI ever seeing them. Titles never leave this function.
+    s.can.restricted
+      ? db.from('br_decisions').select('id, org_id, title, resolution, decided_on, status, restricted, tags').eq('org_id', orgId).eq('review_status', 'approved').eq('restricted', true).limit(200)
+      : Promise.resolve({ data: [] as any[] }),
+    searchMinutes(orgId, question, { limit: 8 }),
+    db.from('br_meetings').select('id, org_id, title, kind, starts_at, location, br_agenda_items(title, kind, presenter, ord, restricted)').eq('org_id', orgId).neq('kind', 'executive').gte('starts_at', new Date(Date.now() - 6 * 3600_000).toISOString()).order('starts_at').limit(1).maybeSingle(),
+    db.from('br_motions').select('id, org_id, title, body, method, version, status, amount_cents, closes_at, restricted, meeting_id').eq('org_id', orgId).eq('restricted', false).in('status', ['open', 'draft']),
+  ]);
+  const got = retrieveForAi({
+    decisions: [...((decRows ?? []) as DecisionRow[]), ...((restrictedRows ?? []) as DecisionRow[])],
+    minutes: mins.map((m) => ({ ...m, org_id: orgId, status: 'approved' })),
+    meeting: mt ? { ...mt, agenda: (mt as any).br_agenda_items ?? [] } : null,
+    motions: (motionRows ?? []) as any[],
+  }, v, question);
+
   const sources: Source[] = [];
+  const next = () => `S${sources.length + 1}`;
   // Small enough to give the whole governing text, so exceptions in other sections aren't missed.
   const all = await allSections(orgId);
   const totalChars = all.reduce((a, x) => a + x.body.length, 0);
-  const secs = totalChars < 90_000 ? all : await searchSections(orgId, question, undefined, opts.maxSections ?? 14);
-  for (const x of secs) sources.push({ id: `S${sources.length + 1}`, kind: 'bylaws', label: `${x.document} — ${x.ref}`, text: x.body, href: `/boardroom/app/governance?s=${x.id}` });
+  const secs = opts.wholeDocs !== false && totalChars < 90_000 ? all : await searchSections(orgId, question, undefined, opts.maxSections ?? 14);
+  for (const x of secs) sources.push({ id: next(), kind: 'bylaws', label: plainSectionLabel(x.document, x.ref), text: x.body, href: `/boardroom/app/governance?s=${x.id}` });
 
-  const decs = await searchDecisions(orgId, question, { restricted: s.can.restricted, limit: 12 });
-  for (const d of decs) {
-    const text = `Decision (${d.decided_on}, status: ${d.status}): ${d.title}. Resolution: ${d.resolution}${d.rationale ? ` Rationale: ${d.rationale}` : ''}${d.tally ? ` Tally: ${JSON.stringify(d.tally)}` : ''}${d.amount_cents ? ` Amount: $${(d.amount_cents / 100).toLocaleString('en-US')}` : ''}`;
-    sources.push({ id: `S${sources.length + 1}`, kind: 'decision', label: `Decision ${d.decided_on}: ${d.title}`, text, href: `/boardroom/app/decisions#${d.id}` });
-  }
-  const mins = await searchMinutes(orgId, question, { limit: 4 });
-  for (const m of mins) sources.push({ id: `S${sources.length + 1}`, kind: 'minutes', label: `Minutes: ${(m as any).title ?? m.meeting_date}`, text: bestExcerpt(m.body, question, 1500), href: `/boardroom/app/meetings#minutes-${m.id}` });
+  for (const d of got.decisions) sources.push({ id: next(), kind: 'decision', label: decisionLabel(d), text: decisionText(d), href: `/boardroom/app/decisions#${d.id}` });
+  for (const m of got.minutes) sources.push({ id: next(), kind: 'minutes', label: `Approved minutes: ${m.title ?? fmtDay(m.meeting_date)}`, text: bestExcerpt(m.body, question, 1500), href: `/boardroom/app/meetings#minutes-${m.id}` });
 
-  const db = getSupabaseAdmin();
-  sources.push(...(await businessSources(s, sources.length)));
+  sources.push(...(await businessSources(s, got, mt as any, sources.length)));
 
-  if (s.can.finance) {
+  if (got.finance) {
     const { data: brief } = await db.from('br_briefs').select('id, period_id, insights, metrics, gm_note, br_fin_periods!inner(label, period_start, period_end)').eq('org_id', orgId).eq('status', 'approved').order('created_at', { ascending: false }).limit(1).maybeSingle();
     if (brief) {
       const per = (brief as any).br_fin_periods;
@@ -92,57 +147,65 @@ export async function gatherSources(s: Session, question: string, opts: { maxSec
     const cap = await capitalSnapshot(orgId);
     if (cap.settings) {
       const st = cap.settings;
-      const comps = [...cap.components].sort((a, b) => remainingLife(a, cap.year) - remainingLife(b, cap.year)).map((c: any) => `- ${c.name} (${c.category}): installed ${c.install_year}, useful life ${c.useful_life} years, ${isOverdue(c, cap.year) ? 'PAST its useful life' : `${remainingLife(c, cap.year)} years left`}, condition ${c.condition}, replacement cost ${$(c.cost_cents)}`).join('\n');
+      const comps = [...cap.components].sort((a, b) => remainingLife(a, cap.year) - remainingLife(b, cap.year)).map((c: any) => `- ${c.name} (${c.category}): installed ${c.install_year}, useful life ${c.useful_life} years, ${isOverdue(c, cap.year) ? (c.remaining_life_override != null ? 'due now per inspection' : 'past its rated useful life by the calendar (not an inspection)') : `${remainingLife(c, cap.year)} years left`}, condition ${c.condition}, replacement cost ${$(c.cost_cents)}`).join('\n');
       const spend = cap.rows.filter((r) => r.spend > 0).slice(0, 8).map((r) => `${r.year}: ${$(r.spend)} (${r.items.join(', ')}), year-end reserve ${$(r.end)}`).join('\n');
-      const need = requiredContribution(cap.components as any, st, cap.year);
       sources.push({ id: `S${sources.length + 1}`, kind: 'finance', label: 'Capital plan and reserves', text: `Capital reserve: reserve cash ${$(st.reserve_cents)}; already committed ${$(st.committed_cents)}; available after commitments ${$(st.reserve_cents - st.committed_cents)}; board reserve floor ${$(st.floor_cents)}; annual capital contribution ${$(st.annual_contribution_cents)}; membership units ${st.member_units}; construction inflation ${st.inflation_pct}%; interest ${st.interest_pct}%.
-Percent funded: ${cap.percentFunded != null ? Math.round(cap.percentFunded * 100) + '%' : 'n/a'}. Deferred maintenance (components past their useful life): ${$(cap.deferred)}. First year the reserve falls below the floor: ${cap.firstShort ?? 'not within 30 years'}. Annual contribution needed to stay above the floor for 30 years: ${$(need)}.
+Percent funded: ${cap.percentFunded != null ? Math.round(cap.percentFunded * 100) + '%' : 'n/a'}. Components past their rated useful life (elapsed life, not inspections): ${$(cap.deferred)}. First year the reserve falls below the floor: ${cap.firstShort ?? 'not within 30 years'}.
+Reserve plan (same projection as the Capital & Reserves page; every option below was verified by rerunning it):
+${cap.plan ? planText(cap.plan) : ''}
 Components:
 ${comps}
 Projected replacements (inflated):
 ${spend}`, href: '/boardroom/app/capital' });
     }
   }
-  return sources;
+  return { sources, got };
 }
 
 /** Current business: the next meeting's agenda, open motions (counts only), assignments and straw polls. */
-async function businessSources(s: Session, start: number): Promise<Source[]> {
+async function businessSources(s: Session, got: Retrieved, mt: { id: string; title: string; starts_at: string; location: string | null } | null, start: number): Promise<Source[]> {
   const db = getSupabaseAdmin();
   const O = s.org.id;
   const out: Source[] = [];
   const id = () => `S${start + out.length + 1}`;
-  const [{ data: mt }, { data: motions }, { data: acts }, { data: polls }] = await Promise.all([
-    db.from('br_meetings').select('id, title, kind, starts_at, location, br_agenda_items(title, kind, presenter, ord, restricted)').eq('org_id', O).gte('starts_at', new Date(Date.now() - 6 * 3600_000).toISOString()).order('starts_at').limit(1).maybeSingle(),
-    db.from('br_motions').select('id, title, body, method, version, status, amount_cents, closes_at, restricted, meeting_id').eq('org_id', O).in('status', ['open', 'draft']),
+  const [{ data: acts }, { data: polls }] = await Promise.all([
     db.from('br_action_items').select('title, due_date, status, notes, br_people(name)').eq('org_id', O).neq('status', 'completed').order('due_date'),
     db.from('br_polls').select('id, question, status').eq('org_id', O).eq('status', 'open'),
   ]);
   const today = todayISO();
-  if (mt && (mt.kind !== 'executive' || s.can.restricted)) {
-    const items = (mt.br_agenda_items as any[]).filter((a) => !a.restricted || s.can.restricted).sort((a, b) => a.ord - b.ord);
+  if (mt && got.agenda) {
+    // Restricted agenda items are left out entirely (not even "there's an executive-session item").
+    const items = [...got.agenda].sort((a, b) => a.ord - b.ord);
     const when = new Date(mt.starts_at).toLocaleString('en-US', { dateStyle: 'full', timeStyle: 'short', timeZone: 'America/Los_Angeles' });
-    out.push({ id: id(), kind: 'business', label: `Next meeting: ${mt.title}`, text: `${mt.title}, ${when}, ${mt.location ?? ''}. Agenda:\n${items.map((a, i) => `${i + 1}. ${a.title} (${a.kind}${a.presenter ? `, ${a.presenter}` : ''})`).join('\n')}`, href: `/boardroom/app/meetings#m-${mt.id}` });
+    out.push({ id: id(), kind: 'business', label: `Next meeting: ${mt.title}`, text: `${mt.title}, ${when}, ${mt.location ?? ''}. Agenda (open session):\n${items.map((a, i) => `${i + 1}. ${a.title} (${a.kind}${a.presenter ? `, ${a.presenter}` : ''})`).join('\n')}`, href: `/boardroom/app/meetings#m-${mt.id}` });
   }
   const voters = await votingDirectors(O);
-  const ms = (motions ?? []).filter((m) => !m.restricted || s.can.restricted);
+  const ms = got.motions as any[];
   if (ms.length) {
     const lines = await Promise.all(ms.map(async (m) => {
-      if (m.status === 'draft') return `- DRAFT (not yet open for voting): ${m.title}. Text: ${m.body}${m.amount_cents ? ` Amount: ${$(m.amount_cents)}.` : ''}`;
+      if (m.status === 'draft') return `- Draft, not yet open for voting: ${m.title}. Text: ${m.body}${m.amount_cents ? ` Amount: ${$(m.amount_cents)}.` : ''}`;
       const t = await tallyFor(m.id, m.version, m.method);
-      return `- OPEN for voting (${m.method.replace(/_/g, ' ')}${m.meeting_id ? ', decided at its meeting' : ''}): ${m.title}. Text: ${m.body}${m.amount_cents ? ` Amount: ${$(m.amount_cents)}.` : ''} ${t.voted.size} of ${voters.length} directors have responded so far. Voting closes ${m.closes_at ? new Date(m.closes_at).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/Los_Angeles' }) : 'when the chair closes it'}.`;
+      return `- Open for voting (${m.method.replace(/_/g, ' ')}${m.meeting_id ? ', decided at its meeting' : ''}): ${m.title}. Text: ${m.body}${m.amount_cents ? ` Amount: ${$(m.amount_cents)}.` : ''} ${t.voted.size} of ${voters.length} directors have responded so far. Voting closes ${m.closes_at ? new Date(m.closes_at).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/Los_Angeles' }) : 'when the chair closes it'}.`;
     }));
     out.push({ id: id(), kind: 'business', label: 'Motions in progress', text: `Motions not yet decided (individual votes are confidential and not listed):\n${lines.join('\n')}`, href: '/boardroom/app/motions' });
   }
-  if (acts?.length) out.push({ id: id(), kind: 'business', label: 'Open assignments', text: `Open assignments as of ${today}:\n${(acts as any[]).map((a) => `- ${a.title}: owner ${a.br_people?.name ?? 'unassigned'}, due ${a.due_date ?? 'no date'}, status ${a.status}${a.due_date && a.due_date < today ? ' (OVERDUE)' : ''}${a.notes ? `. Notes: ${a.notes}` : ''}`).join('\n')}`, href: '/boardroom/app/actions' });
+  if (acts?.length) out.push({ id: id(), kind: 'business', label: 'Open assignments', text: `Open assignments as of ${today}:\n${(acts as any[]).map((a) => `- ${a.title}: owner ${a.br_people?.name ?? 'unassigned'}, due ${a.due_date ?? 'no date'}, status ${a.status}${a.due_date && a.due_date < today ? ' (overdue)' : ''}${a.notes ? `. Notes: ${a.notes}` : ''}`).join('\n')}`, href: '/boardroom/app/actions' });
   if (polls?.length) out.push({ id: id(), kind: 'business', label: 'Open temperature checks', text: `Open non-binding temperature checks (anonymous): ${polls.map((p) => p.question).join(' | ')}`, href: '/boardroom/app' });
   return out;
 }
 
+/** The fixed reply for anything restricted. No AI call, no title, date or subject. */
+function restrictedAnswer(): AskAnswer {
+  const { headline, why, next_step } = RESTRICTED_REPLY;
+  return { answer: `${headline}\n\n${why}\n\nNext step: ${next_step}`, headline, why, next_step, rule_resolved: true, status: 'restricted', citations: [], warnings: [], costMicro: 0 };
+}
+
 export async function askTheClub(s: Session, question: string, channel: 'portal' | 'mcp' = 'portal'): Promise<AskAnswer> {
-  const sources = await gatherSources(s, question);
+  const { sources, got } = await gatherSources(s, question, { channel: channel === 'mcp' ? 'connector' : 'native' });
+  const log = (a: AskAnswer) => getSupabaseAdmin().from('br_ask_log').insert({ org_id: s.org.id, person_id: s.person.id || null, demo_visitor: s.demoVisitor ?? null, channel, question, answer: { answer: a.answer, headline: a.headline, why: a.why, next_step: a.next_step, detail: a.detail, conflict: a.conflict, rule_resolved: a.rule_resolved, status: a.status, citations: a.citations, warnings: a.warnings }, cost_micro: a.costMicro });
+  if (got.blocked) { const a = restrictedAnswer(); await log(a); return a; }
   if (!sources.length) {
-    return { answer: 'There are no governing documents or decisions loaded for this board yet, so there’s nothing to answer from. The secretary can add the bylaws under Governance.', status: 'not_found', citations: [], warnings: [], costMicro: 0 };
+    return { answer: 'There are no governing documents or decisions loaded for this board yet, so there’s nothing to answer from. The secretary can add the bylaws under Governance.', headline: 'There’s nothing to answer from yet.', why: 'No governing documents or decisions are loaded for this board.', next_step: 'The secretary can add the bylaws under Governance.', status: 'not_found', citations: [], warnings: [], costMicro: 0 };
   }
   // The governing documents come first and never change between questions, so they're sent as a
   // cached prefix: repeat questions pay a fraction of the input cost.
@@ -161,10 +224,17 @@ ${fmt(rest) || '(none)'}
 Today: ${todayISO()}.
 QUESTION: ${question}`;
   const { text, costMicro } = await claude({ system: SYSTEM, cachedPrefix: prefix, user, maxTokens: 1400 });
-  const parsed = parseJson<{ answer: string; status: AskAnswer['status']; citations: { source_id: string; quote: string }[] }>(text);
+  type Parsed = { headline?: string; why?: string; next_step?: string; detail?: string; conflict?: string; rule_resolved?: boolean; answer?: string; status?: AskAnswer['status']; citations?: { source_id: string; quote: string }[] };
+  const parsed = parseJson<Parsed>(text);
   const warnings: string[] = [];
-  let answer = parsed?.answer?.trim() || text.trim();
-  let status: AskAnswer['status'] = parsed?.status ?? 'partial';
+  const clean = (x?: string) => scrubInternal(x ?? '');
+  let headline = clean(parsed?.headline) || clean(parsed?.answer).split('\n')[0] || clean(text).slice(0, 300);
+  const why = clean(parsed?.why);
+  const next_step = clean(parsed?.next_step).replace(/^next step:\s*/i, '');
+  const detail = clean(parsed?.detail);
+  const conflict = clean(parsed?.conflict);
+  const rule_resolved = parsed?.rule_resolved !== false && !conflict;
+  let status: AskAnswer['status'] = parsed?.status && parsed.status !== 'restricted' ? parsed.status : 'partial';
   const claims = (parsed?.citations ?? []).filter((c) => c && c.source_id && c.quote);
   const { ok, rejected } = verifyQuotes(claims, sources.map((x) => ({ id: x.id, text: x.text })));
   if (rejected.length) {
@@ -172,10 +242,27 @@ QUESTION: ${question}`;
     if (status === 'supported') status = 'partial';
   }
   if (status === 'supported' && !ok.length) { status = 'partial'; warnings.push('No verified quotation supports this answer.'); }
+  if (!rule_resolved && status === 'supported') status = 'review_required';
+  if (got.notice) warnings.push(RESTRICTED_NOTICE);
   const byId = new Map(sources.map((x) => [x.id, x]));
-  const citations: Citation[] = ok.map((c) => ({ ...c, label: byId.get(c.source_id)?.label, kind: byId.get(c.source_id)?.kind, href: byId.get(c.source_id)?.href }));
-  answer = answer.replace(/\[S\d+\]/g, '').replace(/\*\*/g, '');
+  const citations: Citation[] = ok.map((c) => ({ source_id: c.source_id, quote: c.quote, label: byId.get(c.source_id)?.label, kind: byId.get(c.source_id)?.kind, href: byId.get(c.source_id)?.href }));
+  headline = headline || 'I couldn’t put together an answer.';
+  const answer = [headline, why, detail, conflict ? `Provisions conflict: ${conflict}` : '', next_step ? `Next step: ${next_step}` : ''].filter(Boolean).join('\n\n');
+  const out: AskAnswer = { answer, headline, why, next_step, detail, conflict, rule_resolved, status, citations, warnings, costMicro };
+  await log(out);
+  return out;
+}
 
-  await getSupabaseAdmin().from('br_ask_log').insert({ org_id: s.org.id, person_id: s.person.id || null, channel, question, answer: { answer, status, citations, warnings }, cost_micro: costMicro });
-  return { answer, status, citations, warnings, costMicro };
+/**
+ * For a personal AI connector: the records relevant to a question, for the person's own assistant to
+ * reason over. No call to Boardroom's AI, so nothing is billed to the club or to ClubMode.
+ */
+export async function recordsForConnector(s: Session, question: string): Promise<{ blocked: boolean; notice: boolean; records: { kind: string; title: string; text: string; url_path: string }[] }> {
+  const { sources, got } = await gatherSources(s, question, { channel: 'connector', wholeDocs: false, maxSections: 8 });
+  if (got.blocked) return { blocked: true, notice: false, records: [] };
+  const KIND: Record<string, string> = { bylaws: 'governing document', decision: 'decision', minutes: 'approved minutes', finance: 'approved financial summary', business: 'current board business' };
+  return {
+    blocked: false, notice: got.notice,
+    records: sources.map((x) => ({ kind: KIND[x.kind] ?? x.kind, title: x.label, text: x.text.length > 3000 ? `${x.text.slice(0, 3000)}…` : x.text, url_path: x.href })),
+  };
 }

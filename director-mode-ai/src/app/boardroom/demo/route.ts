@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { currentUser, AS_COOKIE, ORG_COOKIE } from '@/lib/boardroom/access';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { DEMO_SLUG } from '@/lib/boardroom/demo/seed';
+import { DEMO_VISITOR_COOKIE } from '@/lib/boardroom/demo/sample';
+import { cookies } from 'next/headers';
 import { signInAs } from '@/lib/demo/session';
 import { isPlatformOwnerEmail } from '@/lib/platformOwner';
 
@@ -22,8 +24,10 @@ async function signInSharedDemo(): Promise<boolean> {
 
 /**
  * "Try the demo": a visitor with no login is signed in to a shared demo account first (no signup).
- * A signed-in visitor becomes a read-only guest on the Sleepy Hollow demo board and
- * starts out acting as its (fictional) president, so they can vote, run preflight and ask questions.
+ * A signed-in visitor becomes a read-only guest on the demo board (the fictional Oak Valley
+ * Swim & Tennis Club) and starts out acting as its president, so they can look at votes, run
+ * preflight and ask questions. Each visitor gets their own random id (DEMO_VISITOR_COOKIE): visitors
+ * share one login, so Ask history is kept apart by that id, and the act route saves no visitor changes.
  */
 export const dynamic = 'force-dynamic';
 
@@ -41,5 +45,8 @@ export async function GET(req: Request) {
   const res = NextResponse.redirect(new URL('/boardroom/app', req.url));
   res.cookies.set(ORG_COOKIE, org.id, { path: '/', httpOnly: true, sameSite: 'lax', maxAge: 60 * 60 * 24 * 365 });
   if (pres) res.cookies.set(AS_COOKIE, pres.id, { path: '/', httpOnly: true, sameSite: 'lax', maxAge: 60 * 60 * 8 });
+  if (!isPlatformOwnerEmail(user.email) && !(await cookies()).get(DEMO_VISITOR_COOKIE)?.value) {
+    res.cookies.set(DEMO_VISITOR_COOKIE, crypto.randomUUID(), { path: '/', httpOnly: true, sameSite: 'lax', maxAge: 60 * 60 * 24 * 30 });
+  }
   return res;
 }

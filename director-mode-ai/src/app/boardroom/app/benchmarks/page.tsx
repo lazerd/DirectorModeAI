@@ -1,20 +1,22 @@
 import { redirect } from 'next/navigation';
 import { getSession } from '@/lib/boardroom/access';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
-import { MIN_COHORT, REGIONS, peerStats, regionOf, type BenchRow } from '@/lib/boardroom/benchmarks';
+import { DATA_NOTES, MIN_COHORT, REGIONS, filingUrl, peerStats, regionOf, universeCounts, type BenchRow } from '@/lib/boardroom/benchmarks';
 import { Card, Empty, PageHead } from '@/components/boardroom/kit';
 
 export const dynamic = 'force-dynamic';
 
 const BANDS: Record<string, [number, number] | null> = { all: null, half: [0.5, 2], third: [0.33, 3] };
-const TYPES: Record<string, string> = { swim_tennis: 'Swim & tennis / recreation clubs', tennis: 'Tennis & racquet clubs', golf_country: 'Golf & country clubs', yacht: 'Yacht clubs', athletic: 'Athletic & city clubs', all: 'All 501(c)(7) clubs' };
+const TYPES: Record<string, string> = { swim_tennis: 'Swim, tennis & recreation clubs', tennis: 'Tennis & racquet clubs', golf_country: 'Golf & country clubs', yacht: 'Yacht clubs', athletic: 'Athletic & city clubs', other: 'Other social clubs', all: 'All 501(c)(7) clubs' };
 
 const f = (fmt: string, v: number | null) => (v == null ? '—' : fmt === 'pct' ? `${(v * 100).toFixed(1)}%` : v >= 1e6 ? `$${(v / 1e6).toFixed(2)}M` : `$${Math.round(v / 1000)}k`);
 
-export default async function Benchmarks({ searchParams }: { searchParams: { type?: string; band?: string; area?: string; rev?: string; pay?: string; debt?: string; assets?: string; liab?: string } }) {
+export default async function Benchmarks({ searchParams: sp }: { searchParams: { type?: string; band?: string; area?: string; rev?: string; pay?: string; debt?: string; assets?: string; liab?: string } }) {
   const s = await getSession();
   if (!s) return null;
   if (!s.can.finance) redirect('/boardroom/app');
+  // The demo club is fictional and has no 990: show its sample year-end figures as if typed in.
+  const searchParams = (s.org.is_demo && !sp.rev ? { ...(s.org.settings?.demo_benchmarks ?? {}), ...sp } : sp) as typeof sp;
   const db = getSupabaseAdmin();
   const rows: BenchRow[] = [];
   for (let from = 0; ; from += 1000) {
@@ -35,13 +37,15 @@ export default async function Benchmarks({ searchParams }: { searchParams: { typ
   const states = area === 'state' && (club?.state ?? s.org.state) ? [club?.state ?? s.org.state!] : area === 'region' && myRegion ? REGIONS[myRegion] : null;
   const rb = BANDS[band] && club?.revenue ? ([club.revenue * BANDS[band]![0], club.revenue * BANDS[band]![1]] as [number, number]) : null;
   const r = peerStats(rows, club, { type: type === 'all' ? null : type, revenueBand: rb, states });
-  const typeCount = (t: string) => new Set(rows.filter((x) => x.club_type === t).map((x) => x.ein)).size;
-  const totalOrgs = new Set(rows.map((x) => x.ein)).size;
+  // Every count on this page comes from one population: each club's latest filing that reports revenue.
+  const counts = universeCounts(rows);
+  const typeCount = (t: string) => (t === 'all' ? counts.usable : counts.byType[t] ?? 0);
+  const yearList = Object.entries(r.years).sort(([a], [b]) => Number(a) - Number(b));
 
   return (
     <div className="space-y-6">
       <PageHead eyebrow="Benchmarks" title="How you compare to peer clubs" />
-      <p className="max-w-3xl text-sm text-[#5C5A55]">Built from public IRS Form 990 filings of {totalOrgs.toLocaleString()} tax-exempt social clubs (501(c)(7)). Peer groups smaller than {MIN_COHORT} clubs are never shown. These are year-end tax-return figures: good for size, payroll, debt and leverage; your Treasurer’s Brief is the place for operating detail.</p>
+      <p className="max-w-3xl text-sm text-[#5C5A55]">Built from public IRS Form 990 filings of {counts.usable.toLocaleString()} tax-exempt social clubs (501(c)(7)), each counted once from its latest return that reports revenue{counts.years ? `, tax years ${counts.years.min}–${counts.years.max}` : ''}. Peer groups smaller than {MIN_COHORT} clubs are never shown. These are year-end tax-return figures: good for size, payroll, debt and leverage; your Treasurer’s Brief is the place for operating detail.</p>
       {!mine.length && (
         <Card title={typed ? 'Your figures (not saved)' : 'No public 990 for this club'}>
           <p className="mb-3 text-sm text-[#5C5A55]">{s.org.ein ? `We couldn’t find a Form 990 for EIN ${s.org.ein}.` : 'This club has no EIN on file, or files as a taxable club, so there’s no public 990 to read.'} Type last year’s figures from your audited statements to see where the club sits. Only revenue is required; nothing you type is stored.</p>
@@ -57,13 +61,16 @@ export default async function Benchmarks({ searchParams }: { searchParams: { typ
       {!club ? <Empty>Enter the club’s revenue above to see the peer comparison.</Empty> : (
         <>
           <form className="flex flex-wrap gap-2">
-            <select name="type" defaultValue={type} className="rounded-lg border border-[#D9D1C2] bg-white px-3 py-2 text-sm">{Object.entries(TYPES).map(([k, l]) => <option key={k} value={k}>{l}{k !== 'all' ? ` (${typeCount(k).toLocaleString()})` : ''}</option>)}</select>
+            <select name="type" defaultValue={type} className="rounded-lg border border-[#D9D1C2] bg-white px-3 py-2 text-sm">{Object.entries(TYPES).filter(([k]) => typeCount(k) > 0 || k === type).map(([k, l]) => <option key={k} value={k}>{l} ({typeCount(k).toLocaleString()})</option>)}</select>
             <select name="band" defaultValue={band} className="rounded-lg border border-[#D9D1C2] bg-white px-3 py-2 text-sm"><option value="half">Revenue ½× to 2× ours</option><option value="third">Revenue ⅓× to 3× ours</option><option value="all">Any size</option></select>
             <select name="area" defaultValue={area} className="rounded-lg border border-[#D9D1C2] bg-white px-3 py-2 text-sm"><option value="all">Nationwide</option>{myRegion && <option value="region">{myRegion} only</option>}{(club?.state ?? s.org.state) && <option value="state">{club?.state ?? s.org.state} only</option>}</select>
             {typed && (['rev', 'pay', 'debt', 'assets', 'liab'] as const).map((k) => (searchParams as any)[k] ? <input key={k} type="hidden" name={k} value={(searchParams as any)[k]} /> : null)}
             <button className="rounded-lg bg-[#0B1B2B] px-4 py-2 text-sm font-semibold text-white">Compare</button>
           </form>
-          <p className="text-sm"><b>{club.name}</b>, {typed ? 'figures you entered' : `tax year ${club.tax_year}`} · compared against <b>{r.n}</b> peer clubs{states ? ` in ${area === 'state' ? states[0] : `the ${myRegion}`}` : ''}</p>
+          <div className="space-y-1 text-sm">
+            <p><b>{club.name}</b>, {typed ? 'figures you entered' : <>tax year {club.tax_year} (<a className="underline" href={filingUrl(club.ein)} target="_blank" rel="noreferrer">filing</a>)</>} · compared against <b>{r.unique}</b> unique peer clubs{states ? ` in ${area === 'state' ? states[0] : `the ${myRegion}`}` : ''}</p>
+            <p className="text-xs text-[#7A766C]">How the {r.unique} were chosen: {r.universe.toLocaleString()} clubs with a usable return{r.excluded.self ? `, less this club` : ''}{r.excluded.type ? `, less ${r.excluded.type.toLocaleString()} of other club types` : ''}{r.excluded.area ? `, less ${r.excluded.area.toLocaleString()} outside the area` : ''}{r.excluded.size ? `, less ${r.excluded.size.toLocaleString()} outside the revenue range` : ''}. Tax years used: {yearList.map(([y, n]) => `${y} (${n})`).join(', ') || 'none'}.</p>
+          </div>
           {r.suppressed ? <Empty>Fewer than {MIN_COHORT} clubs match these filters, so the comparison is hidden. Widen the peer group.</Empty> : (
             <Card title="Peer comparison">
               <div className="space-y-6">
@@ -75,7 +82,7 @@ export default async function Benchmarks({ searchParams }: { searchParams: { typ
                     <div key={x.id}>
                       <div className="flex flex-wrap items-baseline justify-between gap-2">
                         <p className="font-semibold">{x.label}</p>
-                        <p className="text-sm"><span className="font-br-serif text-lg font-semibold">{f(x.fmt, x.club)}</span>{x.percentile != null && <span className="ml-2 text-xs text-[#7A766C]">higher than {Math.round(x.percentile * 100)}% of peers</span>}</p>
+                        <p className="text-sm"><span className="font-br-serif text-lg font-semibold">{f(x.fmt, x.club)}</span>{x.percentile != null && <span className="ml-2 text-xs text-[#7A766C]">at or above {Math.round(x.percentile * 100)}% of peers</span>}</p>
                       </div>
                       {x.median != null && (
                         <div className="relative mt-2 h-8">
@@ -85,24 +92,40 @@ export default async function Benchmarks({ searchParams }: { searchParams: { typ
                           {x.club != null && <div className="absolute top-1.5 h-5 w-5 -translate-x-1/2 rounded-full border-2 border-white bg-[#0B1B2B] shadow" style={{ left: pos(x.club) }} />}
                         </div>
                       )}
-                      <p className="text-xs text-[#7A766C]">Middle half of peers {f(x.fmt, x.p25)} to {f(x.fmt, x.p75)} · median {f(x.fmt, x.median)} · {x.note}</p>
+                      <p className="text-xs text-[#7A766C]">Middle half of peers {f(x.fmt, x.p25)} to {f(x.fmt, x.p75)} · median {f(x.fmt, x.median)} · {x.n} clubs{x.missing ? ` (${x.missing} left out: figure not reported)` : ''} · {x.note}</p>
+                      <p className="mt-1 text-xs text-[#5C5A55]"><span className="font-semibold">How it’s calculated:</span> {x.definition}</p>
+                      <p className="mt-0.5 text-xs text-[#5C5A55]"><span className="font-semibold">Reading it:</span> {x.context}</p>
                     </div>
                   );
                 })}
               </div>
-              <p className="mt-6 text-xs text-[#7A766C]">● your club · ▮ peer median · shaded band = middle 50% of peers. “Better” depends on strategy: a club with higher payroll may simply run more programs in-house.</p>
+              <p className="mt-6 text-xs text-[#7A766C]">● your club · ▮ peer median · shaded band = middle 50% of peers. A percentile is a position, not a grade: “better” depends on what the club has chosen to do.</p>
+              <details className="mt-4 text-xs">
+                <summary className="cursor-pointer font-semibold text-[#7A5C2E]">The {r.peers.length} peer clubs, with links to their filings</summary>
+                <p className="mt-1 text-[#7A766C]">Names and filings are public. Their figures aren’t shown here one by one; open a filing to see it.</p>
+                <ul className="mt-2 grid gap-x-4 gap-y-0.5 sm:grid-cols-2">{r.peers.map((p) => <li key={p.ein}><a className="underline" href={p.url} target="_blank" rel="noreferrer">{p.name}</a> <span className="text-[#7A766C]">{p.state ?? ''} · tax year {p.tax_year}</span></li>)}</ul>
+              </details>
             </Card>
           )}
           {mine.length > 1 && (
             <Card title="Your own trend (from your 990s)">
               <table className="w-full text-sm">
-                <thead className="text-left text-xs uppercase tracking-wide text-[#7A766C]"><tr><th className="py-1">Year</th><th>Revenue</th><th>Expenses</th><th>Surplus</th><th>Salaries</th><th>Secured debt</th><th>Net assets</th></tr></thead>
+                <thead className="text-left text-xs text-[#7A766C]"><tr><th className="py-1">Year</th><th>Revenue</th><th>Expenses</th><th>Surplus</th><th>Salaries</th><th>Secured debt</th><th>Net assets</th></tr></thead>
                 <tbody>{mine.map((m) => <tr key={m.tax_year} className="border-t border-[#F3EFE7] tabular-nums"><td className="py-1.5">{m.tax_year}</td><td>{f('usd', m.revenue)}</td><td>{f('usd', m.expenses)}</td><td className={(m.revenue ?? 0) - (m.expenses ?? 0) < 0 ? 'text-[#A24936]' : ''}>{f('usd', (m.revenue ?? 0) - (m.expenses ?? 0))}</td><td>{f('usd', m.salaries)}</td><td>{f('usd', m.mortgage)}</td><td>{f('usd', m.net_assets)}</td></tr>)}</tbody>
               </table>
             </Card>
           )}
         </>
       )}
+      <Card title="About this data">
+        <ul className="list-disc space-y-1 pl-5 text-xs text-[#5C5A55]">
+          <li>{DATA_NOTES.source}</li>
+          <li>{DATA_NOTES.latest} On file: {counts.filings.toLocaleString()} filings from {counts.clubsOnFile.toLocaleString()} clubs; {counts.usable.toLocaleString()} have a latest return with revenue.</li>
+          <li>{DATA_NOTES.amended}</li>
+          <li>{DATA_NOTES.forms}</li>
+          <li>Public tax returns are kept separate from your own figures: the Treasurer’s Brief uses your club’s statements, this page uses filed returns.</li>
+        </ul>
+      </Card>
     </div>
   );
 }

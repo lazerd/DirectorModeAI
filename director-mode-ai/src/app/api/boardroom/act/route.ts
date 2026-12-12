@@ -3,17 +3,20 @@ import { cookies } from 'next/headers';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { AS_COOKIE, ORG_COOKIE, audit, getSession, votingDirectors, type Session } from '@/lib/boardroom/access';
 import { askTheClub } from '@/lib/boardroom/ask';
-import { castVote, closeMotion, nudgeNonVoters, preflightFor, recordRoomVote } from '@/lib/boardroom/motions';
+import { castVote, closeMotion, nudgeNonVoters, preflightFor, recordLegalReview, recordRoomVote } from '@/lib/boardroom/motions';
+import { mustBeRestricted } from '@/lib/boardroom/preflight';
+import { meetingStarted } from '@/lib/boardroom/voting';
 import { committeeRecommendation, draftMinutes, extractDecisions, extractRules, memberCommunication, onboardingBrief, suggestCategory } from '@/lib/boardroom/generate';
 import { parseSections } from '@/lib/boardroom/sections';
 import { importFinancials } from '@/lib/boardroom/finImport';
 import { buildBrief, capitalSnapshot } from '@/lib/boardroom/brief';
-import { fundingScenario, requiredContribution } from '@/lib/boardroom/reserve';
+import { fundingScenario, reservePlan } from '@/lib/boardroom/reserve';
 import { ROLE_LABEL } from '@/lib/boardroom/access';
 import { isPlatformOwnerEmail } from '@/lib/platformOwner';
 import { sendInvite } from '@/lib/boardroom/onboarding';
+import { DEMO_VISITOR_OPS, demoNotSavedMessage } from '@/lib/boardroom/demo/sample';
 
-/** On the demo board, prospects (acting as a persona) can vote, propose and ask, but not reshape the board or its books. */
+/** Switched off on the demo board for everyone but the platform owner. (Visitors are limited further by DEMO_VISITOR_OPS below.) */
 const DEMO_LOCKED = new Set(['person_save', 'person_invite','role_end', 'doc_upload', 'rules_extract', 'rule_verify', 'reserve_settings', 'fin_import', 'fin_map', 'brief_stage', 'component_save', 'decision_status']);
 
 /**
@@ -62,12 +65,15 @@ const OPS: Record<string, Handler> = {
     need(s.can.vote || s.can.manage || s.can.gm, 'Only directors, the secretary or the GM can propose motions.');
     const db = getSupabaseAdmin();
     if (b.method !== 'written_consent' && !b.meeting_id) throw new Error(outsideMeetingMsg(s));
-    const params = { dues_pct: b.dues_pct === '' || b.dues_pct == null ? null : Number(b.dues_pct), rationale: b.rationale || null };
+    // Member discipline is always executive session: restricted on the server, whatever the form sent.
+    const forced = mustBeRestricted(b.category);
+    if (forced) need(s.can.restricted, 'Member discipline is handled in executive session. Ask the president or secretary to propose it.');
+    const params = { dues_pct: b.dues_pct === '' || b.dues_pct == null ? null : Number(b.dues_pct), rationale: b.rationale || null, ...(forced ? { discipline: true, no_ai: true } : {}) };
     const pf = await preflightFor(s.org.id, { category: b.category, amount_cents: cents(b.amount), params, method: b.method });
     const { data, error } = await db.from('br_motions').insert({
       org_id: s.org.id, meeting_id: b.meeting_id || null, title: String(b.title).slice(0, 200), body: String(b.body).slice(0, 5000),
       category: b.category, amount_cents: cents(b.amount), method: b.method, status: 'draft', preflight: pf, params,
-      restricted: !!b.restricted && s.can.restricted, created_by: s.person.id || null, moved_by: s.person.id || null,
+      restricted: forced || (!!b.restricted && s.can.restricted), created_by: s.person.id || null, moved_by: s.person.id || null,
     }).select('id').single();
     if (error) throw error;
     await db.from('br_motion_versions').insert({ motion_id: data.id, version: 1, title: b.title, body: b.body, amount_cents: cents(b.amount), created_by: s.person.id || null });
@@ -102,8 +108,8 @@ const OPS: Record<string, Handler> = {
   },
   async vote(s, b) {
     const ev = await castVote(s, b.id, b.choice, Number(b.version));
-    await audit(s, 'vote_cast', b.id, { version: b.version, method: 'portal' }); // the choice itself is not logged here
-    return { outcome: ev.result.outcome };
+    if (!ev.duplicate) await audit(s, ev.advance ? 'advance_indication' : 'vote_cast', b.id, { version: b.version, method: 'portal' }); // the choice itself is not logged here
+    return { outcome: ev.result.outcome, duplicate: ev.duplicate, advance: ev.advance };
   },
   async motion_record_room(s, b) {
     need(s.can.manage, 'The president or secretary records votes taken at a meeting.');
@@ -116,11 +122,29 @@ const OPS: Record<string, Handler> = {
     const db = getSupabaseAdmin();
     const { data: m } = await db.from('br_motions').select('created_by, status').eq('id', b.id).eq('org_id', s.org.id).single();
     need(!!m && (s.can.manage || m.created_by === s.person.id));
-    await db.from('br_motions').update({ status: 'withdrawn', decided_at: new Date().toISOString() }).eq('id', b.id);
+    if (m!.status === 'withdrawn') return { ok: true, duplicate: true };
+    if (!['draft', 'open'].includes(m!.status)) throw new Error('A decided motion can’t be withdrawn. Rescind or amend it by a new motion.');
+    await db.from('br_motions').update({ status: 'withdrawn', decided_at: new Date().toISOString() }).eq('id', b.id).in('status', ['draft', 'open']);
     await audit(s, 'motion_withdrawn', b.id);
     return { ok: true };
   },
   async nudge(s, b) { need(s.can.manage); const r = await nudgeNonVoters(s, b.id); await audit(s, 'nudged', b.id, r); return r; },
+  async motion_legal_review(s, b) {
+    need(s.can.secretary, 'The president or secretary records the legal review.');
+    const r = await recordLegalReview(s, b);
+    await audit(s, 'legal_review_recorded', b.id, { provision: r.provision_key ?? null });
+    return r;
+  },
+  async vote_visibility(s, b) {
+    need(s.can.secretary, 'The president or secretary sets who sees how directors voted.');
+    const advance = ['officers', 'directors', 'self'].includes(b.advance) ? b.advance : 'officers';
+    const final = ['everyone', 'directors'].includes(b.final) ? b.final : 'everyone';
+    const db = getSupabaseAdmin();
+    const { data: o } = await db.from('br_orgs').select('settings').eq('id', s.org.id).single();
+    await db.from('br_orgs').update({ settings: { ...(o?.settings ?? {}), vote_visibility: { advance, final } } }).eq('id', s.org.id);
+    await audit(s, 'vote_visibility_set', s.org.id, { advance, final });
+    return { advance, final };
+  },
   async recuse(s, b) {
     const db = getSupabaseAdmin();
     await db.from('br_recusals').upsert({ motion_id: b.id, person_id: s.person.id, reason: String(b.reason ?? '').slice(0, 300) || null });
@@ -165,8 +189,25 @@ const OPS: Record<string, Handler> = {
   async attendance(s, b) {
     need(s.can.manage);
     const db = getSupabaseAdmin();
-    await db.from('br_attendance').upsert({ meeting_id: b.meeting_id, person_id: b.person_id, present: !!b.present });
+    const { data: mt } = await db.from('br_meetings').select('starts_at, status').eq('id', b.meeting_id).eq('org_id', s.org.id).maybeSingle();
+    if (!mt) throw new Error('Not available.');
+    // Attendance is a fact of the meeting. Before it starts, directors RSVP instead.
+    if (!meetingStarted(mt)) throw new Error('Attendance is taken once the meeting has started. Until then, directors say whether they plan to attend.');
+    const state = b.state ?? (b.present ? 'present' : 'absent'); // present | absent | left
+    const now = new Date().toISOString();
+    await db.from('br_attendance').upsert({ meeting_id: b.meeting_id, person_id: b.person_id, present: state !== 'absent', left_at: state === 'left' ? now : null, marked_at: now, marked_by: s.realPerson?.id ?? null }, { onConflict: 'meeting_id,person_id' });
+    await audit(s, 'attendance_marked', b.meeting_id, { person: b.person_id, state });
     return { ok: true };
+  },
+  async rsvp(s, b) {
+    const db = getSupabaseAdmin();
+    const pid = b.person_id && b.person_id !== s.person.id ? (need(s.can.manage), String(b.person_id)) : s.person.id;
+    need(!!pid, 'RSVPs are for board members.');
+    const { data: mt } = await db.from('br_meetings').select('id').eq('id', b.meeting_id).eq('org_id', s.org.id).maybeSingle();
+    if (!mt) throw new Error('Not available.');
+    const response = ['attending', 'not_attending', 'unsure'].includes(b.response) ? b.response : 'attending';
+    await db.from('br_rsvps').upsert({ meeting_id: mt.id, person_id: pid, response, responded_at: new Date().toISOString() }, { onConflict: 'meeting_id,person_id' });
+    return { ok: true, response };
   },
   async minutes_draft(s, b) {
     need(s.can.secretary);
@@ -330,11 +371,37 @@ const OPS: Record<string, Handler> = {
     need(s.can.treasurer || s.can.manage);
     const db = getSupabaseAdmin();
     const parsed = importFinancials(String(b.csv ?? ''), b.statement || 'auto');
-    if (!parsed.lines.length) throw new Error('No account lines found. The CSV needs an account column and an amount column.');
-    const { data: per } = await db.from('br_fin_periods').insert({ org_id: s.org.id, label: b.label, period_start: b.period_start, period_end: b.period_end, source_note: b.source_note || 'CSV upload' }).select('id').single();
+    if (!parsed.lines.length) throw new Error('No account lines found. The file needs an account column and an amount column.');
+    const report = parsed.report;
+    const source = String(b.source_note || 'Pasted figures').slice(0, 200);
+    // The same period imported again is a revision: it replaces the figures, records what changed, and the
+    // brief goes back to draft so the treasurer approves the new numbers. Nothing is replaced without asking.
+    const { data: dups } = await db.from('br_fin_periods').select('id, label, revision, status, created_at').eq('org_id', s.org.id).eq('period_start', b.period_start).eq('period_end', b.period_end).order('created_at', { ascending: false }).limit(1);
+    const dup = dups?.[0];
+    if (dup && !b.revise) return { duplicate: { id: dup.id, label: dup.label, revision: dup.revision ?? 1, status: dup.status, imported_at: dup.created_at } };
+    if (dup) {
+      const { data: old } = await db.from('br_fin_lines').select('account, statement, category, mapping_approved, actual_cents, budget_cents, prior_cents').eq('period_id', dup.id);
+      const key = (l: { account: string; statement: string }) => `${l.statement}|${l.account.toLowerCase()}`;
+      const before = new Map((old ?? []).map((l) => [key(l), l]));
+      const after = new Map(parsed.lines.map((l) => [key(l), l]));
+      const changed = parsed.lines.filter((l) => { const o = before.get(key(l)); return o && (Number(o.actual_cents) !== l.actual_cents || (o.budget_cents == null ? null : Number(o.budget_cents)) !== l.budget_cents || (o.prior_cents == null ? null : Number(o.prior_cents)) !== l.prior_cents); }).map((l) => ({ account: l.account, before: Number(before.get(key(l))!.actual_cents), after: l.actual_cents }));
+      const added = parsed.lines.filter((l) => !before.has(key(l))).map((l) => l.account);
+      const removed = (old ?? []).filter((l) => !after.has(key(l))).map((l) => l.account);
+      const revision = (dup.revision ?? 1) + 1;
+      await db.from('br_fin_lines').delete().eq('period_id', dup.id).eq('org_id', s.org.id);
+      await db.from('br_fin_lines').insert(parsed.lines.map((l) => {
+        const o = before.get(key(l));
+        return { org_id: s.org.id, period_id: dup.id, ...l, category: o?.mapping_approved ? o.category : l.category, mapping_approved: !!o?.mapping_approved };
+      }));
+      await db.from('br_fin_periods').update({ label: b.label || dup.label, source_note: source, source_file: source, revision, status: 'draft', revised_at: new Date().toISOString(), import_report: { ...report, revision: { number: revision, changed, added, removed, previous_status: dup.status } } }).eq('id', dup.id);
+      await db.from('br_briefs').update({ status: 'draft', approved_by: null, approved_at: null }).eq('period_id', dup.id).eq('org_id', s.org.id);
+      await audit(s, 'financials_revised', dup.id, { revision, lines: parsed.lines.length, changed: changed.length, added: added.length, removed: removed.length, previous_status: dup.status });
+      return { period_id: dup.id, revised: true, revision, lines: parsed.lines.length, skipped: parsed.skipped, untied: report.untied, changed: changed.length };
+    }
+    const { data: per } = await db.from('br_fin_periods').insert({ org_id: s.org.id, label: b.label, period_start: b.period_start, period_end: b.period_end, source_note: source, source_file: source, import_report: report }).select('id').single();
     await db.from('br_fin_lines').insert(parsed.lines.map((l) => ({ org_id: s.org.id, period_id: per!.id, ...l, mapping_approved: false })));
-    await audit(s, 'financials_imported', per!.id, { lines: parsed.lines.length });
-    return { period_id: per!.id, lines: parsed.lines.length, skipped: parsed.skipped };
+    await audit(s, 'financials_imported', per!.id, { lines: parsed.lines.length, untied: report.untied, flagged: report.flagged.length });
+    return { period_id: per!.id, lines: parsed.lines.length, skipped: parsed.skipped, untied: report.untied };
   },
   async fin_map(s, b) {
     need(s.can.treasurer || s.can.manage);
@@ -375,8 +442,11 @@ const OPS: Record<string, Handler> = {
     const cap = await capitalSnapshot(s.org.id);
     const st = cap.settings;
     const f = fundingScenario({ reserve_cents: st?.reserve_cents ?? 0, committed_cents: st?.committed_cents ?? 0, quote_cents: cents(b.quote) ?? 0, floor_cents: st?.floor_cents ?? 0, units: st?.member_units ?? 0, months: Number(b.months || 12) });
-    const needed = st ? requiredContribution(cap.components as any, st, cap.year) : null;
-    return { ...f, requiredAnnualContribution: needed };
+    // The same projection as the page, with this quote in it (linked to a component, it replaces that estimate: counted once).
+    const q = cents(b.quote) ?? 0;
+    const componentId = b.component_id && cap.components.some((c: any) => c.id === b.component_id) ? String(b.component_id) : null;
+    const plan = st && q > 0 ? reservePlan(cap.components as any, st, cap.planYear, { quote: { cents: q, componentId, name: String(b.name ?? '').slice(0, 120) || undefined } }) : null;
+    return { ...f, plan };
   },
 
   /* ---------- AI drafting ---------- */
@@ -423,6 +493,22 @@ const OPS: Record<string, Handler> = {
     const invite = b.invite !== false && !s.org.is_demo && email !== s.email ? await sendInvite(s, p!.id) : null;
     return { id: p!.id, invited: invite?.sent ?? false, invite_error: invite && !invite.sent ? invite.error : undefined };
   },
+  /* ---------- AI boundary: the club's connector setting, and the home-page connect card ---------- */
+  async ai_connector_set(s, b) {
+    need(s.can.manage, 'Only the president, secretary or an administrator can change this.');
+    if (s.org.is_demo) throw new Error('This setting can’t be changed on the sample club.');
+    const mode = String(b.mode ?? '');
+    if (!['boardroom_only', 'governance', 'governance_finance'].includes(mode)) throw new Error('Pick one of the three options.');
+    const { data: o } = await getSupabaseAdmin().from('br_orgs').select('settings').eq('id', s.org.id).single();
+    await getSupabaseAdmin().from('br_orgs').update({ settings: { ...((o?.settings as any) ?? {}), ai_connector: mode } }).eq('id', s.org.id);
+    await audit(s, 'ai_connector_set', s.org.id, { mode });
+    return { ok: true, mode };
+  },
+  async connect_card_dismiss(s) {
+    // Sample-club visitors share one login, so their dismissal lives in their own browser instead.
+    if (s.realPerson && !s.org.is_demo) await getSupabaseAdmin().from('br_people').update({ connect_card_dismissed_at: new Date().toISOString() }).eq('id', s.realPerson.id);
+    return { ok: true };
+  },
   async my_connection(s) {
     if (!s.realPerson) return { connected_at: null, client: null };
     const { data } = await getSupabaseAdmin().from('br_people').select('mcp_connected_at, mcp_client').eq('id', s.realPerson.id).maybeSingle();
@@ -452,6 +538,10 @@ export async function POST(req: Request) {
   if (!fn) return NextResponse.json({ error: 'Unknown action.' }, { status: 400 });
   if (s.org.is_demo && DEMO_LOCKED.has(b.op) && !isPlatformOwnerEmail(s.email)) {
     return NextResponse.json({ error: 'That’s switched off on the demo board so it stays the same for everyone. On your own club’s Boardroom it works.' }, { status: 403 });
+  }
+  // Demo visitors share one login: anything that would change the board for the next visitor is not saved.
+  if (s.org.is_demo && !DEMO_VISITOR_OPS.has(b.op) && !isPlatformOwnerEmail(s.email)) {
+    return NextResponse.json({ error: demoNotSavedMessage(b.op, b), demo: true }, { status: 409 });
   }
   try {
     return NextResponse.json((await fn(s, b)) ?? { ok: true });

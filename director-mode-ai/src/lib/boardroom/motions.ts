@@ -2,14 +2,20 @@ import 'server-only';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { sendBilledEmail } from '@/lib/email';
 import { APP_URL } from '@/lib/appUrl';
-import { evaluateVote, type Tally, type Threshold, type Quorum, type Method } from './rules';
-import { runPreflight, type Category, type RuleRow } from './preflight';
+import { evaluateVote, type Tally, type Threshold, type Quorum, type Method, type VoteResult } from './rules';
+import { motionReadiness, mustBeRestricted, runPreflight, type Category, type Preflight, type Readiness, type ReadinessEvidence, type RuleRow } from './preflight';
+import { canRecordOutcome, isMeetingMotion, legalReviewMissing, meetingStarted, roomAttendance, validatePaperAttestation, validateRoomRecord, type LegalReview } from './voting';
 import { votingDirectors, type Session } from './access';
 
 /**
  * Motions and votes. The rules engine decides; this file moves the records:
  *  - a motion's text is versioned; changing it after anyone has voted starts a new version
  *    and earlier votes/consents stay only as history (acceptance case 18);
+ *  - on a meeting motion, a director's vote before the meeting is an ADVANCE INDICATION: it is
+ *    non-binding and never counted. The binding vote is confirmed at the meeting, on the final
+ *    version, by directors actually present; the secretary records it (br_votes.confirmed_at);
+ *  - written consent is its own workflow: each consent keeps the exact text signed, it is
+ *    pending until every director in office consents, and it is filed with the minutes;
  *  - secret ballots store turnout and choices in tables with no link between them;
  *  - a vote is cast only by an authenticated POST from the portal, never by opening a link (case 17).
  */
@@ -19,100 +25,212 @@ export async function orgRules(orgId: string): Promise<RuleRow[]> {
   return (data ?? []) as RuleRow[];
 }
 
-export async function preflightFor(orgId: string, m: { category: string; amount_cents: number | null; params: any; method: string }) {
-  const rules = await orgRules(orgId);
-  const voters = await votingDirectors(orgId);
-  const { data: rec } = m.params?.motion_id ? await getSupabaseAdmin().from('br_recusals').select('person_id').eq('motion_id', m.params.motion_id) : { data: [] as any[] };
-  return runPreflight({ category: m.category as Category, amount_cents: m.amount_cents, dues_pct: m.params?.dues_pct ?? null, method: m.method as Method, inOffice: voters.length, interested: rec?.length ?? 0 }, rules);
+async function orgInfo(orgId: string): Promise<{ state: string; settings: Record<string, any> }> {
+  const { data } = await getSupabaseAdmin().from('br_orgs').select('state, settings').eq('id', orgId).maybeSingle();
+  return { state: data?.state ?? 'CA', settings: (data?.settings ?? {}) as Record<string, any> };
 }
 
-export async function tallyFor(motionId: string, version: number, method: string): Promise<{ tally: Tally; voted: Set<string>; choices: Map<string, string> }> {
+export async function preflightFor(orgId: string, m: { id?: string; category: string; amount_cents: number | null; params: any; method: string }): Promise<Preflight> {
+  const [rules, voters, org] = await Promise.all([orgRules(orgId), votingDirectors(orgId), orgInfo(orgId)]);
+  const motionId = m.id ?? m.params?.motion_id;
+  const { data: rec } = motionId ? await getSupabaseAdmin().from('br_recusals').select('person_id').eq('motion_id', motionId) : { data: [] as any[] };
+  return runPreflight({ category: m.category as Category, amount_cents: m.amount_cents, dues_pct: m.params?.dues_pct ?? null, method: m.method as Method, inOffice: voters.length, interested: rec?.length ?? 0, state: org.state }, rules);
+}
+
+type Side = { tally: Tally; voted: Set<string>; choices: Map<string, string> };
+const emptySide = (): Side => ({ tally: { yes: 0, no: 0, abstain: 0, recuse: 0 }, voted: new Set(), choices: new Map() });
+const add = (s: Side, pid: string | null, choice: string) => { if ((s.tally as any)[choice] == null) return; (s.tally as any)[choice]++; if (pid) { s.voted.add(pid); s.choices.set(pid, choice); } };
+
+/**
+ * Responses on one version. `tally/voted/choices` cover every response (for "x of 9 responded");
+ * `binding` counts only votes that can decide the motion; `advance` holds non-binding indications.
+ */
+export async function tallyFor(motionId: string, version: number, method: string): Promise<Side & { binding: Side; advance: Side }> {
   const db = getSupabaseAdmin();
-  const tally: Tally = { yes: 0, no: 0, abstain: 0, recuse: 0 };
-  const voted = new Set<string>();
-  const choices = new Map<string, string>();
+  const all = emptySide(), binding = emptySide(), advance = emptySide();
   if (method === 'secret_ballot') {
     const [{ data: turnout }, { data: ballots }] = await Promise.all([
       db.from('br_ballot_turnout').select('person_id').eq('motion_id', motionId).eq('motion_version', version),
       db.from('br_ballots').select('choice').eq('motion_id', motionId).eq('motion_version', version),
     ]);
-    for (const t of turnout ?? []) voted.add(t.person_id);
-    for (const b of ballots ?? []) (tally as any)[b.choice]++;
+    for (const t of turnout ?? []) { all.voted.add(t.person_id); binding.voted.add(t.person_id); }
+    for (const b of ballots ?? []) { add(all, null, b.choice); add(binding, null, b.choice); }
   } else {
-    const { data } = await db.from('br_votes').select('person_id, choice').eq('motion_id', motionId).eq('motion_version', version);
-    for (const v of data ?? []) { (tally as any)[v.choice]++; voted.add(v.person_id); choices.set(v.person_id, v.choice); }
+    const { data } = await db.from('br_votes').select('person_id, choice, confirmed_at, recorded_by').eq('motion_id', motionId).eq('motion_version', version);
+    for (const v of data ?? []) {
+      add(all, v.person_id, v.choice);
+      // Written consents are binding as signed; meeting votes only once confirmed at the meeting.
+      if (method === 'written_consent' || v.confirmed_at || v.recorded_by) add(binding, v.person_id, v.choice);
+      else add(advance, v.person_id, v.choice);
+    }
   }
-  return { tally, voted, choices };
+  return { ...all, binding, advance };
 }
 
-export async function evaluateMotion(motion: any, closed = false) {
+export type MotionEvaluation = {
+  result: VoteResult;
+  tally: Tally;                 // the binding tally (what decides the motion)
+  advance: Side;                // non-binding advance indications on the current version
+  voters: Awaited<ReturnType<typeof votingDirectors>>;
+  voted: Set<string>;
+  choices: Map<string, string>; // binding choices by person
+  threshold: Threshold | null;
+  quorum: Quorum;
+  present: number | null;       // present when the vote is taken
+  presentAtStart: number | null;
+  phase: 'before_meeting' | 'in_meeting' | 'no_meeting';
+  meeting: { id: string; starts_at: string; status: string | null } | null;
+  pf: Preflight;
+};
+
+export async function evaluateMotion(motion: any, closed = false): Promise<MotionEvaluation> {
   const db = getSupabaseAdmin();
-  const voters = await votingDirectors(motion.org_id);
-  const { tally, voted, choices } = await tallyFor(motion.id, motion.version, motion.method);
-  const pf = motion.preflight ?? (await preflightFor(motion.org_id, motion));
-  const threshold: Threshold = motion.method === 'written_consent' ? { kind: 'unanimous_in_office' } : (pf.thresholdRule ?? { kind: 'majority_present' });
+  const [voters, org, t] = await Promise.all([votingDirectors(motion.org_id), orgInfo(motion.org_id), tallyFor(motion.id, motion.version, motion.method)]);
+  const pf: Preflight = ['draft', 'open'].includes(motion.status) || !motion.preflight ? await preflightFor(motion.org_id, motion) : motion.preflight;
+  const authorized = Number(org.settings?.authorized_directors) || undefined;
   const quorum: Quorum = pf.quorumRule ?? { kind: 'fraction_in_office', num: 1, den: 2, min: 2 };
-  let present: number | null = null;
+  const meetingMotion = isMeetingMotion(motion);
+  let meeting: MotionEvaluation['meeting'] = null;
+  let present: number | null = null, presentAtStart: number | null = null;
+  let phase: MotionEvaluation['phase'] = 'no_meeting';
+
   if (motion.method !== 'written_consent') {
     if (motion.meeting_id) {
-      const { data: att } = await db.from('br_attendance').select('person_id').eq('meeting_id', motion.meeting_id).eq('present', true);
-      const vset = new Set(voters.map((v) => v.id));
-      present = (att ?? []).filter((a) => vset.has(a.person_id)).length;
-    } else present = voters.length; // electronic meeting with everyone participating
+      const { data: mt } = await db.from('br_meetings').select('id, starts_at, status').eq('id', motion.meeting_id).maybeSingle();
+      meeting = mt ?? null;
+      phase = meetingStarted(meeting) ? 'in_meeting' : 'before_meeting';
+      if (phase === 'in_meeting') {
+        const { data: att } = await db.from('br_attendance').select('person_id, present, left_at').eq('meeting_id', motion.meeting_id).eq('present', true);
+        const vset = new Set(voters.map((v) => v.id));
+        const rows = (att ?? []).filter((a: any) => vset.has(a.person_id));
+        presentAtStart = rows.length;
+        present = rows.filter((a: any) => !a.left_at).length;
+      }
+    } else { present = voters.length; presentAtStart = present; } // legacy: electronic meeting with everyone participating
   }
-  const result = evaluateVote({ method: motion.method, threshold, quorum, inOffice: voters.length, present, tally, closed });
-  return { result, tally, voters, voted, choices, threshold, quorum, present };
+
+  const side = t.binding; // advance indications never decide anything
+  const evalWith = (threshold: Threshold) => evaluateVote({ method: motion.method, threshold, quorum, inOffice: voters.length, authorized, present, presentAtStart, tally: side.tally, closed });
+
+  let threshold: Threshold | null = motion.method === 'written_consent' ? { kind: 'unanimous_in_office' } : pf.thresholdRule;
+  let result: VoteResult;
+  const chosen = (motion.params?.legal_review as LegalReview | undefined)?.provision_key;
+  if (!threshold && pf.competing?.length) {
+    const pick = pf.competing.find((c) => c.key === chosen && c.threshold);
+    if (pick?.threshold) { threshold = pick.threshold; result = evalWith(threshold); result.notes.unshift(`Using ${pick.ref ?? pick.label} (${pick.thresholdText}), as recorded in the review.`); }
+    else {
+      const rs = pf.competing.filter((c) => c.threshold).map((c) => ({ c, r: evalWith(c.threshold!) }));
+      const same = rs.length > 0 && rs.every((x) => x.r.outcome === rs[0].r.outcome);
+      result = rs.length ? { ...rs[0].r, requiredYes: Math.max(...rs.map((x) => x.r.requiredYes)) } : evalWith({ kind: 'majority_present' });
+      result.notes = [`Two provisions disagree: ${rs.map((x) => `${x.c.ref ?? x.c.label} needs ${x.r.requiredYes} yes`).join('; ')}.${same ? ' The result is the same under both.' : ' The result depends on which applies, so it needs the recorded review.'}`];
+      if (!same) result.outcome = 'review_required';
+    }
+  } else result = evalWith(threshold ?? { kind: 'majority_present' });
+
+  if (meetingMotion && phase === 'before_meeting') {
+    // Nothing is decided before the meeting. Advance indications never count.
+    result = { ...result, outcome: 'pending', quorum: { required: result.quorum.required, present: null, met: null }, canStillPass: true, notes: ['Not decided yet. The board decides this at the meeting; attendance is taken and votes are confirmed there on the final text.'] };
+  }
+  return { result, tally: side.tally, advance: t.advance, voters, voted: t.voted, choices: side.choices, threshold, quorum, present, presentAtStart, phase, meeting, pf };
 }
 
+/**
+ * A director responds from the portal.
+ *  - Meeting motion (roll call / counted): an advance indication. Non-binding; it can prefill the
+ *    secretary's roll call. Same choice again is a no-op.
+ *  - Meeting motion, secret ballot: a digital anonymous vote, only during the meeting, by a
+ *    director marked present. A second submission is ignored.
+ *  - Written consent: a signed consent to the exact current text.
+ */
 export async function castVote(s: Session, motionId: string, choice: string, version: number) {
   if (!['yes', 'no', 'abstain', 'recuse'].includes(choice)) throw new Error('Invalid choice.');
   const db = getSupabaseAdmin();
   const { data: m } = await db.from('br_motions').select('*').eq('id', motionId).eq('org_id', s.org.id).maybeSingle();
   if (!m) throw new Error('Not available.');
+  if (m.restricted && !s.can.restricted) throw new Error('Not available.');
   if (m.status !== 'open') throw new Error('Voting on this motion is closed.');
-  if (m.version !== version) throw new Error('The motion text changed since you opened it. Read the current version and vote again.');
-  if (m.closes_at && new Date(m.closes_at) < new Date()) throw new Error('The voting window has ended.');
+  if (m.version !== version) throw new Error('The motion text changed since you opened it. Read the current version and respond again.');
+  if (m.closes_at && new Date(m.closes_at) < new Date() && !isMeetingMotion(m)) throw new Error('The voting window has ended.');
   const voters = await votingDirectors(s.org.id);
   if (!voters.some((v) => v.id === s.person.id)) throw new Error('Only voting directors in office can vote.');
-  if (m.restricted && !s.can.restricted) throw new Error('Not available.');
+  const now = new Date().toISOString();
+  let duplicate = false;
 
   if (m.method === 'secret_ballot') {
     if (choice === 'recuse') throw new Error('Recusals are recorded openly, not by secret ballot.');
+    if (isMeetingMotion(m)) {
+      const { data: mt } = await db.from('br_meetings').select('starts_at, status').eq('id', m.meeting_id).maybeSingle();
+      if (!meetingStarted(mt)) throw new Error('The secret ballot opens when the meeting starts. Directors vote during the meeting.');
+      const { data: a } = await db.from('br_attendance').select('present, left_at').eq('meeting_id', m.meeting_id).eq('person_id', s.person.id).maybeSingle();
+      if (!a?.present || a.left_at) throw new Error('Only directors marked present can vote in the meeting’s secret ballot. Ask the secretary to mark you present.');
+    }
     const { error } = await db.from('br_ballot_turnout').insert({ motion_id: m.id, motion_version: m.version, person_id: s.person.id });
-    if (error) throw new Error('You have already voted on this ballot.');
-    await db.from('br_ballots').insert({ motion_id: m.id, motion_version: m.version, choice });
+    if (error) duplicate = true; // already voted: ignore the repeat, never count it twice
+    else await db.from('br_ballots').insert({ motion_id: m.id, motion_version: m.version, choice });
   } else {
-    await db.from('br_votes').upsert({ motion_id: m.id, motion_version: m.version, person_id: s.person.id, choice, cast_at: new Date().toISOString() }, { onConflict: 'motion_id,motion_version,person_id' });
-    if (choice === 'recuse') await db.from('br_recusals').upsert({ motion_id: m.id, person_id: s.person.id, reason: 'Recused when voting' });
+    const { data: prev } = await db.from('br_votes').select('choice, confirmed_at').eq('motion_id', m.id).eq('motion_version', m.version).eq('person_id', s.person.id).maybeSingle();
+    if (prev?.confirmed_at && m.method !== 'written_consent') throw new Error('Your vote was already confirmed at the meeting.');
+    if (prev?.choice === choice) duplicate = true;
+    else if (m.method === 'written_consent') {
+      await db.from('br_votes').upsert({ motion_id: m.id, motion_version: m.version, person_id: s.person.id, choice, cast_at: now, confirmed_at: now, signed_text: m.body }, { onConflict: 'motion_id,motion_version,person_id' });
+    } else {
+      await db.from('br_votes').upsert({ motion_id: m.id, motion_version: m.version, person_id: s.person.id, choice, cast_at: now, advance_choice: choice, advance_at: now, confirmed_at: null }, { onConflict: 'motion_id,motion_version,person_id' });
+    }
+    if (choice === 'recuse') await db.from('br_recusals').upsert({ motion_id: m.id, person_id: s.person.id, reason: 'Recused when responding' });
   }
-  // Only written consent closes itself (the moment it is unanimous, or once anyone declines).
-  // A vote tied to a meeting is decided at the meeting: the chair records the result there.
   const ev = await evaluateMotion(m, false);
-  if (m.method === 'written_consent' && (ev.result.outcome === 'carried' || (ev.result.outcome === 'failed' && !ev.result.canStillPass))) await closeMotion(s, m.id, false);
-  return ev;
+  // Only written consent closes itself (the moment it is unanimous, or once anyone declines).
+  // A vote tied to a meeting is decided at the meeting: the secretary records the result there.
+  if (m.method === 'written_consent' && !legalReviewMissing(ev.pf, m.params) && (ev.result.outcome === 'carried' || (ev.result.outcome === 'failed' && !ev.result.canStillPass))) await closeMotion(s, m.id, false);
+  return { ...ev, duplicate, advance: isMeetingMotion(m) && m.method !== 'secret_ballot' };
 }
 
-export async function closeMotion(s: Session, motionId: string, force = true) {
+/**
+ * Record the outcome. Meeting motions: only after the meeting starts, and roll-call outcomes
+ * only through recordRoomVote (each vote confirmed on the final text). A recorded legal review is
+ * required first where preflight asks for one (discipline, competing amendment provisions).
+ */
+export async function closeMotion(s: Session, motionId: string, force = true, opts: { fromRoom?: boolean } = {}) {
   const db = getSupabaseAdmin();
   const { data: m } = await db.from('br_motions').select('*').eq('id', motionId).eq('org_id', s.org.id).maybeSingle();
   if (!m || m.status !== 'open') return null;
-  if (m.meeting_id && m.method !== 'written_consent') {
-    const { data: mt } = await db.from('br_meetings').select('starts_at').eq('id', m.meeting_id).maybeSingle();
-    if (mt && new Date(mt.starts_at).getTime() > Date.now()) throw new Error('This motion is decided at its meeting. Record the result once the meeting has started and attendance is taken.');
+  const { data: mt } = m.meeting_id ? await db.from('br_meetings').select('starts_at, status').eq('id', m.meeting_id).maybeSingle() : { data: null };
+  const gate = canRecordOutcome(m, mt);
+  if (!gate.ok && isMeetingMotion(m)) throw new Error(gate.reason!);
+  if (isMeetingMotion(m) && m.method !== 'secret_ballot' && !opts.fromRoom) {
+    throw new Error('Record the vote taken at the meeting: confirm each present director’s vote on the final text. Advance indications don’t decide the motion.');
   }
   const ev = await evaluateMotion(m, true);
+  const lr = legalReviewMissing(ev.pf, m.params);
+  if (lr) throw new Error(lr);
+  if (ev.result.outcome === 'review_required') throw new Error(`This needs review before a binding result can be recorded. ${ev.result.notes.join(' ')}`);
   const status = ev.result.outcome === 'carried' ? 'carried' : ev.result.outcome === 'no_quorum' ? 'disputed' : 'failed';
-  const result = {
-    outcome: ev.result.outcome, tally: ev.tally, requiredYes: ev.result.requiredYes, inOffice: ev.voters.length, present: ev.present,
-    notes: ev.result.notes, closedBy: force ? s.person.name : 'ClubMode, automatically, when the written consent was complete',
-    names: m.method === 'secret_ballot' ? null : Object.fromEntries(ev.voters.map((v) => [v.name, ev.choices.get(v.id) ?? 'no response'])),
+  const nameOf = new Map(ev.voters.map((v) => [v.id, v.name]));
+  const result: Record<string, any> = {
+    outcome: ev.result.outcome, tally: ev.tally, requiredYes: ev.result.requiredYes, inOffice: ev.voters.length, present: ev.present, presentAtStart: ev.presentAtStart,
+    notes: ev.result.notes, closedBy: force ? s.person.name : 'ClubMode, automatically, when the written consent was complete', version: m.version,
+    names: m.method === 'secret_ballot' ? null : Object.fromEntries(ev.voters.map((v) => [v.name, ev.choices.get(v.id) ?? (m.method === 'written_consent' ? 'no consent' : 'no response')])),
+    legal_review: m.params?.legal_review ?? null,
   };
-  await db.from('br_motions').update({ status, result, decided_at: new Date().toISOString() }).eq('id', m.id);
+  const decidedAt = new Date().toISOString();
+  await db.from('br_motions').update({ status, result, decided_at: decidedAt }).eq('id', m.id);
+
+  // Written consent: file the consents, with the exact text each director signed, with the minutes.
+  let minutesId: string | null = null;
+  if (m.method === 'written_consent' && status === 'carried' && !m.restricted) {
+    const { data: sigs } = await db.from('br_votes').select('person_id, choice, cast_at, signed_text').eq('motion_id', m.id).eq('motion_version', m.version);
+    const lines = (sigs ?? []).map((g: any) => `- ${nameOf.get(g.person_id) ?? 'Director'}: consented ${new Date(g.cast_at).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/Los_Angeles' })} to version ${m.version}${g.signed_text && g.signed_text !== m.body ? ' (text differs from the final version; review)' : ''}`);
+    const body = `Action by unanimous written consent of the Board of Directors, without a meeting.\n\nResolution (version ${m.version}):\n${m.body}\n\nEvery director in office (${ev.voters.length}) consented in writing:\n${lines.join('\n')}\n\nThe written consents are filed with the minutes of the proceedings of the Board.`;
+    const { data: mins } = await db.from('br_minutes').insert({ org_id: m.org_id, meeting_id: null, meeting_date: decidedAt.slice(0, 10), title: `Action by written consent: ${m.title}`, body, status: 'approved', approved_at: decidedAt }).select('id').single();
+    minutesId = mins?.id ?? null;
+    if (minutesId) await db.from('br_motions').update({ result: { ...result, minutes_id: minutesId } }).eq('id', m.id);
+  }
+
   if (status === 'carried' || status === 'failed') {
     const { data: dec } = await db.from('br_decisions').insert({
-      org_id: m.org_id, title: m.title, resolution: m.body, decided_on: new Date().toISOString().slice(0, 10),
+      org_id: m.org_id, title: m.title, resolution: m.body, decided_on: decidedAt.slice(0, 10),
       status: status === 'carried' ? 'adopted' : 'defeated', motion_id: m.id, tally: ev.tally, amount_cents: m.amount_cents,
-      tags: [m.category], restricted: m.restricted, review_status: 'approved',
+      tags: [m.category], restricted: m.restricted || mustBeRestricted(m.category), review_status: 'approved', minutes_id: minutesId,
       rationale: m.params?.rationale ?? null,
     }).select('id').single();
     if (status === 'carried' && dec && m.params?.creates_action !== false) {
@@ -123,86 +241,174 @@ export async function closeMotion(s: Session, motionId: string, force = true) {
 }
 
 /**
- * A vote taken in the room, entered afterwards by the president or secretary. Works for a motion
- * already in Boardroom or one made from the floor (created here). By name (roll call / show of
- * hands) the record says how each director voted; a paper secret ballot records counts only.
- * Directors marked absent are recorded as not present at the meeting.
+ * A vote taken in the room, entered by the president or secretary once the meeting has started.
+ * Works for a motion already in Boardroom or one made from the floor (created here).
+ *  - Roll call / hands: every director is marked (vote, absent, or left before the vote) and each
+ *    vote is confirmed explicitly; advance indications only prefill the form.
+ *  - Paper secret ballot: totals only, with an attestation of who counted and how many ballots.
+ * Repeating the same submission (same request_id) returns the recorded result instead of failing.
  */
 export async function recordRoomVote(s: Session, b: any) {
   const db = getSupabaseAdmin();
   const voters = await votingDirectors(s.org.id);
-  const ids = new Set(voters.map((v) => v.id));
+  const ids = voters.map((v) => v.id);
+  const idSet = new Set(ids);
   let m: any;
   if (b.id) {
     ({ data: m } = await db.from('br_motions').select('*').eq('id', b.id).eq('org_id', s.org.id).maybeSingle());
     if (!m) throw new Error('Not available.');
-    if (!['draft', 'open'].includes(m.status)) throw new Error('This motion is already decided.');
+    if (m.restricted && !s.can.restricted) throw new Error('Not available.');
+    if (b.request_id && m.result?.request_id === b.request_id) return { id: m.id, status: m.status, result: m.result, duplicate: true };
+    if (!['draft', 'open'].includes(m.status)) throw new Error(m.status === 'withdrawn' ? 'This motion was withdrawn.' : 'This motion is already decided.');
     if (m.method === 'written_consent') throw new Error('Written consents are signed by each director in Boardroom, not recorded from a meeting.');
     if (!m.meeting_id) throw new Error('Link this motion to the meeting it was voted at first.');
   } else {
     if (!b.meeting_id) throw new Error('Pick the meeting where the vote was taken.');
     if (!String(b.title ?? '').trim() || !String(b.body ?? '').trim()) throw new Error('Give the motion a short name and the resolution as it was read.');
+    const category = b.category || 'general';
+    if (mustBeRestricted(category) || category === 'bylaw_amendment') throw new Error('Create this motion first (Propose a motion) and record the required legal review, then record the vote on it.');
+    const { data: prior } = b.request_id ? await db.from('br_motions').select('id, status, result').eq('org_id', s.org.id).eq('result->>request_id', String(b.request_id)).maybeSingle() : { data: null };
+    if (prior) return { id: prior.id, status: prior.status, result: prior.result, duplicate: true };
     const method = b.method === 'secret_ballot' ? 'secret_ballot' : 'roll_call';
     const amount = b.amount === '' || b.amount == null ? null : Math.round(Number(String(b.amount).replace(/[$,]/g, '')) * 100);
-    const pf = await preflightFor(s.org.id, { category: b.category || 'general', amount_cents: amount, params: {}, method });
+    const pf = await preflightFor(s.org.id, { category, amount_cents: amount, params: {}, method });
     const { data, error } = await db.from('br_motions').insert({
-      org_id: s.org.id, meeting_id: b.meeting_id, title: String(b.title).slice(0, 200), body: String(b.body).slice(0, 5000), category: b.category || 'general',
+      org_id: s.org.id, meeting_id: b.meeting_id, title: String(b.title).slice(0, 200), body: String(b.body).slice(0, 5000), category,
       amount_cents: amount, method, status: 'draft', preflight: pf, params: { from_floor: true }, restricted: !!b.restricted && s.can.restricted,
-      created_by: s.realPerson?.id ?? null, moved_by: ids.has(b.moved_by) ? b.moved_by : null, seconded_by: ids.has(b.seconded_by) ? b.seconded_by : null,
+      created_by: s.realPerson?.id ?? null, moved_by: idSet.has(b.moved_by) ? b.moved_by : null, seconded_by: idSet.has(b.seconded_by) ? b.seconded_by : null,
     }).select('*').single();
     if (error) throw error;
     await db.from('br_motion_versions').insert({ motion_id: data.id, version: 1, title: data.title, body: data.body, amount_cents: amount, created_by: s.realPerson?.id ?? null });
     m = data;
   }
-  const { data: mt } = await db.from('br_meetings').select('id, starts_at').eq('id', m.meeting_id).eq('org_id', s.org.id).maybeSingle();
+  const { data: mt } = await db.from('br_meetings').select('id, starts_at, status').eq('id', m.meeting_id).eq('org_id', s.org.id).maybeSingle();
   if (!mt) throw new Error('That meeting isn’t on this board’s calendar.');
-  if (new Date(mt.starts_at).getTime() > Date.now()) throw new Error('That meeting hasn’t started yet. Record the vote once it has been taken.');
+  const gate = canRecordOutcome(m, mt);
+  if (!gate.ok) throw new Error(gate.reason!);
+  const lr = legalReviewMissing(await preflightFor(s.org.id, m), m.params);
+  if (lr) throw new Error(lr);
 
   const choices: Record<string, string> = b.choices ?? {};
-  const OK = ['yes', 'no', 'abstain', 'recuse', 'absent'];
-  for (const [pid, c] of Object.entries(choices)) if (!ids.has(pid) || !OK.includes(c)) throw new Error('One of the votes isn’t for a voting director in office.');
-  // Attendance follows the record: absent = not present; anyone with a vote was present.
-  const att = voters.filter((v) => choices[v.id]).map((v) => ({ meeting_id: mt.id, person_id: v.id, present: choices[v.id] !== 'absent' }));
-  if (att.length) await db.from('br_attendance').upsert(att, { onConflict: 'meeting_id,person_id' });
-
-  if (m.status === 'draft') await db.from('br_motions').update({ status: 'open', opens_at: mt.starts_at }).eq('id', m.id);
-  if (m.method === 'secret_ballot') {
+  const secret = m.method === 'secret_ballot';
+  if (secret) {
+    // Paper ballot: attendance per director (present / absent / left) plus attested totals.
+    const att: Record<string, string> = b.attendance ?? {};
+    const missing = ids.filter((id) => !['present', 'absent', 'left'].includes(att[id]));
+    if (missing.length) throw new Error('Mark every director present, absent or left before the vote.');
     const n = (k: string) => Math.max(0, Math.min(500, Math.round(Number(b.counts?.[k]) || 0)));
-    const rows = [...Array(n('yes')).fill('yes'), ...Array(n('no')).fill('no'), ...Array(n('abstain')).fill('abstain')].map((choice) => ({ motion_id: m.id, motion_version: m.version, choice }));
-    if (!rows.length) throw new Error('Enter the ballot counts.');
+    const counts = { yes: n('yes'), no: n('no'), abstain: n('abstain') };
+    const atVote = ids.filter((id) => att[id] === 'present').length;
+    const errs = validatePaperAttestation(counts, b.attestation, atVote);
+    if (errs.length) throw new Error(errs.join(' '));
+    await saveAttendance(s, mt.id, Object.fromEntries(ids.map((id) => [id, att[id] === 'present' ? 'yes' : att[id]])));
+    if (m.status === 'draft') await db.from('br_motions').update({ status: 'open', opens_at: mt.starts_at }).eq('id', m.id);
+    const rows = [...Array(counts.yes).fill('yes'), ...Array(counts.no).fill('no'), ...Array(counts.abstain).fill('abstain')].map((choice) => ({ motion_id: m.id, motion_version: m.version, choice }));
     await db.from('br_ballots').delete().eq('motion_id', m.id).eq('motion_version', m.version);
+    await db.from('br_ballot_turnout').delete().eq('motion_id', m.id).eq('motion_version', m.version);
     await db.from('br_ballots').insert(rows);
   } else {
-    const rows = Object.entries(choices).filter(([, c]) => c !== 'absent').map(([pid, choice]) => ({ motion_id: m.id, motion_version: m.version, person_id: pid, choice, cast_at: mt.starts_at, recorded_by: s.realPerson?.id ?? null }));
-    if (!rows.length) throw new Error('Record at least one director’s vote.');
+    const errs = validateRoomRecord({ voterIds: ids, choices, confirmed: b.confirmed, version: b.id ? b.version : null, currentVersion: m.version });
+    if (errs.length) throw new Error(errs.join(' '));
+    await saveAttendance(s, mt.id, choices);
+    if (m.status === 'draft') await db.from('br_motions').update({ status: 'open', opens_at: mt.starts_at }).eq('id', m.id);
+    // Keep each director's advance indication as history next to the confirmed vote.
+    const { data: prev } = await db.from('br_votes').select('person_id, advance_choice, advance_at, choice, confirmed_at').eq('motion_id', m.id).eq('motion_version', m.version);
+    const prevBy = new Map((prev ?? []).map((p: any) => [p.person_id, p]));
+    const now = new Date().toISOString();
+    const rows = Object.entries(choices).filter(([, c]) => ['yes', 'no', 'abstain', 'recuse'].includes(c)).map(([pid, choice]) => {
+      const p: any = prevBy.get(pid);
+      return { motion_id: m.id, motion_version: m.version, person_id: pid, choice, cast_at: now, recorded_by: s.realPerson?.id ?? null, confirmed_at: now, confirmed_by: s.realPerson?.id ?? null, advance_choice: p?.advance_choice ?? (p && !p.confirmed_at ? p.choice : null), advance_at: p?.advance_at ?? null };
+    });
     // The room's vote is the vote: it replaces anything clicked online for this version.
     await db.from('br_votes').delete().eq('motion_id', m.id).eq('motion_version', m.version);
     await db.from('br_votes').insert(rows);
     for (const r of rows.filter((r) => r.choice === 'recuse')) await db.from('br_recusals').upsert({ motion_id: m.id, person_id: r.person_id, reason: 'Recused at the meeting' });
   }
-  const r = await closeMotion(s, m.id, true);
-  if (r) await db.from('br_motions').update({ result: { ...r.result, closedBy: `${s.person.name}, from the vote taken at the meeting`, recordedFromMeeting: true } }).eq('id', m.id);
-  return { id: m.id, ...(r ?? {}) };
+  const r = await closeMotion(s, m.id, true, { fromRoom: true });
+  const extra: Record<string, any> = { closedBy: `${s.person.name}, from the vote taken at the meeting`, recordedFromMeeting: true, request_id: b.request_id ?? null };
+  if (secret) extra.paper = { counted_by: String(b.attestation.counted_by).slice(0, 200), total_ballots: Number(b.attestation.total_ballots), attested_by: s.person.name, attested_at: new Date().toISOString() };
+  else extra.attendance = roomAttendance(choices);
+  if (r) await db.from('br_motions').update({ result: { ...r.result, ...extra } }).eq('id', m.id);
+  return { id: m.id, ...(r ?? {}), result: r ? { ...r.result, ...extra } : undefined };
 }
 
-/** Email the directors who haven't voted. Demo personas are never emailed. */
+/** Attendance from a room record: yes/no/abstain/recuse = present; left = present at the start, left before the vote. */
+async function saveAttendance(s: Session, meetingId: string, choices: Record<string, string>) {
+  const now = new Date().toISOString();
+  const rows = Object.entries(choices).map(([pid, c]) => ({ meeting_id: meetingId, person_id: pid, present: c !== 'absent', left_at: c === 'left' ? now : null, marked_at: now, marked_by: s.realPerson?.id ?? null }));
+  if (rows.length) await getSupabaseAdmin().from('br_attendance').upsert(rows, { onConflict: 'meeting_id,person_id' });
+}
+
+/**
+ * Record the review a binding outcome needs (discipline procedure; competing amendment provisions).
+ * Stored on the motion, audited, and copied into the recorded result.
+ */
+export async function recordLegalReview(s: Session, b: any) {
+  const db = getSupabaseAdmin();
+  const { data: m } = await db.from('br_motions').select('*').eq('id', b.id).eq('org_id', s.org.id).maybeSingle();
+  if (!m || (m.restricted && !s.can.restricted)) throw new Error('Not available.');
+  if (!['draft', 'open'].includes(m.status)) throw new Error('This motion is already decided.');
+  const pf = await preflightFor(s.org.id, m);
+  if (!pf.legalReview) throw new Error('This motion doesn’t need a legal review.');
+  const notes: Record<string, string> = {};
+  for (const c of pf.legalReview.checklist) notes[c.key] = String(b.notes?.[c.key] ?? '').trim().slice(0, 2000);
+  const missing = pf.legalReview.checklist.filter((c) => !notes[c.key]);
+  if (missing.length) throw new Error(`Fill in: ${missing.map((c) => c.label.split(':')[0]).join(', ')}.`);
+  let provision_key: string | null = null;
+  if (pf.legalReview.kind === 'bylaw_amendment') {
+    provision_key = String(b.provision_key ?? '');
+    if (!pf.competing?.some((c) => c.key === provision_key)) throw new Error('Pick the provision that governs this amendment.');
+  }
+  const review: LegalReview = { by: s.person.name, at: new Date().toISOString(), notes, provision_key, counsel: String(b.counsel ?? '').trim().slice(0, 200) || null };
+  await db.from('br_motions').update({ params: { ...(m.params ?? {}), legal_review: review } }).eq('id', m.id);
+  return review;
+}
+
+/** "Ready to decide?" for a motion, from the record. Board-packet code can call this too. */
+export async function readinessFor(orgId: string, motion: { id?: string; title: string; body: string; category: string; amount_cents: number | null; params?: any }, opts: { evidence?: ReadinessEvidence[] | null } = {}): Promise<Readiness> {
+  const db = getSupabaseAdmin();
+  const [{ data: decisions }, { data: reserve }, { data: roles }, papers] = await Promise.all([
+    db.from('br_decisions').select('id, title, resolution, decided_on, status, tally, source_excerpt, tags, amount_cents').eq('org_id', orgId).eq('review_status', 'approved').eq('restricted', false).order('decided_on', { ascending: false }).limit(200),
+    db.from('br_reserve_settings').select('reserve_cents, committed_cents, floor_cents').eq('org_id', orgId).maybeSingle(),
+    db.from('br_roles').select('role, term_start, term_end, br_people(name)').eq('org_id', orgId).in('role', ['gm', 'treasurer', 'secretary']),
+    // Papers attached to this motion (board packet). If the table isn't there yet, nothing is confirmed.
+    motion.id ? Promise.resolve(db.from('br_attachments').select('kind, title, url').eq('org_id', orgId).eq('motion_id', motion.id).eq('restricted', false)).then((r) => (r.error ? null : r.data), () => null) : Promise.resolve(null),
+  ]);
+  const today = new Date().toISOString().slice(0, 10);
+  const nameFor = (role: string) => ((roles ?? []) as any[]).find((r) => r.role === role && r.term_start <= today && (!r.term_end || r.term_end >= today))?.br_people?.name ?? null;
+  const fromTable = (papers as any[] | null)?.map((p) => ({ title: p.title, kind: p.kind, href: p.url })) ?? null;
+  const fromParams = (motion.params?.attachments as ReadinessEvidence[] | undefined) ?? null;
+  const attached = fromTable || fromParams ? [...(fromTable ?? []), ...(fromParams ?? [])] : null;
+  const evidence = opts.evidence !== undefined ? (opts.evidence == null && attached == null ? null : [...(opts.evidence ?? []), ...(attached ?? [])]) : attached;
+  return motionReadiness({
+    motion, decisions: (decisions ?? []) as any, evidence,
+    reserve: reserve ? { reserve_cents: Number(reserve.reserve_cents), committed_cents: Number(reserve.committed_cents), floor_cents: Number(reserve.floor_cents) } : null,
+    people: { gm: nameFor('gm'), treasurer: nameFor('treasurer'), secretary: nameFor('secretary') },
+  });
+}
+
+/** Email the directors who haven't responded. Demo personas are never emailed. */
 export async function nudgeNonVoters(s: Session, motionId: string) {
   const db = getSupabaseAdmin();
   const { data: m } = await db.from('br_motions').select('*').eq('id', motionId).eq('org_id', s.org.id).maybeSingle();
   if (!m || m.status !== 'open') throw new Error('Only open motions can be nudged.');
   const ev = await evaluateMotion(m);
-  const waiting = ev.voters.filter((v) => !ev.voted.has(v.id));
+  const t = await tallyFor(m.id, m.version, m.method);
+  const waiting = ev.voters.filter((v) => !t.voted.has(v.id));
+  const consent = m.method === 'written_consent';
   let sent = 0, skipped = 0;
   for (const p of waiting) {
     const demo = p.is_demo_persona || /@example\.(com|org)$/.test(p.email);
     let ok = false;
     if (!demo) {
       const link = `${APP_URL}/boardroom/app/motions/${m.id}`;
+      const ask = consent ? 'Your written consent is needed' : 'Your advance indication is requested';
+      const what = consent ? 'is acting by written consent on' : 'will decide at its meeting';
       const r = await sendBilledEmail(null, {
         to: p.email, platformPaid: true, operational: true, fromName: `${s.org.name} Board`,
-        subject: `Your vote is needed: ${m.title}`,
-        html: `<div style="font-family:system-ui,sans-serif;font-size:15px;color:#111;line-height:1.5"><p>Hi ${p.name.split(' ')[0]},</p><p>The board is voting on <b>${escapeHtml(m.title)}</b>${m.closes_at ? ` and voting closes ${new Date(m.closes_at).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/Los_Angeles' })}` : ''}. You haven't voted yet.</p><p><a href="${link}" style="background:#0f172a;color:#fff;padding:10px 16px;border-radius:8px;text-decoration:none">Read the motion and vote</a></p><p style="color:#666;font-size:13px">Opening this link doesn't cast a vote. You'll sign in and confirm your vote on the motion page.</p></div>`,
-        text: `The board is voting on "${m.title}". You haven't voted yet. Read the motion and vote: ${link}\nOpening the link doesn't cast a vote.`,
+        subject: `${ask}: ${m.title}`,
+        html: `<div style="font-family:system-ui,sans-serif;font-size:15px;color:#111;line-height:1.5"><p>Hi ${p.name.split(' ')[0]},</p><p>The board ${what} <b>${escapeHtml(m.title)}</b>${consent && m.closes_at ? `, and consents are due ${new Date(m.closes_at).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/Los_Angeles' })}` : ''}. You haven't responded yet.${consent ? '' : ' An advance indication isn’t a vote: the vote is taken at the meeting.'}</p><p><a href="${link}" style="background:#0f172a;color:#fff;padding:10px 16px;border-radius:8px;text-decoration:none">Read the motion</a></p><p style="color:#666;font-size:13px">Opening this link doesn't record anything. You'll sign in and confirm on the motion page.</p></div>`,
+        text: `The board ${what} "${m.title}". You haven't responded yet. Read the motion: ${link}\nOpening the link doesn't record anything.`,
       });
       ok = r.sent;
     }

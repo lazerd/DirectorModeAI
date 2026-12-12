@@ -1,4 +1,3 @@
-import { existsSync, readFileSync } from 'fs';
 import { describe, expect, test } from 'vitest';
 import { evaluateVote } from './rules';
 import { runPreflight } from './preflight';
@@ -7,7 +6,8 @@ import { computeMetrics, briefInsights, type Line } from './finance';
 import { guessCategory } from './usfrc';
 import { parseSections } from './sections';
 import { verifyQuotes } from './quotes';
-import { SH_RULES } from './demo/sleepyHollowRules';
+import { DEMO_RULES } from './demo/oakValleyRules';
+import { OAK_VALLEY_BYLAWS } from './demo/oakValleyBylaws';
 
 const T = (yes: number, no = 0, abstain = 0, recuse = 0) => ({ yes, no, abstain, recuse });
 
@@ -43,33 +43,34 @@ describe('voting engine (acceptance cases 19, 20, 18)', () => {
   });
 });
 
-describe('preflight against Sleepy Hollow rules', () => {
+describe('preflight against the demo club rules', () => {
   test('a 7% dues increase needs the members', () => {
-    const p = runPreflight({ category: 'dues_change', dues_pct: 7, method: 'roll_call', inOffice: 9 }, SH_RULES);
+    const p = runPreflight({ category: 'dues_change', dues_pct: 7, method: 'roll_call', inOffice: 9 }, DEMO_RULES);
     expect(p.route).toBe('multiple_steps');
     expect(p.steps.join(' ')).toMatch(/members/i);
   });
   test('a 4% dues increase is a board decision', () => {
-    const p = runPreflight({ category: 'dues_change', dues_pct: 4, method: 'roll_call', inOffice: 9 }, SH_RULES);
+    const p = runPreflight({ category: 'dues_change', dues_pct: 4, method: 'roll_call', inOffice: 9 }, DEMO_RULES);
     expect(p.route).toBe('board_meeting');
     expect(p.status).toBe('eligible');
   });
-  test('bylaw amendment flags the two conflicting provisions and uses 2/3 of the entire board', () => {
-    const p = runPreflight({ category: 'bylaw_amendment', method: 'roll_call', inOffice: 9 }, SH_RULES);
+  test('bylaw amendment flags the two conflicting provisions and does not pick one', () => {
+    const p = runPreflight({ category: 'bylaw_amendment', method: 'roll_call', inOffice: 9 }, DEMO_RULES);
     expect(p.status).toBe('conflicting_rules');
-    expect(p.threshold).toBe('2/3 of the entire board');
+    expect(p.thresholdRule).toBeNull();
+    expect(p.competing?.map((c) => c.thresholdText)).toEqual(['2/3 of the entire board', 'a majority of the directors in office']);
   });
   test('written consent always means unanimous', () => {
-    const p = runPreflight({ category: 'spend', amount_cents: 12_000_000, method: 'written_consent', inOffice: 9 }, SH_RULES);
+    const p = runPreflight({ category: 'spend', amount_cents: 12_000_000, method: 'written_consent', inOffice: 9 }, DEMO_RULES);
     expect(p.threshold).toMatch(/every director/);
     expect(p.route).toBe('written_consent');
   });
   test('assessment is a two-step board then members action', () => {
-    const p = runPreflight({ category: 'assessment', amount_cents: 3_000_000, method: 'roll_call', inOffice: 9 }, SH_RULES);
+    const p = runPreflight({ category: 'assessment', amount_cents: 3_000_000, method: 'roll_call', inOffice: 9 }, DEMO_RULES);
     expect(p.route).toBe('multiple_steps');
   });
   test('secret ballot is refused for ordinary decisions', () => {
-    const p = runPreflight({ category: 'general', method: 'secret_ballot', inOffice: 9 }, SH_RULES);
+    const p = runPreflight({ category: 'general', method: 'secret_ballot', inOffice: 9 }, DEMO_RULES);
     expect(p.methodOk).toBe(false);
   });
 });
@@ -146,15 +147,24 @@ describe('quotes are verbatim', () => {
   });
 });
 
-const SH = 'C:/Users/darri/OneDrive/Documents/Sleepy Hollow Bylaws/Bylaws_Approved_2020-11-17.txt';
-describe.runIf(existsSync(SH))('Sleepy Hollow bylaws', () => {
-  const sections = parseSections(readFileSync(SH, 'utf8'));
+describe('demo club sample bylaws (fictional Oak Valley)', () => {
+  const sections = parseSections(OAK_VALLEY_BYLAWS);
   test('parses into citable sections', () => {
-    expect(sections.length).toBeGreaterThan(50);
-    expect(sections.some((s) => s.ref === 'Board of Directors › Meetings')).toBe(true);
+    expect(sections.length).toBeGreaterThanOrEqual(40);
+    expect(sections.length).toBeLessThanOrEqual(65);
+    expect(sections.some((s) => s.ref === 'Article VI – Board of Directors › Section 6.10 Quorum')).toBe(true);
+    expect(new Set(sections.map((s) => s.ref)).size).toBe(sections.length);
+  });
+  test('says it is a 501(c)(7) club and never names the real club it replaced', () => {
+    expect(OAK_VALLEY_BYLAWS).toMatch(/501\(c\)\(7\)/);
+    expect(OAK_VALLEY_BYLAWS).not.toMatch(/501\(c\)\(6\)|hollow|proprietary/i);
+  });
+  test('keeps both amendment provisions so the conflict check has something to find', () => {
+    const amend = DEMO_RULES.filter((r) => r.key.startsWith('bylaw_amendment_') && r.route === 'board_meeting');
+    expect(amend.map((r) => r.section_ref)).toEqual(expect.arrayContaining([expect.stringContaining('12.1'), expect.stringContaining('13.2')]));
   });
   test('every rule quote appears verbatim in the section it cites', () => {
-    for (const r of SH_RULES) {
+    for (const r of DEMO_RULES) {
       const s = sections.find((x) => x.ref === r.section_ref);
       expect(s, r.key).toBeTruthy();
       const v = verifyQuotes([{ source_id: 'x', quote: r.quote! }], [{ id: 'x', text: s!.body }]);

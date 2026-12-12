@@ -42,7 +42,7 @@ export default async function Governance({ searchParams }: { searchParams: { s?:
             <div className="max-h-[560px] space-y-3 overflow-y-auto pr-1">
               {[...groups.entries()].map(([g, xs]) => (
                 <div key={g}>
-                  <p className="text-[11px] font-semibold uppercase tracking-wide text-[#B08D57]">{g}</p>
+                  <p className="text-[11px] font-semibold text-[#B08D57]">{g}</p>
                   <ul>{xs.map((x) => <li key={x.id}><a href={`?s=${x.id}${q ? `&q=${encodeURIComponent(q)}` : ''}`} className={`block rounded px-2 py-1 text-sm ${sel?.id === x.id ? 'bg-[#F3EAD9] font-semibold' : 'hover:bg-[#FBF9F5]'}`}>{x.heading}</a></li>)}</ul>
                 </div>
               ))}

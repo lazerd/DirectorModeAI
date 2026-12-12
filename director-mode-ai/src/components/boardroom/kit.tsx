@@ -21,13 +21,13 @@ const TONES: Record<string, string> = {
   red: 'bg-[#F8E6E1] text-[#8E3A28] ring-1 ring-[#EFCFC6]', gray: 'bg-[#F1EEE8] text-[#5C5A55] ring-1 ring-[#E4DFD5]', blue: 'bg-[#E6EEF6] text-[#27486B] ring-1 ring-[#CFDDEB]', amber: 'bg-[#FBF0D9] text-[#8A5A00] ring-1 ring-[#F1DDB0]',
 };
 export function Badge({ children, tone = 'gray' }: { children: ReactNode; tone?: keyof typeof TONES | string }) {
-  return <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide ${TONES[tone] ?? TONES.gray}`}>{children}</span>;
+  return <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold ${TONES[tone] ?? TONES.gray}`}>{children}</span>;
 }
 
 export function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
   return (
     <label className="block">
-      <span className="mb-1 block text-xs font-semibold uppercase tracking-wide text-[#6B675F]">{label}</span>
+      <span className="mb-1 block text-xs font-semibold text-[#6B675F]">{label}</span>
       {children}
       {hint && <span className="mt-1 block text-xs text-[#8A857B]">{hint}</span>}
     </label>
@@ -90,7 +90,7 @@ export function PageHead({ eyebrow, title, children }: { eyebrow?: string; title
   return (
     <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
       <div>
-        {eyebrow && <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#B08D57]">{eyebrow}</p>}
+        {eyebrow && <p className="text-xs font-semibold text-[#B08D57]">{eyebrow}</p>}
         <h1 className="font-br-serif text-3xl font-semibold text-[#0B1B2B]">{title}</h1>
       </div>
       {children && <div className="flex flex-wrap gap-2">{children}</div>}

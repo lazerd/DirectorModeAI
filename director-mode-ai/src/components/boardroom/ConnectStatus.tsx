@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { act } from './ui';
+import { CONNECTOR_MODES, type ConnectorMode } from '@/lib/boardroom/boundary';
 
 /**
  * "Did it work?" A director who just added the connector sees it flip to Connected the moment their
@@ -19,7 +20,7 @@ export function ConnectStatus({ initialAt, initialClient, demo }: { initialAt: s
     const stop = setTimeout(() => setWatching(false), 10 * 60_000);
     return () => { clearInterval(t); clearTimeout(stop); };
   }, [watching, at]);
-  if (demo) return <p className="text-sm text-[#5C5A55]">On the demo board the connector answers as the demo club. On your own club’s Boardroom this box shows when your assistant is connected.</p>;
+  if (demo) return <p className="text-sm text-[#5C5A55]">On the sample club the connector answers as the sample club. On your own club’s Boardroom this box turns green when your assistant is connected.</p>;
   if (at) {
     return (
       <div className="flex flex-wrap items-center gap-3">
@@ -34,6 +35,41 @@ export function ConnectStatus({ initialAt, initialClient, demo }: { initialAt: s
       {watching
         ? <p className="text-sm text-[#5C5A55]">Watching for it… finish the steps below, then ask your assistant any question about the club. This turns green when it reaches us.</p>
         : <button onClick={() => setWatching(true)} className="text-sm font-semibold text-[#7A5C2E] underline">I’m connecting now: tell me when it works</button>}
+    </div>
+  );
+}
+
+/**
+ * The club's choice of how much a director's personal AI may read. The president, secretary or an
+ * administrator changes it; everyone else sees what was chosen.
+ */
+export function ConnectorSetting({ initial, canEdit, demo }: { initial: ConnectorMode; canEdit: boolean; demo: boolean }) {
+  const [mode, setMode] = useState<ConnectorMode>(initial);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  async function choose(m: ConnectorMode) {
+    if (!canEdit || demo || m === mode) return;
+    setBusy(true); setMsg(null);
+    try { await act('ai_connector_set', { mode: m }); setMode(m); setMsg('Saved. It applies to everyone’s connector right away.'); }
+    catch (e: any) { setMsg(e.message); }
+    finally { setBusy(false); }
+  }
+  return (
+    <div>
+      <fieldset disabled={!canEdit || demo || busy} className="space-y-2">
+        <legend className="sr-only">How much may a director’s personal AI read?</legend>
+        {CONNECTOR_MODES.map((m) => (
+          <label key={m.key} className={`flex cursor-pointer gap-3 rounded-lg border px-4 py-3 ${mode === m.key ? 'border-[#B08D57] bg-[#FBF6EC]' : 'border-[#E4DDD0]'} ${!canEdit || demo ? 'cursor-default' : ''}`}>
+            <input type="radio" name="ai_connector" className="mt-1" checked={mode === m.key} onChange={() => choose(m.key)} />
+            <span><span className="block text-sm font-semibold">{m.title}</span><span className="block text-sm text-[#5C5A55]">{m.detail}</span></span>
+          </label>
+        ))}
+      </fieldset>
+      <p className="mt-3 text-xs text-[#7A766C]">
+        {demo ? 'The sample club shows the widest setting so you can try everything.' : canEdit ? 'Only the president, secretary or an administrator can change this.' : 'The president, secretary or an administrator chooses this for the club.'}
+        {' '}Whatever the setting, executive-session records, draft minutes, unapproved financials and how anyone voted are never shared with any AI.
+      </p>
+      {msg && <p className="mt-2 text-sm text-[#5C5A55]">{msg}</p>}
     </div>
   );
 }

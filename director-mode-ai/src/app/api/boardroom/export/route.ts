@@ -1,11 +1,17 @@
 import { NextResponse } from 'next/server';
 import { getSession } from '@/lib/boardroom/access';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
+import { SAMPLE_LABEL } from '@/lib/boardroom/demo/sample';
+import { groupInForce, replacedChain, type Dec } from '@/lib/boardroom/inForce';
 
 /**
  * "Your board's records are yours. Export anytime." Everything the club has put into Boardroom, as one
  * JSON file, for the president, secretary or an administrator. Secret ballots stay unlinked from voters
  * in the export exactly as they are in the database.
+ *
+ * Executive-session (restricted) agenda items, motions, decisions and papers, and everything hanging off
+ * them, are included only for people allowed to see executive session. Calendar-feed tokens never leave.
+ * ?format=csv&table=decisions returns one table as CSV (no zip library in the app, so one table per file).
  */
 export const dynamic = 'force-dynamic';
 export const maxDuration = 120;
@@ -13,7 +19,7 @@ export const maxDuration = 120;
 const TABLES = [
   'br_people', 'br_roles', 'br_documents', 'br_doc_versions', 'br_sections', 'br_rules', 'br_meetings', 'br_agenda_items',
   'br_minutes', 'br_motions', 'br_decisions', 'br_action_items', 'br_conflicts', 'br_polls', 'br_fin_periods', 'br_fin_lines',
-  'br_briefs', 'br_components', 'br_objectives', 'br_reserve_settings', 'br_audit',
+  'br_briefs', 'br_components', 'br_objectives', 'br_reserve_settings', 'br_attachments', 'br_audit',
 ];
 /** Child tables with no org_id: fetched through their parent's ids. */
 const CHILDREN: [string, string, string][] = [
@@ -22,13 +28,42 @@ const CHILDREN: [string, string, string][] = [
   ['br_poll_answers', 'poll_id', 'polls'], ['br_poll_turnout', 'poll_id', 'polls'],
 ];
 
-export async function GET() {
+/** What each part of the file holds, so a successor (or their lawyer) can read it without ClubMode. */
+const GUIDE: Record<string, string> = {
+  people: 'Everyone who has been on the board, the GM and committee members.', roles: 'Who held which office or seat, with term start and end dates.',
+  documents: 'Governing documents (bylaws, rules, policies).', doc_versions: 'Every version of each governing document, with the full text and adoption dates.',
+  sections: 'Each document version split into numbered sections.', rules: 'Voting, quorum and approval rules the board verified, with the exact quoted text.',
+  meetings: 'Board meetings.', agenda_items: 'Agenda items for each meeting.', attendance: 'Who was present at each meeting.',
+  minutes: 'Minutes, draft and approved, with version numbers.', motions: 'Motions, including the final result and vote counts (result).',
+  motion_versions: 'Every version of each motion’s text.', votes: 'Votes by name (roll call, written consent).',
+  ballots: 'Secret-ballot choices, deliberately not linked to voters.', ballot_turnout: 'Who returned a secret ballot (not how they voted).',
+  recusals: 'Directors who stepped aside from a vote.', decisions: 'The decision log. superseded_by points to the decision that replaced it.',
+  decisions_in_force: 'Derived: the decisions in force today by topic, with the chain each one replaced.',
+  action_items: 'Assignments from decisions, with owners, due dates and status.', conflicts: 'Annual conflict-of-interest disclosures.',
+  polls: 'Temperature checks (non-binding).', poll_answers: 'Temperature-check answers.', poll_turnout: 'Who answered a temperature check.',
+  fin_periods: 'Financial reporting periods.', fin_lines: 'Financial statement lines for each period.', briefs: 'Treasurer’s Briefs.',
+  components: 'Reserve study components.', reserve_settings: 'Reserve balance, floor and contribution settings.', objectives: 'Strategic plan objectives.',
+  attachments: 'Board packet papers (bids, recommendations, funding plans).', audit: 'Audit trail of changes made in Boardroom.',
+};
+
+function csv(rows: any[]): string {
+  const cols = Array.from(rows.reduce((set: Set<string>, r) => { Object.keys(r ?? {}).forEach((k) => set.add(k)); return set; }, new Set<string>())).filter((c) => c !== 'tsv'); // search index, not data
+  const cell = (v: unknown) => {
+    const t = v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
+    return /[",\r\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+  };
+  return '\uFEFF' + [cols.join(','), ...rows.map((r) => cols.map((c) => cell(r?.[c])).join(','))].join('\r\n');
+}
+
+export async function GET(req: Request) {
   const s = await getSession();
   if (!s) return NextResponse.json({ error: 'Sign in first.' }, { status: 401 });
-  if (!s.can.manage || s.org.is_demo) return NextResponse.json({ error: 'Only the president, secretary or an administrator can export the board’s records.' }, { status: 403 });
+  if (!s.can.manage) return NextResponse.json({ error: 'Only the president, secretary or an administrator can export the board’s records.' }, { status: 403 });
   const db = getSupabaseAdmin();
-  const out: Record<string, unknown> = { club: s.org, exported_at: new Date().toISOString(), exported_by: s.email };
+  // A demo board's export says so up front, and leaves out visitors (guest accounts) and the audit trail.
+  const out: Record<string, unknown> = { ...(s.org.is_demo ? { sample: `${s.org.settings?.sample_label ?? SAMPLE_LABEL}. Oak Valley is a fictional club made up for the Boardroom demo.` } : {}), club: s.org, exported_at: new Date().toISOString(), exported_by: s.org.is_demo ? 'demo visitor' : s.email };
   for (const t of TABLES) {
+    if (s.org.is_demo && t === 'br_audit') continue;
     const rows: unknown[] = [];
     for (let from = 0; ; from += 1000) {
       const { data, error } = await db.from(t).select('*').eq('org_id', s.org.id).range(from, from + 999);
@@ -38,6 +73,24 @@ export async function GET() {
     }
     out[t.replace(/^br_/, '')] = rows;
   }
+  if (s.org.is_demo) {
+    const personas = ((out.people as any[]) ?? []).filter((p) => p.is_demo_persona);
+    const ids = new Set(personas.map((p) => p.id));
+    out.people = personas;
+    out.roles = ((out.roles as any[]) ?? []).filter((r) => ids.has(r.person_id));
+  }
+  // Executive session stays with the people allowed to see it.
+  if (!s.can.restricted) {
+    const hidden = new Set<string>();
+    for (const k of ['agenda_items', 'motions', 'decisions', 'attachments']) {
+      out[k] = ((out[k] as any[]) ?? []).filter((r) => (r.restricted ? (hidden.add(r.id), false) : true));
+    }
+    out.action_items = ((out.action_items as any[]) ?? []).filter((a) => !hidden.has(a.decision_id));
+    out.attachments = ((out.attachments as any[]) ?? []).filter((a) => !hidden.has(a.motion_id) && !hidden.has(a.agenda_item_id));
+    out.decisions = ((out.decisions as any[]) ?? []).map((d) => (hidden.has(d.superseded_by) ? { ...d, superseded_by: null } : d));
+    if (out.audit) out.audit = (out.audit as any[]).filter((a) => !hidden.has(a.target));
+  }
+  out.people = ((out.people as any[]) ?? []).map(({ cal_token, ...p }) => p);
   for (const [t, key, parent] of CHILDREN) {
     const ids = ((out[parent] as any[]) ?? []).map((r) => r.id);
     const rows: unknown[] = [];
@@ -48,7 +101,24 @@ export async function GET() {
     }
     out[t.replace(/^br_/, '')] = rows;
   }
-  await db.from('br_audit').insert({ org_id: s.org.id, person_id: s.realPerson?.id ?? null, action: 'records_exported', target: s.org.id, detail: { by: s.email } });
-  const name = `${s.org.slug}-boardroom-export-${new Date().toISOString().slice(0, 10)}.json`;
+  const decs = ((out.decisions as any[]) ?? []) as Dec[];
+  out.decisions_in_force = groupInForce(decs).map((g) => ({
+    topic: g.label,
+    in_force: g.items.map(({ d }) => ({ id: d.id, title: d.title, decided_on: d.decided_on, resolution: d.resolution, replaced: replacedChain(d, decs).map((r) => ({ id: r.id, title: r.title, decided_on: r.decided_on })) })),
+    turned_down: g.declined.map((d) => ({ id: d.id, title: d.title, decided_on: d.decided_on })),
+  }));
+  out.guide = GUIDE;
+
+  const url = new URL(req.url);
+  const format = url.searchParams.get('format');
+  const table = url.searchParams.get('table') ?? '';
+  await db.from('br_audit').insert({ org_id: s.org.id, person_id: s.realPerson?.id ?? null, action: 'records_exported', target: s.org.id, detail: { by: s.email, format: format ?? 'json', table: table || undefined } });
+  if (format === 'csv') {
+    const rows = out[table];
+    if (!Array.isArray(rows) || table === 'decisions_in_force') return NextResponse.json({ error: 'Pick a table.', tables: Object.keys(GUIDE).filter((k) => k !== 'decisions_in_force' && Array.isArray(out[k])) }, { status: 400 });
+    const csvName = `${s.org.slug}${s.org.is_demo ? '-sample' : ''}-${table}-${new Date().toISOString().slice(0, 10)}.csv`;
+    return new NextResponse(csv(rows), { headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="${csvName}"` } });
+  }
+  const name = `${s.org.slug}${s.org.is_demo ? '-sample' : ''}-boardroom-export-${new Date().toISOString().slice(0, 10)}.json`;
   return new NextResponse(JSON.stringify(out, null, 1), { headers: { 'content-type': 'application/json; charset=utf-8', 'content-disposition': `attachment; filename="${name}"` } });
 }

@@ -6,7 +6,7 @@
  * a section's locator is its heading path, e.g. "Board of Directors › Meetings", plus an
  * explicit "Section 5." number when the text itself carries one.
  *
- * Pure and deterministic, so it's tested against the real Sleepy Hollow bylaws.
+ * Pure and deterministic, so it's tested against the demo club's sample bylaws.
  */
 
 export type ParsedSection = { ref: string; heading: string; body: string; ord: number };

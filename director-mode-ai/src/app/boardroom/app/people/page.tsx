@@ -40,7 +40,7 @@ export default async function People() {
             </li>
           ))}
         </ul>
-        {s.can.manage && !s.org.is_demo && <p className="mt-3 text-xs"><a href="/api/boardroom/export" className="font-semibold text-[#7A5C2E] underline">Download all of {s.org.name}’s Boardroom records</a> <span className="text-[#7A766C]">(one file, everything the board has put in)</span></p>}
+        {s.can.manage && <p className="mt-3 text-xs"><a href="/api/boardroom/export" className="font-semibold text-[#7A5C2E] underline">Download all of {s.org.name}’s Boardroom records</a> <span className="text-[#7A766C]">(one file, everything the board has put in)</span></p>}
         <p className="mt-3 text-xs text-[#7A766C]">Dark badges are voting seats. When a term ends, access to board-only material ends with it; the record of their votes stays.</p>
       </Card>
 

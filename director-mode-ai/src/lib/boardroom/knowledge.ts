@@ -13,17 +13,10 @@ export type SectionHit = { id: string; ref: string; heading: string; body: strin
 export type DecisionHit = { id: string; title: string; resolution: string; rationale: string | null; decided_on: string; status: string; tally: any; amount_cents: number | null; tags: string[]; superseded_by: string | null; source_excerpt: string | null; minutes_id: string | null; motion_id: string | null };
 export type MinutesHit = { id: string; title: string; meeting_date: string; body: string };
 
-const STOP = new Set('the a an and or of to in on for is are was were be by with can we our do does did has have had what when who how why which this that it its from at as any all may shall should would could will about there their than then not no yes if into under over more less'.split(' '));
-
-export function terms(q: string): string[] {
-  return Array.from(new Set(q.toLowerCase().replace(/[^a-z0-9\s-]/g, ' ').split(/\s+/).filter((w) => w.length > 2 && !STOP.has(w)))).slice(0, 12);
-}
+import { terms, score, bestExcerpt as excerpt, rankDecisions } from './boundary';
+export { terms };
+export const bestExcerpt = excerpt;
 const orQuery = (q: string) => terms(q).map((w) => w.replace(/-/g, ' ').split(' ')[0]).filter(Boolean).join(' | ');
-
-function score(text: string, ts: string[]): number {
-  const t = text.toLowerCase();
-  return ts.reduce((s, w) => s + (t.includes(w) ? 1 + (t.split(w).length - 2) * 0.1 : 0), 0);
-}
 
 /** Verified governing-document versions in force on `asOf`. */
 export async function effectiveVersions(orgId: string, asOf = todayISO()) {
@@ -68,19 +61,18 @@ export async function searchDecisions(orgId: string, q: string, opts: { restrict
   if (opts.to) qb = qb.lte('decided_on', opts.to);
   const { data } = await qb;
   const rows = (data ?? []) as any[];
-  const ts = terms(q);
-  if (!ts.length) return rows.slice(0, opts.limit ?? 10);
-  return rows.map((d) => ({ d, sc: score(`${d.title} ${d.title} ${d.resolution} ${d.rationale ?? ''} ${(d.tags ?? []).join(' ')}`, ts) }))
-    .filter((x) => x.sc > 0).sort((a, b) => b.sc - a.sc).slice(0, opts.limit ?? 10).map((x) => x.d);
+  return rankDecisions(rows.filter((d) => opts.restricted || !d.restricted), q, opts.limit ?? 10) as DecisionHit[];
 }
 
 export async function getDecision(orgId: string, id: string, restricted: boolean) {
   const db = getSupabaseAdmin();
   const { data: d } = await db.from('br_decisions').select(DECISION_COLS).eq('org_id', orgId).eq('id', id).eq('review_status', 'approved').maybeSingle();
   if (!d || (d.restricted && !restricted)) return null;
-  const { data: later } = await db.from('br_decisions').select('id, title, decided_on, status').eq('org_id', orgId).eq('id', d.superseded_by ?? '00000000-0000-0000-0000-000000000000');
-  const { data: earlier } = await db.from('br_decisions').select('id, title, decided_on, status').eq('org_id', orgId).eq('superseded_by', id);
-  return { decision: d as DecisionHit, later: later ?? [], earlier: earlier ?? [] };
+  // Related decisions obey the same rule: a restricted one never appears, not even its title.
+  const { data: later } = await db.from('br_decisions').select('id, title, decided_on, status, restricted').eq('org_id', orgId).eq('id', d.superseded_by ?? '00000000-0000-0000-0000-000000000000');
+  const { data: earlier } = await db.from('br_decisions').select('id, title, decided_on, status, restricted').eq('org_id', orgId).eq('superseded_by', id);
+  const keep = (xs: any[] | null) => (xs ?? []).filter((x) => restricted || !x.restricted).map(({ restricted: _r, ...x }) => x);
+  return { decision: d as DecisionHit, later: keep(later), earlier: keep(earlier) };
 }
 
 export async function searchMinutes(orgId: string, q: string, opts: { from?: string; to?: string; limit?: number } = {}): Promise<MinutesHit[]> {
@@ -92,19 +84,4 @@ export async function searchMinutes(orgId: string, q: string, opts: { from?: str
   const { data } = await qb;
   const ts = terms(q);
   return ((data ?? []) as MinutesHit[]).map((m) => ({ m, sc: score(m.body, ts) })).sort((a, b) => b.sc - a.sc).slice(0, opts.limit ?? 6).map((x) => x.m);
-}
-
-/** The passage of a long text that best matches the query (for minutes excerpts). */
-export function bestExcerpt(body: string, q: string, max = 800): string {
-  // The opening paragraph (who was present or absent, whether there was a quorum) always comes
-  // along; then the paragraphs that best match the question, kept in their original order.
-  const paras = body.split(/\n+/).filter((p) => p.trim());
-  if (!paras.length) return '';
-  const ts = terms(q);
-  const ranked = paras.slice(1).map((p, i) => ({ i: i + 1, s: score(p, ts) })).filter((x) => x.s > 0).sort((a, b) => b.s - a.s);
-  const keep = new Set([0]);
-  let len = paras[0].length;
-  for (const r of ranked) { if (len + paras[r.i].length > max) break; keep.add(r.i); len += paras[r.i].length + 1; }
-  const out = [...keep].sort((a, b) => a - b).map((i) => paras[i]).join('\n');
-  return out.length > max ? out.slice(0, max - 1) + '…' : out;
 }

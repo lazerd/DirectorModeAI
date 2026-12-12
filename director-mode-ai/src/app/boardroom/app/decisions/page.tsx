@@ -3,6 +3,7 @@ import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { terms } from '@/lib/boardroom/knowledge';
 import { Badge, Card, Empty, PageHead, STATUS_TONE, fmtDate, label, usd } from '@/components/boardroom/kit';
 import { DecisionActions, DecisionAdd, PendingDecision } from '@/components/boardroom/DecisionsClient';
+import { DecisionTabs } from './tabs';
 
 export const dynamic = 'force-dynamic';
 
@@ -28,6 +29,7 @@ export default async function Decisions({ searchParams }: { searchParams: { q?: 
   return (
     <div className="space-y-6">
       <PageHead eyebrow="Institutional memory" title="Decision log">{s.can.secretary && <DecisionAdd />}</PageHead>
+      <DecisionTabs active="all" />
       <form className="flex flex-wrap gap-2">
         <input name="q" defaultValue={q} placeholder="Search decisions: pickleball, guest fees, reserves…" className="min-w-[260px] flex-1 rounded-lg border border-[#D9D1C2] bg-white px-3 py-2 text-sm" />
         <select name="status" defaultValue={searchParams.status ?? ''} className="rounded-lg border border-[#D9D1C2] bg-white px-3 py-2 text-sm"><option value="">All decisions</option><option value="in_force">In force only</option></select>

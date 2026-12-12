@@ -32,6 +32,8 @@ function RegisterForm() {
   const searchParams = useSearchParams();
   const rawNext = searchParams.get('next') || '';
   const next = rawNext.startsWith('/') && !rawNext.startsWith('//') ? rawNext : '/welcome';
+  // Arriving from Boardroom (club board software): say so, instead of the events-and-lessons pitch.
+  const boardroom = next.startsWith('/boardroom');
   
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -153,10 +155,12 @@ function RegisterForm() {
         </div>
         <div className="text-white relative">
           <h1 className="font-display text-4xl mb-4">
-            Get started<br />in minutes
+            {boardroom ? <>Your club’s<br />Boardroom</> : <>Get started<br />in minutes</>}
           </h1>
           <p className="text-white/60 text-lg mb-8 leading-relaxed">
-            Create your free account to access events, lessons, and pro shop tools.
+            {boardroom
+              ? 'Create your account to start your club’s Boardroom or join the board you were invited to: bylaws, votes, decisions and finances in one place.'
+              : 'Create your free account to access events, lessons, and pro shop tools.'}
           </p>
         </div>
         <div className="text-white/40 text-sm relative">
@@ -178,7 +182,7 @@ function RegisterForm() {
           <div className="card p-6 sm:p-8">
             <h2 className="font-display text-2xl mb-2 text-white">Create your account</h2>
             <p className="text-white/50 mb-6">
-              Start managing events, lessons, and more
+              {boardroom ? 'Use the email address your board uses to reach you.' : 'Start managing events, lessons, and more'}
             </p>
 
             <form onSubmit={handleSubmit} className="space-y-4">
@@ -271,11 +275,11 @@ function RegisterForm() {
 
               <p className="text-xs text-white/40 text-center">
                 By creating an account you agree to the{' '}
-                <Link href="/terms" className="underline hover:text-white/70">
+                <Link href={boardroom ? '/boardroom/terms' : '/terms'} className="underline hover:text-white/70">
                   Terms
                 </Link>{' '}
                 and{' '}
-                <Link href="/privacy" className="underline hover:text-white/70">
+                <Link href={boardroom ? '/boardroom/privacy' : '/privacy'} className="underline hover:text-white/70">
                   Privacy Policy
                 </Link>
                 .
