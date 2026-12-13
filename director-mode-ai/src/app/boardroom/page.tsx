@@ -40,7 +40,7 @@ export default function Landing() {
             <h1 className="mt-3 font-br-serif text-[2.4rem] font-semibold leading-[1.08] [text-wrap:balance] sm:text-6xl">Ask ChatGPT or Claude about your club.</h1>
             <p className="mt-4 max-w-xl text-lg leading-relaxed text-white/80 sm:mt-6 sm:text-xl">Boardroom connects each director’s assistant to the bylaws, minutes and financials the club has authorized, so answers come with the source behind them.</p>
             <div className="mt-6 flex flex-col items-start gap-y-3 sm:mt-9">
-              <Link href="/boardroom/demo" className="inline-block rounded-lg bg-[#B08D57] px-6 py-3.5 text-lg font-semibold hover:bg-[#9A7843] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white">Explore a sample club’s Boardroom</Link>
+              <Link href="/boardroom/demo" className="inline-block whitespace-nowrap rounded-lg bg-[#B08D57] px-5 py-3.5 text-base font-semibold hover:bg-[#9A7843] sm:px-6 sm:text-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white">Explore a sample club’s Boardroom</Link>
               <span className="text-sm text-white/60">No signup. See a made-up club’s bylaws, votes and finances, and ask it questions.<br />$99 a month or $1,000 a year for your club, including the GM, the controller and every director.</span>
             </div>
           </div>
