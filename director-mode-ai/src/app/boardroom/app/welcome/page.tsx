@@ -32,7 +32,7 @@ export default async function Welcome() {
         <Link href={managerLeft ? '/boardroom/app/setup' : '/boardroom/app'} className="group rounded-xl border border-[#E4DDD0] bg-white p-6 hover:border-[#B08D57] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#B08D57]">
           <p className="text-sm font-semibold text-[#7A5C2E]">{managerLeft ? `${managerLeft} setup step${managerLeft === 1 ? '' : 's'} left` : 'Your board'}</p>
           <p className="mt-2 font-br-serif text-2xl font-semibold">{managerLeft ? 'Finish setting up' : 'Go to the board'}</p>
-          <p className="mt-2 text-[15px] text-[#55534E]">{managerLeft ? 'Bylaws, the board, a financial package and the next meeting.' : 'Votes waiting on you, the next meeting and the latest decisions.'}</p>
+          <p className="mt-2 text-[15px] text-[#55534E]">{managerLeft ? 'Your club’s documents, the board and the next meeting.' : 'Votes waiting on you, the next meeting and the latest decisions.'}</p>
           <p className="mt-4 text-[15px] font-semibold text-[#7A5C2E] group-hover:underline">{managerLeft ? 'Continue setup' : 'Open the board'}</p>
         </Link>
       </div>

@@ -5,6 +5,8 @@ import { platformOwnerEmails } from '@/lib/platformOwner';
 import { ROLE_LABEL, type Session } from './access';
 import { isDemoPrincipal, DEMO_PRINCIPAL_MESSAGE } from './demo/principal';
 import { SAMPLE_INVITES_NA } from './setupProgress';
+import { documentFacts } from './documentFacts';
+import { documentChecklist } from './documentChecklist';
 
 /**
  * Boardroom onboarding (12/10/26, Darrin: "the onboarding flow" + "how are board members going to
@@ -146,24 +148,24 @@ export type Step = { key: string; title: string; detail: string; done: boolean; 
 export async function setupSteps(s: Session): Promise<Step[]> {
   const db = getSupabaseAdmin();
   const O = s.org.id;
-  const [{ count: docs }, { data: people }, { count: periods }, { count: meetings }, { data: me }] = await Promise.all([
-    db.from('br_documents').select('id, br_doc_versions!inner(id)', { count: 'exact', head: true }).eq('org_id', O).eq('kind', 'bylaws'),
+  const [{ facts }, { data: people }, { count: meetings }, { data: me }] = await Promise.all([
+    documentFacts(O),
     db.from('br_people').select('id, email, invited_at, joined_at, br_roles(role, term_end)').eq('org_id', O).eq('is_demo_persona', false),
-    db.from('br_fin_periods').select('id', { count: 'exact', head: true }).eq('org_id', O),
     db.from('br_meetings').select('id', { count: 'exact', head: true }).eq('org_id', O),
     s.realPerson ? db.from('br_people').select('mcp_connected_at').eq('id', s.realPerson.id).maybeSingle() : Promise.resolve({ data: null }),
   ]);
   const others = (people ?? []).filter((p: any) => p.email.toLowerCase() !== s.email && (p.br_roles ?? []).some((r: any) => r.role !== 'guest'));
   const uninvited = others.filter((p: any) => !p.invited_at && !p.joined_at);
+  // The document upload page's own count, so this step and that page always agree: done when every required box is.
+  const dc = documentChecklist(facts);
   return [
-    { key: 'bylaws', who: 'manager', title: 'Upload your bylaws', detail: 'The PDF or Word file. Boardroom splits it into searchable sections and finds the voting and approval rules for the secretary to check.', done: (docs ?? 0) > 0, href: '/boardroom/app/governance', cta: 'Add bylaws' },
+    { key: 'documents', who: 'manager', title: 'Upload your club’s documents', detail: `${dc.done} of ${dc.total} uploaded. The bylaws, last month’s income statement and balance sheet are required; the others help directors find answers.`, done: dc.requiredDone, href: '/boardroom/app/setup/documents', cta: 'Upload documents' },
     { key: 'board', who: 'manager', title: 'Add your board', detail: 'Each director, officer and the GM, with the email they’ll sign in with. They get an invitation by email.', done: others.length > 0, href: '/boardroom/app/people', cta: 'Add people' },
     // The sample's people are fictional: inviting them is impossible, so the step is marked not applicable and left out of the count.
     s.org.is_demo
       ? { key: 'invites', who: 'manager', title: 'Invite your board', detail: SAMPLE_INVITES_NA, done: false, notApplicable: true, href: '/boardroom/app/people', cta: 'See people' }
       : { key: 'invites', who: 'manager', title: 'Everyone invited', detail: others.length ? `${others.length - uninvited.length} of ${others.length} invited or signed in.` : 'Add people first.', done: others.length > 0 && uninvited.length === 0, href: '/boardroom/app/people', cta: 'Send invitations' },
     { key: 'connect', who: 'everyone', title: 'Connect your Claude or ChatGPT', detail: 'Optional. Ask your own assistant about the bylaws, decisions and the agenda. Everything also works inside Boardroom.', done: !!(me as any)?.mcp_connected_at, href: '/boardroom/app/connect', cta: 'Connect', optional: true },
-    { key: 'financials', who: 'manager', title: 'Import a financial package', detail: 'Last month’s statements as your controller sends them (Excel or PDF from Jonas, Clubessential, Northstar or QuickBooks). The treasurer’s brief is built from it.', done: (periods ?? 0) > 0, href: '/boardroom/app/financials', cta: 'Import' },
     { key: 'meeting', who: 'manager', title: 'Schedule your next board meeting', detail: 'Agenda, attendance, motions and minutes all hang off the meeting.', done: (meetings ?? 0) > 0, href: '/boardroom/app/meetings', cta: 'Add meeting' },
   ];
 }

@@ -31,7 +31,7 @@ export const PERSONAL_CATEGORIES: { key: PersonalCategory; title: string; detail
   { key: 'decisions', title: 'Approved decisions', detail: 'The decision log (approved entries only), with vote counts but never individual votes.' },
   { key: 'minutes', title: 'Approved minutes', detail: 'Board-approved minutes, with executive-session passages and named votes taken out.' },
   { key: 'agendas', title: 'Agendas and current board business', detail: 'The next meeting’s open-session agenda, open votes (counts only), assignments, the strategic plan and board-packet papers.' },
-  { key: 'fin_summaries', title: 'Approved financial summaries', detail: 'The treasurer-approved Treasurer’s Brief, the capital plan and reserves, project modeling and peer benchmarks. Only for people whose role can see financials.' },
+  { key: 'fin_summaries', title: 'Approved financial summaries', detail: 'The treasurer-approved Treasurer’s Brief, the capital plan and reserves, the uploaded reserve study, project modeling and peer benchmarks. Only for people whose role can see financials.' },
   { key: 'fin_detailed', title: 'Detailed financial statements', detail: 'Line-by-line income statement and balance sheet from approved periods. Only for people whose role can see financials.' },
 ];
 
@@ -142,6 +142,7 @@ export function recordCategory(r: { kind: string; title?: string }): PersonalCat
     case 'current board business': return (r.title ?? '').startsWith('Borrowing check') ? 'bylaws' : 'agendas';
     case 'board packet': return 'agendas';
     case 'approved financial summary': return /^(Income statement|Balance sheet)\b/.test(r.title ?? '') ? 'fin_detailed' : 'fin_summaries';
+    case 'reserve study (uploaded report)': return 'fin_summaries'; // the outside reserve study, read with the capital plan
     default: return 'fin_detailed'; // anything unrecognized is treated as the most sensitive category (fail closed)
   }
 }

@@ -3,7 +3,8 @@ import { historicalNote } from './provenance';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { claude } from './ai';
 import { builtInAiBlockedMessage } from './aiPolicy';
-import { allSections, rosterNames, searchMinutes, searchSections } from './knowledge';
+import { allSections, rosterNames, searchMinutes, searchReference, searchSections } from './knowledge';
+import { REFERENCE_KINDS } from './reference';
 import { verifyQuotes } from './quotes';
 import { VERBATIM_PROMPT_RULE, requestedQuote, unavailableSource } from './verbatim';
 import type { Session } from './access';
@@ -57,7 +58,7 @@ export type AskAnswer = {
   costMicro: number;
 };
 
-export type Source = { id: string; kind: 'bylaws' | 'statute' | 'decision' | 'minutes' | 'finance' | 'business' | 'packet'; label: string; text: string; href: string };
+export type Source = { id: string; kind: 'bylaws' | 'statute' | 'decision' | 'minutes' | 'finance' | 'business' | 'packet' | 'reference'; label: string; text: string; href: string };
 
 const $ = (cents: number | null | undefined) => (cents == null ? 'n/a' : `${cents < 0 ? '-' : ''}$${Math.round(Math.abs(cents) / 100).toLocaleString('en-US')}`);
 
@@ -80,6 +81,7 @@ Rules:
 - ${VOTES_PROMPT_RULE} A bracketed note in a source saying individual voting choices are not available marks where they were taken out: never guess who voted which way.
 - If the question needs legal, tax or accounting judgment, give what the documents say and recommend the secretary, counsel or the club's CPA confirm it.
 - For money questions, use the figures in the financial SOURCES and show simple arithmetic when you combine them. Never invent a number or a line item that isn't there; if a figure isn't in the sources, say so.
+- A reserve study source is the outside report the club uploaded (from its reserve specialist or engineer). It is not the board's capital plan and the board has not necessarily adopted it: say "the reserve study says", and keep its figures apart from the capital plan's.
 - Reserve timing: the capital plan has a year-end table AND a month-by-month forecast for the next 24 months (when each project is paid, the contribution assumption, the lowest point in each month). For a question about a particular month, a payment date or a floor that applies "at all times", use the month-by-month forecast. Keep "if paid today" and "paid on its scheduled date" apart: give both figures and say which date the motion actually uses.
 - Where a motion stands: use its "State:" line's words and never call a motion "open for voting" when the State line says directors can indicate preferences (advance indications are not votes). A motion that isn't decided has approved nothing: when asked whether something was approved, awarded or decided, say plainly that it hasn't, then where it stands (for example: "No contract has been awarded. Directors can indicate their preferences now. The board will vote on December 15.").
 - Never write source ids (S1, S12, S59(b)), JSON or internal labels in your text. Refer to a source by its plain name ("the bylaws on quorum", "the May 14, 2025 minutes"). Write vote counts as "7 in favor, 2 opposed".
@@ -215,6 +217,11 @@ ${spend}`, href: '/boardroom/app/capital' });
       const timing = reserveTimingText(cap, got.motions as any[]);
       if (timing) sources.push({ id: `S${sources.length + 1}`, kind: 'finance', label: 'Reserve forecast, month by month (next 24 months)', text: timing, href: '/boardroom/app/capital' });
     }
+    // The uploaded reserve study: only the passages that match the question, for people allowed to see financials.
+    for (const p of await searchReference(orgId, question, 4).catch(() => [])) {
+      const what = REFERENCE_KINDS[p.kind as keyof typeof REFERENCE_KINDS] ?? 'Reference document';
+      sources.push({ id: `S${sources.length + 1}`, kind: 'reference', label: `${what} (${p.title}), ${p.ref.toLowerCase()}`, text: `${what} (uploaded report, not the board's capital plan): ${p.body}`, href: '/boardroom/app/setup/documents#box-reserve' });
+    }
   }
   // The AI-safe view: no named voting choices in anything but the governing documents and statute
   // summaries (minutes and decisions were already made safe in retrieveForAi; this catches packet papers,
@@ -341,7 +348,7 @@ SOURCES (governing documents):
 ${fmt(docs)}`;
   const asker = `${s.person.name || 'A board member'}${s.roles.length ? ` (${s.roles.map((r) => ROLE_LABEL[r.role] ?? r.role).join(', ')})` : ''}`;
   const lawCovered = statutesCovered(s.org);
-  const user = `MORE SOURCES (state law, decisions, minutes, current business, board packet, financials):
+  const user = `MORE SOURCES (state law, decisions, minutes, current business, board packet, financials, reserve study):
 ${fmt(rest) || '(none)'}
 ${lawCovered ? '' : `\nNo STATE LAW summaries are maintained for this club's state and entity form (${s.org.state}, ${s.org.entity_form}). If the answer depends on what state law allows, say the club's documents can't establish it and recommend counsel.\n`}
 Today: ${todayISO()}.
@@ -412,7 +419,7 @@ QUESTION: ${question}`;
 export async function recordsForConnector(s: Session, question: string): Promise<{ blocked: boolean; notice: boolean; records: { kind: string; title: string; text: string; url_path: string }[] }> {
   const { sources, got } = await gatherSources(s, question, { channel: 'connector', wholeDocs: false, maxSections: 8 });
   if (got.blocked) return { blocked: true, notice: false, records: [] };
-  const KIND: Record<string, string> = { bylaws: 'governing document', statute: 'state law (maintained summary)', decision: 'decision', minutes: 'approved minutes', finance: 'approved financial summary', business: 'current board business', packet: 'board packet' };
+  const KIND: Record<string, string> = { bylaws: 'governing document', statute: 'state law (maintained summary)', decision: 'decision', minutes: 'approved minutes', finance: 'approved financial summary', business: 'current board business', packet: 'board packet', reference: 'reserve study (uploaded report)' };
   return {
     blocked: false, notice: got.notice,
     records: sources.map((x) => ({ kind: KIND[x.kind] ?? x.kind, title: x.label, text: x.text.length > (x.kind === 'packet' ? 16000 : 3000) ? `${x.text.slice(0, x.kind === 'packet' ? 16000 : 3000)}…` : x.text, url_path: x.href })),

@@ -13,9 +13,13 @@ export async function POST(req: Request) {
   if (!s) return NextResponse.json({ error: 'Sign in first.' }, { status: 401 });
   const form = await req.formData().catch(() => null);
   const file = form?.get('file');
-  const purpose = (form?.get('purpose') === 'financials' ? 'financials' : 'bylaws') as Purpose;
+  // What the file is for decides who may upload it (the same checks as the act route's saves): governing documents
+  // and past minutes, the secretary; statements and the reserve study, the treasurer or a manager.
+  const asked = String(form?.get('purpose') ?? '');
+  const use = (['financials', 'minutes', 'reserve'].includes(asked) ? asked : 'bylaws') as 'bylaws' | 'financials' | 'minutes' | 'reserve';
+  const purpose: Purpose = use === 'financials' ? 'financials' : use === 'bylaws' ? 'bylaws' : 'document';
   if (!(file instanceof File)) return NextResponse.json({ error: 'Choose a file.' }, { status: 400 });
-  const allowed = purpose === 'bylaws' ? s.can.secretary : s.can.treasurer || s.can.manage;
+  const allowed = use === 'bylaws' || use === 'minutes' ? s.can.secretary || s.can.gm : s.can.treasurer || s.can.manage || s.can.gm;
   if (!allowed) return NextResponse.json({ error: 'You don’t have permission to do that.' }, { status: 403 });
   if (s.org.is_demo && !isPlatformOwnerEmail(s.email)) {
     return NextResponse.json({ error: 'Uploads are switched off on the demo board. On your own club’s Boardroom they work.' }, { status: 403 });

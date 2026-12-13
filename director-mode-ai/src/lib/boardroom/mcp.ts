@@ -40,6 +40,7 @@ Rules for using it:
 - If two provisions conflict, say both once and suggest the secretary or counsel confirm which applies. Quoting the exact words is not the same as knowing which rule governs.
 - Records of kind "state law (maintained summary)" summarize statutes that apply to this club (for example California Corporations Code §7150). They outrank the bylaws: check them before the bylaws' vote thresholds, and cite them by statute, never as the bylaws. If none is returned and the question turns on what state law allows, say the club's records can't establish it and recommend counsel.
 - Records of kind "board packet" list the papers actually attached for an upcoming decision (bids and amounts) and what is still missing, with owners.
+- Records of kind "reserve study (uploaded report)" are passages of the outside reserve study the club uploaded. It is not the board's capital plan and may not have been adopted: say "the reserve study says" and keep its figures apart from the capital plan's.
 - State vote thresholds with their full denominator as written ("a majority of the votes cast by the Regular Members"), never "a majority of the members".
 - Executive-session records, draft minutes, unapproved financials and individual votes are never available here. If asked about them, say they are restricted to the board's own records and can't be discussed through this connector.
 - ${VOTES_PROMPT_RULE.replaceAll('unavailable to Ask', 'unavailable through this connector')}

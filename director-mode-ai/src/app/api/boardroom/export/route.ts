@@ -21,7 +21,7 @@ export const maxDuration = 120;
 const TABLES = [
   'br_people', 'br_roles', 'br_documents', 'br_doc_versions', 'br_sections', 'br_rules', 'br_meetings', 'br_agenda_items',
   'br_minutes', 'br_motions', 'br_decisions', 'br_action_items', 'br_conflicts', 'br_polls', 'br_fin_periods', 'br_fin_lines',
-  'br_briefs', 'br_components', 'br_objectives', 'br_reserve_settings', 'br_attachments', 'br_audit',
+  'br_briefs', 'br_components', 'br_objectives', 'br_reserve_settings', 'br_reference_docs', 'br_attachments', 'br_audit',
 ];
 /** Child tables with no org_id: fetched through their parent's ids. */
 const CHILDREN: [string, string, string][] = [
@@ -50,6 +50,7 @@ const GUIDE: Record<string, string> = {
   polls: 'Temperature checks (non-binding).', poll_answers: 'Temperature-check answers.', poll_turnout: 'Who answered a temperature check.',
   fin_periods: 'Financial reporting periods.', fin_lines: 'Financial statement lines for each period, in US cents (actual_cents, budget_cents, prior_cents) with matching _dollars fields.', briefs: 'Treasurer’s Briefs. Money metrics (unit USD or USD_per_unit) give value_cents, budget_cents and prior_cents with matching value_dollars, budget_dollars and prior_dollars; insights about money give value_cents and value_dollars, others value_unit.',
   components: 'Reserve study components.', reserve_settings: 'Reserve balance, floor and contribution settings.', objectives: 'Strategic plan objectives.',
+  reference_docs: 'Reference documents uploaded for search, with their full text (kind reserve_study: the outside reserve study). replaced_at is set when a newer one was uploaded; the one with no replaced_at is current.',
   attachments: 'Board packet papers (bids, recommendations, funding plans).',
   money: MONEY_NOTE,
   audit: 'Audit trail of changes made in Boardroom: who did what, when. Ordered by created_at, then seq: seq is a sequence number assigned as each entry is written, so entries with the same timestamp keep the order they happened in. On a sample board, guest visitors are shown as "demo visitor (removed)" and their emails are removed.',

@@ -13,7 +13,8 @@ import { pdfRows, toRefCsv, xlsxRows } from './finImport';
  * is used. A scanned PDF (no text layer) is refused with a plain explanation.
  */
 
-export type Purpose = 'bylaws' | 'financials';
+/** 'document': any other text document (past minutes, a reserve study), read like the bylaws: the file's own text, never an AI. */
+export type Purpose = 'bylaws' | 'financials' | 'document';
 export const AI_IMPORT_OFF = 'This PDF’s layout can’t be read line by line, and reading it would need Boardroom’s AI, which your club has turned off (Records only). Upload the Excel (.xlsx) or CSV export of the statement instead: those are read without AI.';
 export const MAX_BYTES = 4.4 * 1024 * 1024; // Vercel's request-body limit is 4.5 MB
 
@@ -38,7 +39,7 @@ export async function extractFile(name: string, buf: Buffer, purpose: Purpose, o
   }
 
   if (e === 'xlsx') {
-    if (purpose === 'bylaws') throw new Error('For bylaws, upload the PDF or Word file.');
+    if (purpose !== 'financials') throw new Error(purpose === 'bylaws' ? 'For bylaws, upload the PDF or Word file.' : 'Upload the PDF or Word version of this document.');
     // Sheet and row references travel with the text, so every imported line can be traced back.
     return { text: toRefCsv(await xlsxRows(buf)) };
   }
@@ -54,7 +55,7 @@ export async function extractFile(name: string, buf: Buffer, purpose: Purpose, o
     if (words < 80) {
       throw new Error('This PDF looks like a scan (a picture of the pages, with no text in it). Upload the Word version, or ask whoever has the original to export it as a PDF from Word.');
     }
-    if (purpose === 'bylaws') return { text: reflow(tidy(text)) };
+    if (purpose !== 'financials') return { text: reflow(tidy(text)) };
     if (opts.allowAi === false) throw new Error(AI_IMPORT_OFF);
     return { text: await statementToCsv(text), note: 'This PDF’s layout couldn’t be read line by line, so AI read it. Line references point to the AI’s reading, not the PDF page: check the numbers and the totals against your statement before you import, or upload the Excel version.' };
   }

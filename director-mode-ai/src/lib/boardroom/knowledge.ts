@@ -1,6 +1,7 @@
 import 'server-only';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { todayISO } from './access';
+import { matchingPassages } from './reference';
 
 /**
  * Read side of the club's memory: governing text effective on a date, decisions with their
@@ -94,4 +95,13 @@ export async function searchMinutes(orgId: string, q: string, opts: { from?: str
 export async function rosterNames(orgId: string): Promise<string[]> {
   const { data } = await getSupabaseAdmin().from('br_people').select('name').eq('org_id', orgId);
   return ((data ?? []) as { name: string | null }[]).map((p) => p.name ?? '').filter((n) => n.trim().length > 2);
+}
+
+/**
+ * Passages of the club's current reference documents (the reserve study) that match the question. Not governing
+ * text: callers include these only for people allowed to see financials (ask.ts, inside the finance gate).
+ */
+export async function searchReference(orgId: string, q: string, limit = 4): Promise<{ id: string; kind: string; title: string; ref: string; body: string }[]> {
+  const { data } = await getSupabaseAdmin().from('br_reference_docs').select('id, kind, title, source_text').eq('org_id', orgId).is('replaced_at', null).order('created_at', { ascending: false }).limit(5);
+  return ((data ?? []) as any[]).flatMap((d) => matchingPassages(d.source_text, q, limit).map((p) => ({ id: d.id, kind: d.kind, title: d.title, ref: p.ref, body: p.body }))).slice(0, limit);
 }

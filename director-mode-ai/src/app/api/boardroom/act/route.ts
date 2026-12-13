@@ -16,7 +16,8 @@ import { cleanFactConfirmations, cleanFactValues, stampFactValues, FACT_KINDS, F
 import { meetingStarted } from '@/lib/boardroom/voting';
 import { committeeRecommendation, draftMinutes, extractDecisions, extractRules, memberCommunication, onboardingBrief, suggestCategory } from '@/lib/boardroom/generate';
 import { parseSections } from '@/lib/boardroom/sections';
-import { importFinancials, revisionDiff } from '@/lib/boardroom/finImport';
+import { importFinancials, mergeStatementReports, revisionDiff } from '@/lib/boardroom/finImport';
+import { isReferenceKind, REFERENCE_KINDS } from '@/lib/boardroom/reference';
 import { buildBrief, capitalSnapshot, remapLines } from '@/lib/boardroom/brief';
 import { fundingScenario, reservePlan } from '@/lib/boardroom/reserve';
 import { ROLE_LABEL } from '@/lib/boardroom/access';
@@ -28,7 +29,7 @@ import { cleanScreenInput, isScreenKey, screenProtected, SCREEN_QUESTIONS } from
 import { nextReceipts } from '@/lib/boardroom/receipt';
 
 /** Switched off on the demo board for everyone but the platform owner. (Visitors are limited further by DEMO_VISITOR_OPS below.) */
-const DEMO_LOCKED = new Set(['person_save', 'person_invite','role_end', 'doc_upload', 'rules_extract', 'rule_verify', 'reserve_settings', 'fin_import', 'fin_map', 'brief_stage', 'component_save', 'decision_status']);
+const DEMO_LOCKED = new Set(['person_save', 'person_invite','role_end', 'doc_upload', 'rules_extract', 'rule_verify', 'reserve_settings', 'fin_import', 'fin_map', 'brief_stage', 'component_save', 'decision_status', 'minutes_archive', 'reference_upload']);
 
 /**
  * Every Boardroom write goes through here: one authenticated POST with an `op`.
@@ -504,6 +505,28 @@ const OPS: Record<string, Handler> = {
     await audit(s, 'minutes_added', data!.id);
     return data;
   },
+  /**
+   * Past minutes from a file (the guided upload): saved as approved minutes for their meeting date, so they're on
+   * the Meetings page and Ask the Club and the connector search them under the same rules as any approved minutes
+   * (executive-session passages and individual votes never reach an AI). The same file twice is saved once.
+   */
+  async minutes_archive(s, b) {
+    need(s.can.secretary || s.can.gm, 'Only the GM, the president, the secretary or a Boardroom administrator can upload past minutes.');
+    const db = getSupabaseAdmin();
+    const date = String(b.meeting_date ?? '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date))) throw new Error('Enter the date of the meeting.');
+    if (date > new Date().toISOString().slice(0, 10)) throw new Error('That meeting date is in the future. Past minutes need the date the meeting was held.');
+    const text = String(b.text ?? '').trim();
+    if (text.length < 200) throw new Error('That file has almost no text in it. Check it’s the full minutes.');
+    const file = String(b.source_file ?? '').slice(0, 200) || null;
+    const { data: same } = await db.from('br_minutes').select('id, body').eq('org_id', s.org.id).eq('meeting_date', date).eq('status', 'approved');
+    if ((same ?? []).some((m) => m.body.trim() === text)) return { duplicate: true };
+    const title = `Board minutes, ${new Date(`${date}T12:00:00Z`).toLocaleDateString('en-US', { dateStyle: 'long', timeZone: 'UTC' })}`;
+    const { data, error } = await db.from('br_minutes').insert({ org_id: s.org.id, meeting_date: date, title, body: text, status: 'approved', approved_at: new Date().toISOString(), source_file: file, uploaded_by: s.person.id || null }).select('id').single();
+    if (error || !data) throw new Error('Couldn’t save those minutes. Please try again.');
+    await audit(s, 'minutes_archived', data.id, { meeting_date: date, file });
+    return { id: data.id };
+  },
   async minutes_approve(s, b) {
     need(s.can.secretary);
     const db = getSupabaseAdmin();
@@ -592,28 +615,34 @@ const OPS: Record<string, Handler> = {
 
   /* ---------- governing documents ---------- */
   async doc_upload(s, b) {
-    need(s.can.secretary);
+    need(s.can.secretary || s.can.gm);
     const db = getSupabaseAdmin();
     const text = String(b.text ?? '');
     if (text.length < 200) throw new Error('Paste the full document text.');
     const secs = parseSections(text);
     if (secs.length < 3) throw new Error('Couldn’t find section headings in that text. Check that headings are on their own lines.');
     let docId = b.document_id;
+    // A new version only of this club's own document; a new document only of a governing kind.
+    if (docId) {
+      const { data: own } = await db.from('br_documents').select('id').eq('id', docId).eq('org_id', s.org.id).maybeSingle();
+      if (!own) throw new Error('That document isn’t on this board.');
+    } else if (b.kind && !['bylaws', 'articles', 'policy', 'rules'].includes(b.kind)) throw new Error('Unknown kind of document.');
     if (!docId) {
-      const { data } = await db.from('br_documents').insert({ org_id: s.org.id, kind: b.kind || 'bylaws', title: b.title || 'Bylaws', precedence: b.kind === 'policy' ? 40 : b.kind === 'rules' ? 50 : 20 }).select('id').single();
+      // Lower wins (boardroom_001.sql): articles 10, bylaws 20, policy 40, rules 50.
+      const { data } = await db.from('br_documents').insert({ org_id: s.org.id, kind: b.kind || 'bylaws', title: b.title || 'Bylaws', precedence: b.kind === 'articles' ? 10 : b.kind === 'policy' ? 40 : b.kind === 'rules' ? 50 : 20 }).select('id').single();
       docId = data!.id;
     }
     const eff = b.effective_from || new Date().toISOString().slice(0, 10);
     // The previous version stops the day before the new one takes effect; history stays queryable.
     const prevEnd = new Date(new Date(eff).getTime() - 86400000).toISOString().slice(0, 10);
     await db.from('br_doc_versions').update({ effective_to: prevEnd }).eq('document_id', docId).is('effective_to', null);
-    const { data: ver } = await db.from('br_doc_versions').insert({ org_id: s.org.id, document_id: docId, version_label: b.version_label || `Version of ${eff}`, adopted_date: b.adopted_date || null, effective_from: eff, status: 'verified', source_text: text, uploaded_by: s.person.id || null }).select('id').single();
+    const { data: ver } = await db.from('br_doc_versions').insert({ org_id: s.org.id, document_id: docId, version_label: b.version_label || `Version of ${eff}`, adopted_date: b.adopted_date || null, effective_from: eff, status: 'verified', source_text: text, uploaded_by: s.person.id || null, source_file: String(b.source_file ?? '').slice(0, 200) || null }).select('id').single();
     for (let i = 0; i < secs.length; i += 50) await db.from('br_sections').insert(secs.slice(i, i + 50).map((x) => ({ org_id: s.org.id, document_id: docId, version_id: ver!.id, ref: x.ref, heading: x.heading, body: x.body, ord: x.ord })));
     await audit(s, 'document_uploaded', ver!.id, { sections: secs.length });
     return { sections: secs.length, version_id: ver!.id };
   },
   async rules_extract(s, b) {
-    need(s.can.secretary);
+    need(s.can.secretary || s.can.gm);
     const db = getSupabaseAdmin();
     const { data: secs } = await db.from('br_sections').select('ref, body').eq('version_id', b.version_id).eq('org_id', s.org.id).order('ord');
     const r = await extractRules(secs ?? []);
@@ -629,16 +658,49 @@ const OPS: Record<string, Handler> = {
 
   /* ---------- finance & capital ---------- */
   async fin_import(s, b) {
-    need(s.can.treasurer || s.can.manage);
+    need(s.can.treasurer || s.can.manage || s.can.gm);
     const db = getSupabaseAdmin();
     const parsed = importFinancials(String(b.csv ?? ''), b.statement || 'auto');
     if (!parsed.lines.length) throw new Error('No account lines found. The file needs an account column and an amount column.');
+    // The balance sheet box (statement auto, expect bs): a file with no balance sheet in it is refused rather than filed
+    // as one or laid over the month's income statement. A combined file found there replaces both, and asks first.
+    if (b.expect === 'bs' && !parsed.lines.some((l) => l.statement === 'bs')) throw new Error('Boardroom found no balance sheet in that file (no Assets or Liabilities section). Check that it’s the balance sheet.');
     const report = parsed.report;
     const source = String(b.source_note || 'Pasted figures').slice(0, 200);
     // The same period imported again is a revision: it replaces the figures, records what changed, and the
     // brief goes back to draft so the treasurer approves the new numbers. Nothing is replaced without asking.
     const { data: dups } = await db.from('br_fin_periods').select('id, label, revision, status, created_at').eq('org_id', s.org.id).eq('period_start', b.period_start).eq('period_end', b.period_end).order('created_at', { ascending: false }).limit(1);
     const dup = dups?.[0];
+    const statements = { pl: parsed.lines.filter((l) => l.statement === 'pl').length, bs: parsed.lines.filter((l) => l.statement === 'bs').length };
+    // keep_other (the guided upload): only the statements in this file are replaced; the month's others stay. So a
+    // balance sheet uploaded on its own joins that month's income statement instead of wiping it. Replacing figures
+    // already there, or changing an approved month, is still a revision and still asks first.
+    if (dup && b.keep_other) {
+      const has = (['pl', 'bs'] as const).filter((st) => statements[st] > 0);
+      const { data: old } = await db.from('br_fin_lines').select('account, statement, category, mapping_approved, actual_cents, budget_cents, prior_cents').eq('period_id', dup.id);
+      const replaced = (old ?? []).filter((l) => (has as readonly string[]).includes(l.statement));
+      const isRevision = replaced.length > 0 || dup.status === 'approved';
+      if (isRevision && !b.revise) return { duplicate: { id: dup.id, label: dup.label, revision: dup.revision ?? 1, status: dup.status, imported_at: dup.created_at, replaces: replaced.length > 0 } };
+      const { changed, added, removed, key } = revisionDiff(replaced, parsed.lines);
+      const before = new Map(replaced.map((l) => [key(l), l]));
+      const { data: per } = await db.from('br_fin_periods').select('import_report, source_file, source_note').eq('id', dup.id).single();
+      const merged = mergeStatementReports(per?.import_report, per?.source_file || per?.source_note || null, report, [...has], source);
+      for (const st of has) await db.from('br_fin_lines').delete().eq('period_id', dup.id).eq('org_id', s.org.id).eq('statement', st);
+      await db.from('br_fin_lines').insert(parsed.lines.map((l) => {
+        const o = before.get(key(l));
+        return { org_id: s.org.id, period_id: dup.id, ...l, category: o?.mapping_approved ? o.category : l.category, mapping_approved: !!o?.mapping_approved };
+      }));
+      const revision = (dup.revision ?? 1) + (isRevision ? 1 : 0);
+      const label = merged.sourceLabel ?? source;
+      await db.from('br_fin_periods').update({
+        source_note: label, source_file: label, revision,
+        ...(isRevision ? { status: 'draft', revised_at: new Date().toISOString() } : {}),
+        import_report: isRevision ? { ...merged.report, revision: { number: revision, changed, added, removed, previous_status: dup.status } } : merged.report,
+      }).eq('id', dup.id);
+      if (isRevision) await db.from('br_briefs').update({ status: 'draft', approved_by: null, approved_at: null }).eq('period_id', dup.id).eq('org_id', s.org.id);
+      await audit(s, isRevision ? 'financials_revised' : 'financials_added', dup.id, { revision, statements: has, lines: parsed.lines.length, changed: changed.length, added: added.length, removed: removed.length, previous_status: dup.status, file: source });
+      return { period_id: dup.id, revised: isRevision, revision, lines: parsed.lines.length, skipped: parsed.skipped, untied: report.untied, flagged: report.flagged.length, statements };
+    }
     if (dup && !b.revise) return { duplicate: { id: dup.id, label: dup.label, revision: dup.revision ?? 1, status: dup.status, imported_at: dup.created_at } };
     if (dup) {
       const { data: old } = await db.from('br_fin_lines').select('account, statement, category, mapping_approved, actual_cents, budget_cents, prior_cents').eq('period_id', dup.id);
@@ -653,12 +715,12 @@ const OPS: Record<string, Handler> = {
       await db.from('br_fin_periods').update({ label: b.label || dup.label, source_note: source, source_file: source, revision, status: 'draft', revised_at: new Date().toISOString(), import_report: { ...report, revision: { number: revision, changed, added, removed, previous_status: dup.status } } }).eq('id', dup.id);
       await db.from('br_briefs').update({ status: 'draft', approved_by: null, approved_at: null }).eq('period_id', dup.id).eq('org_id', s.org.id);
       await audit(s, 'financials_revised', dup.id, { revision, lines: parsed.lines.length, changed: changed.length, added: added.length, removed: removed.length, previous_status: dup.status });
-      return { period_id: dup.id, revised: true, revision, lines: parsed.lines.length, skipped: parsed.skipped, untied: report.untied, changed: changed.length };
+      return { period_id: dup.id, revised: true, revision, lines: parsed.lines.length, skipped: parsed.skipped, untied: report.untied, changed: changed.length, flagged: report.flagged.length, statements };
     }
     const { data: per } = await db.from('br_fin_periods').insert({ org_id: s.org.id, label: b.label, period_start: b.period_start, period_end: b.period_end, source_note: source, source_file: source, import_report: report }).select('id').single();
     await db.from('br_fin_lines').insert(parsed.lines.map((l) => ({ org_id: s.org.id, period_id: per!.id, ...l, mapping_approved: false })));
     await audit(s, 'financials_imported', per!.id, { lines: parsed.lines.length, untied: report.untied, flagged: report.flagged.length });
-    return { period_id: per!.id, lines: parsed.lines.length, skipped: parsed.skipped, untied: report.untied };
+    return { period_id: per!.id, lines: parsed.lines.length, skipped: parsed.skipped, untied: report.untied, flagged: report.flagged.length, statements };
   },
   async fin_map(s, b) {
     need(s.can.treasurer || s.can.manage);
@@ -667,7 +729,7 @@ const OPS: Record<string, Handler> = {
     if (r.changes.length) await audit(s, 'fin_mapping_changed', undefined, { changes: r.changes, briefs_reopened: r.reopened });
     return { ok: true, ...r };
   },
-  async brief_build(s, b) { need(s.can.treasurer || s.can.manage); return { id: await buildBrief(s.org.id, b.period_id) }; },
+  async brief_build(s, b) { need(s.can.treasurer || s.can.manage || s.can.gm); return { id: await buildBrief(s.org.id, b.period_id) }; },
   async brief_stage(s, b) {
     const db = getSupabaseAdmin();
     const { data: br } = await db.from('br_briefs').select('*').eq('id', b.id).eq('org_id', s.org.id).single();
@@ -694,6 +756,26 @@ const OPS: Record<string, Handler> = {
     need(s.can.treasurer || s.can.manage);
     await getSupabaseAdmin().from('br_reserve_settings').upsert({ org_id: s.org.id, reserve_cents: cents(b.reserve) ?? 0, committed_cents: cents(b.committed) ?? 0, annual_contribution_cents: cents(b.contribution) ?? 0, floor_cents: cents(b.floor) ?? 0, inflation_pct: Number(b.inflation_pct ?? 3), interest_pct: Number(b.interest_pct ?? 1), member_units: Number(b.member_units ?? 0), as_of: new Date().toISOString().slice(0, 10) });
     return { ok: true };
+  },
+  /**
+   * A reference document (the reserve study): its text, kept for search. The newest is the one Ask the Club reads
+   * (for people allowed to see financials); an earlier one is marked replaced, not deleted. Nothing else is
+   * filled in from it: the capital plan's components are entered on the Capital page.
+   */
+  async reference_upload(s, b) {
+    need(s.can.treasurer || s.can.manage || s.can.gm, 'Only the GM, the treasurer, the president, the secretary or a Boardroom administrator can upload the reserve study.');
+    const kind: unknown = b.kind;
+    if (!isReferenceKind(kind)) throw new Error('Unknown kind of document.');
+    const text = String(b.text ?? '').trim();
+    if (text.length < 500) throw new Error('That file has almost no text in it. Check it’s the full report, not a cover page or a scan.');
+    const db = getSupabaseAdmin();
+    const file = String(b.source_file ?? '').slice(0, 200) || null;
+    const title = (String(b.title ?? '').trim() || file || REFERENCE_KINDS[kind]).slice(0, 160);
+    const { data, error } = await db.from('br_reference_docs').insert({ org_id: s.org.id, kind, title, source_file: file, source_text: text, uploaded_by: s.person.id || null }).select('id').single();
+    if (error || !data) throw new Error('Couldn’t save that file. Please try again.');
+    await db.from('br_reference_docs').update({ replaced_at: new Date().toISOString() }).eq('org_id', s.org.id).eq('kind', kind).is('replaced_at', null).neq('id', data.id);
+    await audit(s, 'reference_uploaded', data.id, { kind, file, chars: text.length });
+    return { id: data.id };
   },
   async scenario(s, b) {
     need(s.can.finance);

@@ -16,7 +16,7 @@ const STATUS: Record<string, [string, string]> = {
   supported: ['green', 'Backed by your records'], partial: ['amber', 'Partly established'], not_found: ['gray', 'Unavailable to Ask'], review_required: ['amber', 'Secretary or counsel should confirm'],
   restricted: ['purple', 'Restricted record'],
 };
-const KIND: Record<string, string> = { bylaws: 'Governing document', statute: 'State law (ClubMode summary, not the official text)', decision: 'Decision', minutes: 'Approved minutes', finance: 'Financials', business: 'Current board business', packet: 'Board packet' };
+const KIND: Record<string, string> = { bylaws: 'Governing document', statute: 'State law (ClubMode summary, not the official text)', decision: 'Decision', minutes: 'Approved minutes', finance: 'Financials', business: 'Current board business', packet: 'Board packet', reference: 'Reserve study (uploaded report)' };
 
 const SUGGESTIONS: [string, string[]][] = [
   ['Governance', ['Can we raise dues 6%?', 'What requires a member vote?']],

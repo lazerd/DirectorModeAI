@@ -96,7 +96,7 @@ describe('public claims match the code', () => {
     expect(page).not.toMatch(/href="\/support"/);
   });
   test('the landing page qualifies personal AI', () => {
-    expect(src('app/boardroom/page.tsx')).toMatch(/if your club allows it and your plan supports custom connectors/);
+    expect(src('app/boardroom/page.tsx')).toMatch(/turns the connection on and a director’s ChatGPT or Claude plan supports custom connectors/);
   });
   test('Home names only what the club and the role allow', () => {
     const sample = aiPolicy({ is_demo: true });

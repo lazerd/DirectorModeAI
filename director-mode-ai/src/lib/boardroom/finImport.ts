@@ -349,3 +349,49 @@ export function revisionDiff(before: Cmp[], after: Cmp[]) {
   const removed = Array.from(b.entries()).filter(([k]) => !a.has(k)).map(([, x]) => x.account);
   return { changed, added, removed, key: lineKey };
 }
+
+/**
+ * One month's statements can arrive in two files (the guided upload: the income statement, then the balance
+ * sheet). fin_import with keep_other replaces only the statements in the new file and keeps the rest; this
+ * keeps the import check honest for that: the report says which file each statement came from, its tie-outs
+ * and flagged lines, and the combined figures the Financials page shows.
+ *
+ * `parts` records each file's own report and the statements it still supplies. A report from before parts
+ * existed counts as one part supplying whatever statements it imported. When a part supplied both statements
+ * and one is replaced, its tie-outs stay listed (they can't be told apart by statement); its totals are dropped
+ * for the replaced statement.
+ */
+type Statement = 'pl' | 'bs';
+type ReportPart = { statements: Statement[]; source: string | null; report: ImportReport };
+const STATEMENTS: Statement[] = ['pl', 'bs'];
+const core = (r: any): ImportReport => {
+  const { parts: _p, by_statement: _b, revision: _r, ...rest } = r ?? {};
+  return rest as ImportReport;
+};
+export function mergeStatementReports(old: any, oldSource: string | null, neu: ImportReport, newStatements: Statement[], newSource: string | null) {
+  const oldParts: ReportPart[] = old?.parts ?? (old ? [{ statements: STATEMENTS.filter((st) => (old.totals?.[st]?.lines ?? 0) > 0), source: oldSource, report: core(old) }] : []);
+  const parts: ReportPart[] = [
+    ...oldParts.map((p) => ({ ...p, statements: p.statements.filter((st) => !newStatements.includes(st)) })).filter((p) => p.statements.length),
+    { statements: newStatements, source: newSource, report: core(neu) },
+  ];
+  const owner = (st: Statement) => parts.find((p) => p.statements.includes(st)) ?? null;
+  const zero = { actual: 0, budget: null, prior: null, lines: 0 };
+  const totals = Object.fromEntries(STATEMENTS.map((st) => [st, owner(st)?.report.totals?.[st] ?? zero])) as ImportReport['totals'];
+  const by_statement = Object.fromEntries(STATEMENTS.filter((st) => owner(st)).map((st) => {
+    const p = owner(st)!;
+    // A file that supplied both statements: its tie-outs count once, against the income statement.
+    const first = p.statements[0] === st;
+    return [st, { source: p.source, untied: first ? p.report.untied ?? 0 : 0, flagged: first ? (p.report.flagged ?? []).length : 0 }];
+  }));
+  const report: ImportReport & { parts: ReportPart[]; by_statement: typeof by_statement } = {
+    lines: STATEMENTS.reduce((a, st) => a + (totals[st]?.lines ?? 0), 0),
+    skipped: parts.flatMap((p) => p.report.skipped ?? []),
+    ties: parts.flatMap((p) => p.report.ties ?? []),
+    untied: parts.reduce((a, p) => a + (p.report.untied ?? 0), 0),
+    flagged: parts.flatMap((p) => p.report.flagged ?? []),
+    signNote: Array.from(new Set(parts.map((p) => p.report.signNote).filter(Boolean))).join(' ') || null,
+    totals, parts, by_statement,
+  };
+  const sources = Array.from(new Set(parts.map((p) => p.source).filter(Boolean))) as string[];
+  return { report, sourceLabel: sources.join(' and ').slice(0, 200) || null };
+}
