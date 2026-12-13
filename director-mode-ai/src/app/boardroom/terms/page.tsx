@@ -46,7 +46,7 @@ export default function BoardroomTerms() {
       </LegalSection>
 
       <LegalSection title="Price and billing">
-        <p>Boardroom costs $99 a month or $1,000 a year for the whole board: every director, the GM and committees. A new club can set up before paying. Prices can change with at least 30 days’ notice, and a change applies from the next billing period.</p>
+        <p>Boardroom costs $99 a month or $1,000 a year for the whole club: the GM, the controller, every director and committees. A new club can set up before paying. Prices can change with at least 30 days’ notice, and a change applies from the next billing period.</p>
       </LegalSection>
 
       <LegalSection id="cancellation" title="Cancellation, export and deletion">

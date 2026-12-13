@@ -3,7 +3,7 @@ import LeadForm from '@/components/boardroom/LeadForm';
 
 export const metadata = {
   title: 'ClubMode Boardroom: software for private club boards',
-  description: 'Your club board’s bylaws, votes, decisions and finances in one place. Directors and the GM ask questions and see the records behind every answer. $99 a month for the whole board.',
+  description: 'Your club board’s bylaws, votes, decisions and finances in one place. Directors and the GM ask questions and see the records behind every answer. $99 a month or $1,000 a year for the whole club.',
   openGraph: { title: 'ClubMode Boardroom', description: 'Software for private club boards. Know the rules, vote properly, see money trouble coming.' },
 };
 
@@ -39,9 +39,9 @@ export default function Landing() {
             <p className="text-[11px] font-semibold uppercase leading-relaxed tracking-[0.08em] text-[#D8BE8C] sm:text-xs sm:tracking-[0.14em]">Private club governance, in the AI tools your board already uses</p>
             <h1 className="mt-3 font-br-serif text-[2.4rem] font-semibold leading-[1.08] [text-wrap:balance] sm:text-6xl">Ask ChatGPT or Claude about your club.</h1>
             <p className="mt-4 max-w-xl text-lg leading-relaxed text-white/80 sm:mt-6 sm:text-xl">Boardroom connects each director’s assistant to the bylaws, minutes and financials the club has authorized, so answers come with the source behind them.</p>
-            <div className="mt-6 flex flex-wrap items-center gap-x-4 gap-y-2 sm:mt-9">
-              <Link href="/boardroom/demo" className="inline-block rounded-lg bg-[#B08D57] px-6 py-3.5 text-lg font-semibold hover:bg-[#9A7843] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white">Try the sample board</Link>
-              <span className="text-sm text-white/60">$99/month for the whole board</span>
+            <div className="mt-6 flex flex-col items-start gap-y-3 sm:mt-9">
+              <Link href="/boardroom/demo" className="inline-block rounded-lg bg-[#B08D57] px-6 py-3.5 text-lg font-semibold hover:bg-[#9A7843] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white">Explore a sample club’s Boardroom</Link>
+              <span className="text-sm text-white/60">No signup. See a made-up club’s bylaws, votes and finances, and ask it questions.<br />$99 a month or $1,000 a year for your club, including the GM, the controller and every director.</span>
             </div>
           </div>
 
@@ -103,9 +103,9 @@ export default function Landing() {
 
       <section id="pricing" className="border-y border-[#E4DDD0] bg-white">
         <div className="mx-auto max-w-6xl px-6 py-14 text-center sm:py-20">
-          <h2 className="font-br-serif text-3xl font-semibold sm:text-4xl">One price for the whole board</h2>
+          <h2 className="font-br-serif text-3xl font-semibold sm:text-4xl">One price for the whole club</h2>
           <p className="mt-6 font-br-serif text-6xl font-semibold">$99<span className="text-xl font-normal text-[#7A766C]"> a month</span></p>
-          <p className="mt-3 text-[#5C5A55]">or $1,000 a year (save $188). Every director, the GM and committees included. Cancel anytime.</p>
+          <p className="mt-3 text-[#5C5A55]">or $1,000 a year (save $188), for the whole club: the GM, the controller, every director and committees. Cancel anytime.</p>
           <p className="mt-2 text-sm text-[#7A766C]">On the annual plan, that’s about 23 cents per membership per month for a 360-membership club.</p>
         </div>
       </section>
@@ -115,7 +115,7 @@ export default function Landing() {
         <p className="mt-4 text-lg text-[#4A4842]">Upload your bylaws, add your directors’ emails, and you’re running. We’ll help you load past minutes and financials.</p>
         <div className="mt-8 flex flex-wrap justify-center gap-3">
           <Link href="/boardroom/start" className="rounded-lg bg-[#0B1B2B] px-8 py-4 text-lg font-semibold text-white hover:bg-[#1A2F45]">Start your club’s Boardroom</Link>
-          <Link href="/boardroom/demo" className="rounded-lg px-8 py-4 text-lg font-semibold ring-1 ring-[#0B1B2B]/25 hover:bg-white">Try the demo first</Link>
+          <Link href="/boardroom/demo" className="rounded-lg px-8 py-4 text-lg font-semibold ring-1 ring-[#0B1B2B]/25 hover:bg-white">Explore the sample club first</Link>
         </div>
         <p className="mt-16 font-br-serif text-2xl font-semibold">Rather talk first?</p>
         <p className="mt-2 text-[#5C5A55]">Tell us about your club and we’ll set it up with you.</p>
