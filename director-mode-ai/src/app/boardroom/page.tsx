@@ -119,8 +119,8 @@ export default function Landing() {
           <Link href="/boardroom/start" className="rounded-lg bg-[#0B1B2B] px-8 py-4 text-lg font-semibold text-white hover:bg-[#1A2F45]">Start your club’s Boardroom</Link>
           <Link href="/boardroom/demo" className="rounded-lg px-8 py-4 text-lg font-semibold ring-1 ring-[#0B1B2B]/25 hover:bg-white">Explore the sample club first</Link>
         </div>
-        <p className="mt-16 font-br-serif text-2xl font-semibold">Rather talk first?</p>
-        <p className="mt-2 text-[#5C5A55]">Tell us about your club and we’ll set it up with you.</p>
+        <p className="mt-16 font-br-serif text-2xl font-semibold">Have questions first?</p>
+        <p className="mt-2 text-[#5C5A55]">Tell us about your club and we’ll answer them.</p>
         <div className="mt-6 rounded-2xl border border-[#E4DDD0] bg-white p-6 text-left sm:p-8"><LeadForm /></div>
       </section>
 
