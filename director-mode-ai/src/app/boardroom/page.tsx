@@ -8,18 +8,9 @@ export const metadata = {
 };
 
 const PROBLEMS = [
-  {
-    pain: 'Every two years, a new board that doesn’t know the rules.',
-    fix: 'Any director or your GM asks a question in plain English. The answer quotes the exact sentence from your bylaws or minutes, so anyone can check it.',
-  },
-  {
-    pain: 'Big decisions made by reply-all email.',
-    fix: 'Real votes with quorum and vote counts from your bylaws, and a permanent record of what was decided and why.',
-  },
-  {
-    pain: 'Money surprises nobody saw coming.',
-    fix: 'It reads your monthly financials and warns the board before reserves run short, not after.',
-  },
+  { pain: 'Find the rule in the bylaws.', fix: 'Ask in plain English. The answer quotes the exact sentence from your bylaws, so anyone can check it.' },
+  { pain: 'Understand what the board decided and why.', fix: 'Every motion, vote and reason is kept, so a new director can see what the last board did without asking the GM.' },
+  { pain: 'Keep financial context and reserve concerns in view.', fix: 'Boardroom reads your monthly financials and reserve plan and warns the board before reserves run short, not after.' },
 ];
 
 function Logo() {
@@ -43,35 +34,32 @@ export default function Landing() {
           </nav>
         </header>
 
-        <div className="mx-auto grid max-w-6xl items-center gap-12 px-6 pb-24 pt-6 sm:pt-14 lg:grid-cols-[1.1fr_1fr]">
+        <div className="mx-auto grid max-w-6xl items-center gap-8 px-6 pb-16 pt-6 sm:gap-12 sm:pb-24 sm:pt-14 lg:grid-cols-[1.1fr_1fr]">
           <div>
-            <p className="text-sm font-semibold text-[#D8BE8C]">Governance software for private clubs</p>
-            <h1 className="mt-3 font-br-serif text-[2.6rem] font-semibold leading-[1.05] sm:text-6xl">Boards change. Your club remembers.</h1>
-            <p className="mt-5 max-w-xl text-lg leading-relaxed text-white/80 sm:mt-6 sm:text-xl">Your club’s bylaws, past decisions and finances in one place, for every director and your GM. Ask Boardroom, or your own ChatGPT or Claude, and every answer shows the records behind it.</p>
-            <div className="mt-7 flex flex-wrap gap-3 sm:mt-9">
-              <Link href="/boardroom/demo" className="rounded-lg bg-[#B08D57] px-6 py-3.5 text-lg font-semibold hover:bg-[#9A7843] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white">Try the demo board</Link>
-              <Link href="/boardroom/start" className="rounded-lg px-6 py-3.5 text-lg font-semibold ring-1 ring-white/30 hover:bg-white/5">Get started</Link>
+            <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#D8BE8C] sm:text-xs sm:tracking-[0.14em]">Governance software for private clubs</p>
+            <h1 className="mt-3 font-br-serif text-[2.4rem] font-semibold leading-[1.08] [text-wrap:balance] sm:text-6xl">Know what your club decided—and why.</h1>
+            <p className="mt-4 max-w-xl text-lg leading-relaxed text-white/80 sm:mt-6 sm:text-xl">Boardroom puts your bylaws, board minutes, and financials in one searchable place. Ask a question in plain English and get an answer with the club record behind it.</p>
+            <div className="mt-6 sm:mt-9">
+              <Link href="/boardroom/demo" className="inline-block rounded-lg bg-[#B08D57] px-6 py-3.5 text-lg font-semibold hover:bg-[#9A7843] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white">Ask the demo board</Link>
             </div>
-            <p className="mt-5 text-sm text-white/60">$99 a month for your entire board. No signup needed to explore.</p>
+            <p className="mt-4 text-sm text-white/60">Explore the sample club without signing up · $99/month for the whole board</p>
           </div>
 
-          <div className="rounded-2xl bg-white p-6 text-[#0B1B2B] shadow-2xl">
-            <p className="text-sm text-[#7A766C]">A director asks</p>
-            <p className="mt-2 ml-auto w-fit max-w-[90%] rounded-2xl rounded-br-sm bg-[#0B1B2B] px-4 py-2.5 text-[15px] text-white">Can the board raise dues 6% next year on its own?</p>
-            <p className="mt-4 text-sm text-[#7A766C]">Boardroom answers</p>
-            <div className="mt-2 rounded-2xl rounded-tl-sm border border-[#E4DDD0] p-4 text-[15px]">
-              <p className="leading-relaxed"><strong>No.</strong> The board can raise dues by up to 5% a year on its own. A 6% increase needs the approval of “a majority of the votes cast by the Regular Members,” at a meeting of members or by written ballot.</p>
-              <figure className="mt-3 rounded-lg bg-[#FBF9F5] px-3 py-2.5">
-                <blockquote className="font-br-serif text-[14px] italic leading-snug">“The Board may increase the annual dues for Regular Memberships by not more than five percent (5%) in any fiscal year. Any larger increase requires the approval of a majority of the votes cast by the Regular Members, at a meeting of members or by written ballot.”</blockquote>
-                <figcaption className="mt-1 text-xs text-[#7A766C]">Quoted word for word from the bylaws (sample club, Section 3.3)</figcaption>
-              </figure>
+          <div className="rounded-2xl bg-white p-5 text-[#0B1B2B] shadow-2xl sm:p-6">
+            <p className="ml-auto w-fit max-w-[90%] rounded-2xl rounded-br-sm bg-[#0B1B2B] px-4 py-2.5 text-[15px] text-white">Can the board raise dues 6% without a member vote?</p>
+            <div className="mt-3 rounded-2xl rounded-tl-sm border border-[#E4DDD0] p-4 text-[15px]">
+              <p className="leading-relaxed"><strong>No.</strong> The sample club’s bylaws cap a board-approved increase at 5%. A larger increase needs member approval.</p>
+              <details className="mt-3 rounded-lg bg-[#FBF9F5] px-3 py-2.5">
+                <summary className="cursor-pointer text-sm text-[#7A5C2E]">Source: sample club bylaws, Section 3.3 · View quoted passage</summary>
+                <blockquote className="mt-2 font-br-serif text-[14px] italic leading-snug">“The Board may increase the annual dues for Regular Memberships by not more than five percent (5%) in any fiscal year. Any larger increase requires the approval of a majority of the votes cast by the Regular Members, at a meeting of members or by written ballot.”</blockquote>
+              </details>
             </div>
           </div>
         </div>
       </section>
 
-      <section className="mx-auto max-w-6xl px-6 py-24">
-        <h2 className="max-w-2xl font-br-serif text-4xl font-semibold leading-tight">Why clubs need it</h2>
+      <section className="mx-auto max-w-6xl px-6 py-16 sm:py-24">
+        <h2 className="max-w-2xl font-br-serif text-3xl font-semibold leading-tight sm:text-4xl">When board seats change, the club’s history shouldn’t depend on who remembers it.</h2>
         <div className="mt-12 divide-y divide-[#E4DDD0] border-y border-[#E4DDD0]">
           {PROBLEMS.map((p) => (
             <div key={p.pain} className="grid gap-3 py-8 md:grid-cols-2 md:gap-12">
@@ -80,31 +68,37 @@ export default function Landing() {
             </div>
           ))}
         </div>
-        <p className="mt-10 max-w-2xl text-lg text-[#4A4842]">If your club allows it and a director’s ChatGPT or Claude plan supports custom connectors, directors can also ask about the club from the AI they already use, limited to the kinds of records the club switches on. The AI can read, but it can never vote.</p>
       </section>
 
       <section id="security" className="border-t border-[#E4DDD0]">
-        <div className="mx-auto max-w-6xl px-6 py-20">
-          <h2 className="max-w-2xl font-br-serif text-4xl font-semibold leading-tight">Your club controls who sees what.</h2>
+        <div className="mx-auto max-w-6xl px-6 py-14 sm:py-20">
+          <h2 className="max-w-2xl font-br-serif text-3xl font-semibold leading-tight sm:text-4xl">Your club controls who sees what.</h2>
           <div className="mt-6 max-w-3xl space-y-4 text-lg leading-relaxed text-[#4A4842]">
-            <p>Invite your directors and GM by email. Each person sees what their role allows, and a director’s access expires automatically when their term ends.</p>
-            <p>Records marked executive session, draft minutes and individual votes are filtered out before Ask the Club or a director’s connected assistant looks anything up, and board packets show an executive-session item only as a neutral heading. Your club chooses whether AI is used at all, and can export its complete record at any time.</p>
+            <p>Invite your directors and GM by email. Each person sees what their role allows.</p>
+            <p>A director’s access tied to a term ends automatically on the end date your club records.</p>
+            <p>Executive-session records, draft minutes and individual votes are filtered out before Ask the Club or a connected assistant looks anything up. Board packets show an executive-session item only as a neutral heading.</p>
+            <p>AI can read records your club allows. It can never vote. Your club chooses whether AI is used at all, and can export its complete record at any time.</p>
           </div>
           <p className="mt-6"><Link href="/boardroom/security" className="text-lg font-semibold text-[#7A5C2E] underline-offset-2 hover:underline">See how we protect your club’s information →</Link></p>
         </div>
       </section>
 
+      <section className="mx-auto max-w-6xl px-6 py-14 sm:py-20">
+        <h2 className="max-w-2xl font-br-serif text-2xl font-semibold leading-tight sm:text-3xl">Use the AI your directors already have</h2>
+        <p className="mt-4 max-w-2xl text-lg leading-relaxed text-[#4A4842]">If your club allows it and a director’s ChatGPT or Claude plan supports custom connectors, they can ask about the club from there, limited to the kinds of records the club switches on.</p>
+      </section>
+
       <section id="pricing" className="border-y border-[#E4DDD0] bg-white">
-        <div className="mx-auto max-w-6xl px-6 py-20 text-center">
-          <h2 className="font-br-serif text-4xl font-semibold">One price for the whole board</h2>
+        <div className="mx-auto max-w-6xl px-6 py-14 text-center sm:py-20">
+          <h2 className="font-br-serif text-3xl font-semibold sm:text-4xl">One price for the whole board</h2>
           <p className="mt-6 font-br-serif text-6xl font-semibold">$99<span className="text-xl font-normal text-[#7A766C]"> a month</span></p>
           <p className="mt-3 text-[#5C5A55]">or $1,000 a year (save $188). Every director, the GM and committees included. Cancel anytime.</p>
           <p className="mt-2 text-sm text-[#7A766C]">On the annual plan, that’s about 23 cents per membership per month for a 360-membership club.</p>
         </div>
       </section>
 
-      <section id="start" className="mx-auto max-w-3xl px-6 py-24 text-center">
-        <h2 className="font-br-serif text-4xl font-semibold">Set up in an afternoon</h2>
+      <section id="start" className="mx-auto max-w-3xl px-6 py-16 text-center sm:py-24">
+        <h2 className="font-br-serif text-3xl font-semibold sm:text-4xl">Set up in an afternoon</h2>
         <p className="mt-4 text-lg text-[#4A4842]">Upload your bylaws, add your directors’ emails, and you’re running. We’ll help you load past minutes and financials.</p>
         <div className="mt-8 flex flex-wrap justify-center gap-3">
           <Link href="/boardroom/start" className="rounded-lg bg-[#0B1B2B] px-8 py-4 text-lg font-semibold text-white hover:bg-[#1A2F45]">Start your club’s Boardroom</Link>
