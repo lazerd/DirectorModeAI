@@ -112,7 +112,9 @@ export default function Landing() {
 
       <section id="start" className="mx-auto max-w-3xl px-6 py-16 text-center sm:py-24">
         <h2 className="font-br-serif text-3xl font-semibold sm:text-4xl">Set up in an afternoon</h2>
-        <p className="mt-4 text-lg text-[#4A4842]">Upload your bylaws, add your directors’ emails, and you’re running. We’ll help you load past minutes and financials.</p>
+        <p className="mt-4 text-lg text-[#4A4842]">Upload your bylaws, past minutes and financial statements yourself, one document at a time, then add your directors’ emails.</p>
+        <p className="mt-3 text-lg text-[#4A4842]">Only the people your club invites can see your documents. Other clubs never can.</p>
+        <p className="mt-3"><Link href="/boardroom/security" className="text-base font-semibold text-[#7A5C2E] underline underline-offset-4">How we protect your club’s information</Link></p>
         <div className="mt-8 flex flex-wrap justify-center gap-3">
           <Link href="/boardroom/start" className="rounded-lg bg-[#0B1B2B] px-8 py-4 text-lg font-semibold text-white hover:bg-[#1A2F45]">Start your club’s Boardroom</Link>
           <Link href="/boardroom/demo" className="rounded-lg px-8 py-4 text-lg font-semibold ring-1 ring-[#0B1B2B]/25 hover:bg-white">Explore the sample club first</Link>
