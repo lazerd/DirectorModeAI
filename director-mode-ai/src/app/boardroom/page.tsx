@@ -36,25 +36,38 @@ export default function Landing() {
 
         <div className="mx-auto grid max-w-6xl items-center gap-8 px-6 pb-16 pt-6 sm:gap-12 sm:pb-24 sm:pt-14 lg:grid-cols-[1.1fr_1fr]">
           <div>
-            <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#D8BE8C] sm:text-xs sm:tracking-[0.14em]">Governance software for private clubs</p>
-            <h1 className="mt-3 font-br-serif text-[2.4rem] font-semibold leading-[1.08] [text-wrap:balance] sm:text-6xl">Know what your club decided—and why.</h1>
-            <p className="mt-4 max-w-xl text-lg leading-relaxed text-white/80 sm:mt-6 sm:text-xl">Boardroom puts your bylaws, board minutes, and financials in one searchable place. Ask a question in plain English and get an answer with the club record behind it.</p>
-            <div className="mt-6 sm:mt-9">
-              <Link href="/boardroom/demo" className="inline-block rounded-lg bg-[#B08D57] px-6 py-3.5 text-lg font-semibold hover:bg-[#9A7843] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white">Ask the demo board</Link>
+            <p className="text-[11px] font-semibold uppercase leading-relaxed tracking-[0.08em] text-[#D8BE8C] sm:text-xs sm:tracking-[0.14em]">Private club governance, in the AI tools your board already uses</p>
+            <h1 className="mt-3 font-br-serif text-[2.4rem] font-semibold leading-[1.08] [text-wrap:balance] sm:text-6xl">Ask ChatGPT or Claude about your club.</h1>
+            <p className="mt-4 max-w-xl text-lg leading-relaxed text-white/80 sm:mt-6 sm:text-xl">Boardroom connects each director’s assistant to the bylaws, minutes and financials the club has authorized, so answers come with the source behind them.</p>
+            <div className="mt-6 flex flex-wrap items-center gap-x-4 gap-y-2 sm:mt-9">
+              <Link href="/boardroom/demo" className="inline-block rounded-lg bg-[#B08D57] px-6 py-3.5 text-lg font-semibold hover:bg-[#9A7843] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white">Try the sample board</Link>
+              <span className="text-sm text-white/60">$99/month for the whole board</span>
             </div>
-            <p className="mt-4 text-sm text-white/60">Explore the sample club without signing up · $99/month for the whole board</p>
           </div>
 
-          <div className="rounded-2xl bg-white p-5 text-[#0B1B2B] shadow-2xl sm:p-6">
-            <p className="ml-auto w-fit max-w-[90%] rounded-2xl rounded-br-sm bg-[#0B1B2B] px-4 py-2.5 text-[15px] text-white">Can the board raise dues 6% without a member vote?</p>
-            <div className="mt-3 rounded-2xl rounded-tl-sm border border-[#E4DDD0] p-4 text-[15px]">
-              <p className="leading-relaxed"><strong>No.</strong> The sample club’s bylaws cap a board-approved increase at 5%. A larger increase needs member approval.</p>
-              <details className="mt-3 rounded-lg bg-[#FBF9F5] px-3 py-2.5">
-                <summary className="cursor-pointer text-sm text-[#7A5C2E]">Source: sample club bylaws, Section 3.3 · View quoted passage</summary>
-                <blockquote className="mt-2 font-br-serif text-[14px] italic leading-snug">“The Board may increase the annual dues for Regular Memberships by not more than five percent (5%) in any fiscal year. Any larger increase requires the approval of a majority of the votes cast by the Regular Members, at a meeting of members or by written ballot.”</blockquote>
-              </details>
+          <figure className="text-[#0B1B2B]">
+            <div className="overflow-hidden rounded-2xl bg-white shadow-2xl">
+              <div className="flex items-center justify-between gap-3 border-b border-[#EDE7DC] px-4 py-2.5 text-[12px] sm:text-[13px]">
+                <span className="whitespace-nowrap font-semibold">Director’s assistant</span>
+                <span className="flex items-center gap-1.5 whitespace-nowrap text-[#2F5D45]"><span aria-hidden className="h-2 w-2 rounded-full bg-[#2F5D45]" />Connected to Boardroom</span>
+              </div>
+              <div className="space-y-3 p-4 sm:p-5">
+                <p className="ml-auto w-fit max-w-[88%] rounded-2xl rounded-br-sm bg-[#0B1B2B] px-4 py-2.5 text-[15px] text-white">Can the board raise dues 6% without a member vote?</p>
+                <div className="max-w-[94%] text-[15px] leading-relaxed">
+                  <p><strong>No.</strong> Section 3.3 of the club’s bylaws lets the board raise Regular dues by up to 5% a year. A 6% increase needs a majority of the votes cast by the Regular Members.</p>
+                  <details className="mt-3 rounded-lg border border-[#E4DDD0] bg-[#FBF9F5] px-3 py-2.5">
+                    <summary className="cursor-pointer text-[13px] font-semibold text-[#7A5C2E]">From Boardroom: Bylaws, Section 3.3 (sample club)</summary>
+                    <blockquote className="mt-2 font-br-serif text-[14px] italic leading-snug">“The Board may increase the annual dues for Regular Memberships by not more than five percent (5%) in any fiscal year. Any larger increase requires the approval of a majority of the votes cast by the Regular Members, at a meeting of members or by written ballot.”</blockquote>
+                  </details>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 border-t border-[#EDE7DC] bg-[#FBF9F5] px-4 py-2.5 text-[12px] text-[#55534E]">
+                <span>Sources:</span>
+                {['Bylaws', 'Minutes', 'Financials'].map((x) => <span key={x} className="rounded-full border border-[#D9D1C2] bg-white px-2.5 py-0.5 font-semibold text-[#0B1B2B]">{x}</span>)}
+              </div>
             </div>
-          </div>
+            <figcaption className="mt-3 text-[13px] leading-relaxed text-white/60">Works when your club turns the connection on and a director’s ChatGPT or Claude plan supports custom connectors. Everything also works inside Boardroom.</figcaption>
+          </figure>
         </div>
       </section>
 
