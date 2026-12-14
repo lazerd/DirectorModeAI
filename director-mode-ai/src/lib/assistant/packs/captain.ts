@@ -429,6 +429,12 @@ async function planLineup(
   });
 
   const counts = await committedCounts(db, teamId, match.id);
+  const { count: matchesLeft } = await db
+    .from('captain_matches')
+    .select('id', { count: 'exact', head: true })
+    .eq('team_id', teamId)
+    .eq('status', 'scheduled')
+    .gte('match_at', match.match_at);
   const singlesSoFar = await singlesCounts(db, teamId, match.id);
   const soFar = await soFarCounts(db, teamId, match.id);
   const rules = rulesFor(team);
@@ -448,6 +454,7 @@ async function planLineup(
       singlesPlayed: singlesSoFar[p.id] ?? 0,
       matchesPlayed: booked,
       needsEligibility: need > 0 && booked < need,
+      eligibilityShort: Math.max(0, need - booked),
       sortOrder: p.sort_order == null ? null : Number(p.sort_order),
       singlesOrder: p.singles_order == null ? null : Number(p.singles_order),
       wtn: p.wtn == null ? null : Number(p.wtn),
@@ -512,7 +519,7 @@ async function planLineup(
         partnerPrefs,
         neverPairs,
         pairHistory: history,
-        captainingStyle: style,
+        captainingStyle: style === 'equal_play' ? 'equal_play' : 'play_to_win',
       })
     : generateLineup({
         available,
@@ -524,6 +531,7 @@ async function planLineup(
         leagueType: (team.league_type as LeagueType) || 'usta_adult',
         combinedRatingCap: capForTeam(team),
         captainingStyle: style,
+        matchesLeft,
       });
 
   const nameOf = (id: string | null) => (id ? players.find((p) => p.id === id)?.name ?? '—' : '—');

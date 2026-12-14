@@ -45,6 +45,12 @@ export type Player = {
   matchesPlayed: number;
   /** true when the player still needs matches to qualify for playoffs */
   needsEligibility: boolean;
+  /**
+   * Matches still needed for playoff eligibility, counting lineups already
+   * saved. 0 or undefined when qualified or the league has no playoffs.
+   * Read by qualify_then_win.
+   */
+  eligibilityShort?: number;
   /** soft nudge from day/time preferences: positive = prefers this slot */
   preferenceNudge?: number;
   /**
@@ -110,8 +116,13 @@ export type PairRecord = {
  *                 tiebreaker only (this is the historical behaviour).
  *   equal_play  — everyone gets as close to the same number of matches as the
  *                 schedule allows, even when that benches a stronger player.
+ *   qualify_then_win — strongest side every week, EXCEPT that a player who still
+ *                 needs matches for playoff eligibility is seated once the
+ *                 season is running out of matches for them to get there.
+ *                 Gets as many players qualified as the schedule allows while
+ *                 keeping every other spot for the strongest available.
  */
-export type CaptainingStyle = 'play_to_win' | 'equal_play';
+export type CaptainingStyle = 'play_to_win' | 'equal_play' | 'qualify_then_win';
 
 export type LineupInput = {
   available: Player[];
@@ -126,6 +137,11 @@ export type LineupInput = {
   combinedRatingCap?: number | null;
   /** defaults to play_to_win so existing callers are unchanged */
   captainingStyle?: CaptainingStyle;
+  /**
+   * Matches left in the regular season INCLUDING this one. qualify_then_win
+   * uses it to tell who is running out of chances to qualify.
+   */
+  matchesLeft?: number | null;
 };
 
 export type CourtAssignment = {
@@ -436,6 +452,62 @@ function buildPairs(
 }
 
 /**
+ * qualify_then_win: who MUST play this week so the most players qualify.
+ *
+ * slack = matches left (this one included) minus matches still needed. A player
+ * with slack <= 1 has to play now or almost every remaining week, so they are
+ * marked mustPlay (the same hard seat equal_play uses). One week of slack is
+ * kept on purpose: a player who waits until slack 0 is one "can't make it"
+ * away from missing playoffs.
+ *
+ * When more players are urgent than there are spots, the ones closest to
+ * qualifying go first: a spot spent on someone one match short makes a
+ * qualifier; the same spot on someone three short may not. Players who can no
+ * longer qualify (need more than are left) are not forced — that would bench a
+ * stronger teammate for nothing — and the captain is told.
+ *
+ * Everyone else competes on strength exactly as under play_to_win.
+ */
+function qualifyPool(
+  available: Player[],
+  needed: number,
+  matchesLeft: number | null,
+): { pool: Player[]; notes: string[] } {
+  const notes: string[] = [];
+  if (matchesLeft == null || matchesLeft <= 0) return { pool: available, notes };
+  const short = (p: Player) => p.eligibilityShort ?? 0;
+  const lostCause = available.filter((p) => short(p) > matchesLeft);
+  if (lostCause.length) {
+    notes.push(
+      `${lostCause.map((p) => p.name).join(', ')} can no longer reach playoff eligibility (${
+        lostCause.length === 1 ? 'needs' : 'need'
+      } more matches than are left), so ${lostCause.length === 1 ? 'is' : 'are'} picked on strength.`,
+    );
+  }
+  const urgent = available
+    .filter((p) => short(p) > 0 && short(p) <= matchesLeft && matchesLeft - short(p) <= 1)
+    .sort(
+      (a, b) =>
+        matchesLeft - short(a) - (matchesLeft - short(b)) || // least slack first
+        short(a) - short(b) || // closest to qualifying next
+        byStrength(a, b),
+    );
+  const seat = new Set(urgent.slice(0, needed).map((p) => p.id));
+  const leftOut = urgent.slice(needed);
+  if (leftOut.length) {
+    notes.push(
+      `More players need matches to qualify than there are spots this week; ${leftOut
+        .map((p) => p.name)
+        .join(', ')} could not be fitted in.`,
+    );
+  }
+  return {
+    pool: available.map((p) => (seat.has(p.id) ? { ...p, mustPlay: true } : p)),
+    notes,
+  };
+}
+
+/**
  * equal_play: restrict the pool to the players who have played least.
  *
  * Implemented as a HARD tier gate, not a scoring weight, and that distinction
@@ -547,6 +619,11 @@ export function generateLineup(input: LineupInput): LineupResult {
     available = pool;
     if (note) warnings.push(note);
   }
+  if (style === 'qualify_then_win') {
+    const { pool, notes } = qualifyPool(available, needed, input.matchesLeft ?? null);
+    available = pool;
+    warnings.push(...notes);
+  }
 
   /**
    * Stamp every player with their place in the strength order, 0 = strongest.
@@ -571,7 +648,7 @@ export function generateLineup(input: LineupInput): LineupResult {
       // preference. equal_play has already chosen who plays, so it only breaks
       // ties the fairness tier left behind.
       strengthBonus:
-        (style === 'play_to_win' ? W_STRENGTH_PICK : W_STRENGTH_TIE) * (1 - rank / span),
+        (style === 'equal_play' ? W_STRENGTH_TIE : W_STRENGTH_PICK) * (1 - rank / span),
     };
   });
 

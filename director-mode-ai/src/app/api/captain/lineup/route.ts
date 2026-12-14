@@ -113,6 +113,14 @@ export async function POST(req: Request) {
     // nothing is marked played yet, and counting only played matches makes
     // every player look equally rested, which silently disables equal_play.
     const counts = await committedCounts(db, teamId, body.match_id);
+    // Regular-season matches from this one on, this one included: how many
+    // chances a player still has to qualify (qualify_then_win).
+    const { count: matchesLeft } = await db
+      .from('captain_matches')
+      .select('id', { count: 'exact', head: true })
+      .eq('team_id', teamId)
+      .eq('status', 'scheduled')
+      .gte('match_at', match.match_at as string);
     const singlesSoFar = await singlesCounts(db, teamId, body.match_id);
     const rules = rulesFor(team);
     const history = await pairRecords(db, teamId);
@@ -139,6 +147,7 @@ export async function POST(req: Request) {
           // Measured against booked matches so a player already scheduled into
           // enough of them stops being pushed up the order every week.
           needsEligibility: need > 0 && booked < need,
+          eligibilityShort: Math.max(0, need - booked),
           // captain's manual strength rank; null falls back to rating
           sortOrder: p.sort_order == null ? null : Number(p.sort_order),
           // separate singles ranking; null falls back to sort_order
@@ -249,7 +258,8 @@ export async function POST(req: Request) {
           partnerPrefs,
           neverPairs,
           pairHistory: history,
-          captainingStyle: styleFor(team),
+          // JTT has its own rules; qualifying-first is a USTA adult idea.
+          captainingStyle: styleFor(team) === 'equal_play' ? 'equal_play' : 'play_to_win',
         })
       : generateLineup({
       available,
@@ -263,6 +273,7 @@ export async function POST(req: Request) {
       // equal_play is a hard tier gate on matches played, so this is the switch
       // that decides whether a stronger player gets benched for fairness.
       captainingStyle: styleFor(team),
+      matchesLeft,
         });
 
     const nameOf = (id: string | null) =>
@@ -323,6 +334,18 @@ export async function POST(req: Request) {
         .join(', ');
       summary.push(
         `Equal play is on, so who is IN the running was decided by matches already committed (${spread}) — anyone further behind gets the spot before a stronger teammate who is ahead. A lineup counts the moment you save it, not when the score is entered.`,
+      );
+    } else if (style === 'qualify_then_win') {
+      const short = available.filter((p) => (p.eligibilityShort ?? 0) > 0);
+      summary.push(
+        `This team is set to qualify players, then win: the strongest available side plays, except that anyone running out of matches to reach playoff eligibility is put in first. ${matchesLeft ?? 0} ${
+          (matchesLeft ?? 0) === 1 ? 'match is' : 'matches are'
+        } left, this one included.` +
+          (short.length
+            ? ` Still short of eligibility among those available: ${short
+                .map((p) => `${p.name} (${p.eligibilityShort} more)`)
+                .join(', ')}.`
+            : ' Everyone available is already on track to qualify.'),
       );
     } else {
       summary.push(

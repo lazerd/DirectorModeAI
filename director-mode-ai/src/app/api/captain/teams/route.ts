@@ -177,7 +177,7 @@ export async function PATCH(req: Request) {
   if (body.level !== undefined) patch.level = body.level.trim() || null;
 
   if (body.captaining_style !== undefined) {
-    if (body.captaining_style !== 'play_to_win' && body.captaining_style !== 'equal_play') {
+    if (!['play_to_win', 'equal_play', 'qualify_then_win'].includes(body.captaining_style)) {
       return NextResponse.json({ error: 'Unknown captaining style.' }, { status: 400 });
     }
     patch.captaining_style = body.captaining_style;

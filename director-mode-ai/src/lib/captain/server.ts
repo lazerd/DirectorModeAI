@@ -110,7 +110,9 @@ export const DEFAULT_LINEUP_LEAD_DAYS = 7;
  * column must never silently start benching people.
  */
 export function styleFor(team: { captaining_style?: string | null }): CaptainingStyle {
-  return team.captaining_style === 'equal_play' ? 'equal_play' : 'play_to_win';
+  return team.captaining_style === 'equal_play' || team.captaining_style === 'qualify_then_win'
+    ? team.captaining_style
+    : 'play_to_win';
 }
 
 /**

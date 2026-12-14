@@ -49,6 +49,12 @@ const STYLES = [
     blurb:
       'Everyone gets as close to the same number of matches as the schedule allows — even when that benches a stronger player.',
   },
+  {
+    value: 'qualify_then_win',
+    title: 'Qualify players, then win',
+    blurb:
+      'Strongest available side every week, except that anyone who still needs matches for playoffs is put in before the season runs out of chances for them.',
+  },
 ] as const;
 
 /** What PATCH /api/captain/teams hands back beyond plain success. */
@@ -107,7 +113,9 @@ export default function TeamSettingsPanel({
 }: Props) {
   const router = useRouter();
   const [style, setStyle] = useState(
-    captainingStyle === 'equal_play' ? 'equal_play' : 'play_to_win',
+    captainingStyle === 'equal_play' || captainingStyle === 'qualify_then_win'
+      ? captainingStyle
+      : 'play_to_win',
   );
   const [poll, setPoll] = useState(String(pollLeadDays ?? 21));
   const [lineup, setLineup] = useState(String(lineupLeadDays ?? 7));
@@ -201,7 +209,7 @@ export default function TeamSettingsPanel({
 
       <h3 className="text-white/50 text-sm uppercase tracking-wide mt-6 mb-2">How you captain</h3>
 
-      <div className="mt-4 grid gap-3 sm:grid-cols-2">
+      <div className="mt-4 grid gap-3 sm:grid-cols-3">
         {STYLES.map((s) => {
           const on = style === s.value;
           return (
