@@ -138,8 +138,10 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** One polite search. Backs off on 429/5xx rather than leaning on their server. */
 export async function searchItf(term: string): Promise<Item[]> {
+  // No ratings filter: the ITF "rating" filter only sees SINGLES, so a player
+  // with a doubles-only WTN (Liz Lawrence, 12/14/26) vanished from every
+  // search. classify() already drops anyone without a usable number.
   const filter = {
-    ratings: [{ type: 'ITF', rating: { gte: MIN_WTN, lte: MAX_WTN }, confidence: { gt: 0 } }],
     search: { term, exactMatch: true },
     nationalityCodes: ['USA'],
   };
