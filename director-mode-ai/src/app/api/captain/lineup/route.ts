@@ -15,6 +15,7 @@ import {
   rulesFor,
   styleFor,
 } from '@/lib/captain/server';
+import { applyLineRules, describeRule, lineRuleViolations, parseLineRules } from '@/lib/captain/lineRules';
 import {
   generateLineup,
   requiredMatches,
@@ -246,7 +247,7 @@ export async function POST(req: Request) {
       squad = { max: squadMax, otherYes, joinedAt };
     }
 
-    const result = multiLine
+    let result = multiLine
       ? generateJttLineup({
           available,
           singlesCourts,
@@ -275,6 +276,12 @@ export async function POST(req: Request) {
       captainingStyle: styleFor(team),
       matchesLeft,
         });
+    // League line rules (e.g. doubles line 2 must be 2.5s) are hard: fix up
+    // whatever the generator produced so the sheet is legal.
+    const lineRules = parseLineRules((team as { line_rules?: unknown }).line_rules);
+    if (!multiLine && lineRules.length) {
+      result = applyLineRules(result, available, lineRules, singlesCourts);
+    }
 
     const nameOf = (id: string | null) =>
       id ? ((players as { id: string; name: string }[]) || []).find((p) => p.id === id)?.name ?? null : null;
@@ -321,6 +328,13 @@ export async function POST(req: Request) {
       );
     }
 
+    if (lineRules.length) {
+      summary.push(
+        `League rule${lineRules.length === 1 ? '' : 's'}: ${lineRules
+          .map((r) => describeRule(r, singlesCourts).toLowerCase())
+          .join('; ')}. The lineup follows ${lineRules.length === 1 ? 'it' : 'them'}.`,
+      );
+    }
     if (style === 'equal_play') {
       // Name the numbers being compared, because "equal play" is the setting a
       // captain is most likely to think is broken when it is working.
@@ -460,6 +474,21 @@ export async function POST(req: Request) {
   // -------------------------------------------------------------------- save
   if (body.action === 'save') {
     const courts = body.courts || [];
+
+    // Hard league rules: refuse a sheet that would forfeit a line.
+    const rules = parseLineRules((team as { line_rules?: unknown }).line_rules);
+    if (rules.length && courts.length) {
+      const { data: ros } = await db.from('captain_players').select('id, name, rating').eq('team_id', teamId);
+      const rows = (ros as { id: string; name: string; rating: number | null }[]) || [];
+      const bad = lineRuleViolations(
+        courts as { courtNumber: number; player1Id: string | null; player2Id: string | null }[],
+        new Map(rows.map((r) => [r.id, r.rating == null ? null : Number(r.rating)])),
+        new Map(rows.map((r) => [r.id, r.name])),
+        rules,
+        Number(match.singles_courts ?? 0),
+      );
+      if (bad.length) return NextResponse.json({ error: bad.join(' ') }, { status: 400 });
+    }
 
     /**
      * Saving is a delete-and-reinsert, so every answer a player has given about

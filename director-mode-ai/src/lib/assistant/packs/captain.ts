@@ -15,6 +15,7 @@ import {
   styleFor,
   type TeamRow,
 } from '@/lib/captain/server';
+import { applyLineRules, parseLineRules } from '@/lib/captain/lineRules';
 import {
   eligibilityReport,
   generateLineup,
@@ -507,7 +508,7 @@ async function planLineup(
   }
 
   const style = styleFor(team);
-  const result = multiLine
+  let result = multiLine
     ? generateJttLineup({
         available,
         singlesCourts,
@@ -533,6 +534,10 @@ async function planLineup(
         captainingStyle: style,
         matchesLeft,
       });
+  {
+    const lineRules = parseLineRules((team as { line_rules?: unknown }).line_rules);
+    if (!multiLine && lineRules.length) result = applyLineRules(result, available, lineRules, singlesCourts);
+  }
 
   const nameOf = (id: string | null) => (id ? players.find((p) => p.id === id)?.name ?? '—' : '—');
   const courts: SavedCourt[] = result.courts.map((c) => ({
