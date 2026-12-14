@@ -206,7 +206,7 @@ export function pageIds(page: string | undefined): { teamId: string | null; matc
   return { teamId: m?.[1] ?? null, matchId: m?.[2] ?? null };
 }
 
-function pickTeam(ctx: Ctx, ref: unknown): CaptainTeamRef | Err {
+export function pickTeam(ctx: Ctx, ref: unknown): CaptainTeamRef | Err {
   const list = ctx.teams.map((t) => `${t.name} (${t.role})`);
   let team: CaptainTeamRef | undefined;
   const s = typeof ref === 'string' ? ref.trim() : '';
@@ -569,7 +569,9 @@ async function planLineup(
   explanation.push(
     style === 'equal_play'
       ? 'Equal play is on: fewest matches already committed get the spots first, then strength.'
-      : 'Play to win is on: strongest available side; fairness is only a tiebreaker.',
+      : style === 'qualify_then_win'
+        ? 'Qualify players, then win is on: strongest available side, except players who still need matches for playoffs go in before they run out of chances.'
+        : 'Play to win is on: strongest available side; fairness is only a tiebreaker.',
   );
   const answered = [...answers.values()];
   const maybe = answered.filter((s) => s === 'maybe').length;

@@ -104,7 +104,12 @@ export type AuthorizeParams = {
 };
 
 /** The product a sign-in is for, from the resource the client asked for. */
-export const productFor = (p: { resource?: string | null }) => ((p.resource ?? '').includes('/api/boardroom') ? 'ClubMode Boardroom' : 'Racquets IRL');
+export const productFor = (p: { resource?: string | null }) => {
+  const r = p.resource ?? '';
+  if (r.includes('/api/boardroom')) return 'ClubMode Boardroom';
+  if (r.includes('/api/captain')) return 'CaptainMode';
+  return 'Racquets IRL';
+};
 
 /** Checks every authorize parameter. Returns the client's display name. */
 export async function checkAuthorize(p: AuthorizeParams): Promise<{ clientName: string }> {
