@@ -23,6 +23,7 @@ import FormOrderPanel from '@/components/captain/FormOrderPanel';
 import NeverPairPanel from '@/components/captain/NeverPairPanel';
 import SeasonAvailabilityPanel from '@/components/captain/SeasonAvailabilityPanel';
 import TeamHostNotes from '@/components/captain/TeamHostNotes';
+import LeagueInfoPanel from '@/components/captain/LeagueInfoPanel';
 import { resolveClubTimeZone } from '@/lib/captain/clubTime';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { defaultCourts, leagueSpec } from '@/lib/captain/leagues';
@@ -95,6 +96,7 @@ export default async function TeamHub({
     source_site: string | null;
     source_team_id: string | null;
     court_format: number | null;
+    league_info?: string | null;
   };
 
   // What a new match starts with. The team's own numbers if it has them,
@@ -453,6 +455,7 @@ export default async function TeamHub({
 
       {view === 'schedule' && (
       <>
+      <LeagueInfoPanel teamId={team.id} info={team.league_info ?? null} />
       {/* Host clubs' emails, forwarded to the team's address or pasted on a match. */}
       <TeamHostNotes teamId={team.id} timeZone={timeZone} />
 

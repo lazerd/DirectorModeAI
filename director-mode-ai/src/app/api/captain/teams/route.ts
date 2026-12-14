@@ -160,6 +160,8 @@ export async function PATCH(req: Request) {
     /** Most players brought to one match; null = league default. */
     max_players?: number | null;
     source_team_id?: string;
+    /** League rules and deadlines for this team, shown on the Schedule tab. */
+    league_info?: string | null;
   };
 
   const ctx = await requireTeam(body.team_id || '');
@@ -175,6 +177,11 @@ export async function PATCH(req: Request) {
   // Blank is allowed: a captain who typed the division wrong should be able to
   // clear it, not be stuck with it.
   if (body.level !== undefined) patch.level = body.level.trim() || null;
+  if (body.league_info !== undefined) {
+    const t = (body.league_info ?? '').trim();
+    if (t.length > 8000) return NextResponse.json({ error: 'That is too long to save (8,000 characters max).' }, { status: 400 });
+    patch.league_info = t || null;
+  }
 
   if (body.captaining_style !== undefined) {
     if (!['play_to_win', 'equal_play', 'qualify_then_win'].includes(body.captaining_style)) {
