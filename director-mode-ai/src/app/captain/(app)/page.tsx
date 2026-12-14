@@ -114,6 +114,7 @@ export default async function CaptainHome() {
                           month: 'short',
                           day: 'numeric',
                           hour: 'numeric',
+                          minute: '2-digit',
                           timeZone: tzByTeam.get(t.id) ?? CLUB_TZ,
                         }).format(new Date(next.match_at))}
                       </div>
