@@ -141,6 +141,8 @@ export async function POST(req: Request) {
           needsEligibility: need > 0 && booked < need,
           // captain's manual strength rank; null falls back to rating
           sortOrder: p.sort_order == null ? null : Number(p.sort_order),
+          // separate singles ranking; null falls back to sort_order
+          singlesOrder: p.singles_order == null ? null : Number(p.singles_order),
           // WTN is the objective court-order input: lower is stronger, and the
           // generator only uses it when the whole sheet has one.
           wtn: p.wtn == null ? null : Number(p.wtn),

@@ -13,6 +13,7 @@
  * moved on by the next run. Now a send stays due until it happens, and each
  * `*_sent_at` stamp is what stops it repeating.
  */
+import { syncTeamWtn } from '@/lib/captain/wtnItf';
 import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { sendAll } from '@/lib/captain/emails';
@@ -20,6 +21,8 @@ import { EMAIL_KINDS, KIND_META, isDue, type EmailKind, type MatchRow } from '@/
 import { loadTeamEmailContext, payloadsFor, MATCH_COLUMNS } from '@/lib/captain/timelineSend';
 
 export const dynamic = 'force-dynamic';
+// Room for the WTN refresh after the emails.
+export const maxDuration = 60;
 
 /** No point loading matches whose longest lead time could not have arrived yet. */
 const HORIZON_DAYS = 150;
@@ -113,5 +116,26 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  return NextResponse.json(summary);
+  /*
+   * WTN upkeep for teams that are in season: refresh matched players weekly
+   * and retry unmatched names monthly (windows in wtnItf). Only unambiguous
+   * matches are written; anything that needs a pick waits for the captain's
+   * "Look up WTNs now". Capped so the run stays short, and never allowed to
+   * fail the email pass above.
+   */
+  let wtnBudget = 25;
+  const wtn = { updated: 0, errors: 0 };
+  for (const teamId of byTeam.keys()) {
+    if (wtnBudget <= 0) break;
+    try {
+      const r = await syncTeamWtn(admin, teamId, { budget: wtnBudget, delayMs: 400 });
+      const used = r.updated.length + r.needsPick.length + r.notFound.length;
+      wtnBudget -= Math.max(used, 1);
+      wtn.updated += r.updated.length;
+    } catch {
+      wtn.errors++;
+    }
+  }
+
+  return NextResponse.json({ ...summary, wtn });
 }

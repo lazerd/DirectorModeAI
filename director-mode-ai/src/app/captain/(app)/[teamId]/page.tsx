@@ -588,7 +588,22 @@ export default async function TeamHub({
       <>
       <SeasonAvailabilityPanel
         teamId={team.id}
-        totalMatches={upcoming.length}
+        totalMatches={upcoming.filter((m) => !m.date_tbd).length}
+        matches={upcoming
+          .filter((m) => !m.date_tbd)
+          .map((m) => ({
+            id: m.id as string,
+            label: `${new Intl.DateTimeFormat('en-US', {
+              weekday: 'short',
+              month: 'short',
+              day: 'numeric',
+              hour: 'numeric',
+              minute: '2-digit',
+              timeZone,
+            }).format(new Date(m.match_at as string))} · ${m.is_home ? 'Home' : 'Away'} vs ${
+              (m.opponent as string) || 'TBD'
+            }`,
+          }))}
         players={roster
           .filter((p) => !p.is_sub)
           .map((p) => ({

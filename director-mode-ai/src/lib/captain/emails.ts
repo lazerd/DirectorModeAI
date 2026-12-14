@@ -798,7 +798,14 @@ export function seasonAvailabilityEmail(
   team: string,
   matches: MatchInfo[],
   r: Recipient,
-  opts?: { tz?: string; reminder?: boolean; answered?: number; pending?: MatchInfo[] },
+  opts?: {
+    tz?: string;
+    reminder?: boolean;
+    answered?: number;
+    pending?: MatchInfo[];
+    /** The captain chose only some of the season's matches to ask about. */
+    subset?: boolean;
+  },
 ): { to: string; subject: string; html: string } {
   const tz = opts?.tz;
   const pending = opts?.pending ?? [];
@@ -811,7 +818,10 @@ export function seasonAvailabilityEmail(
          date${pending.length === 1 ? ' is' : 's are'} set.
        </p>`
     : '';
-  const link = `${BASE}/captain/availability/${r.token}`;
+  // A subset send opens the player page on just those matches.
+  const link = `${BASE}/captain/availability/${r.token}${
+    opts?.subset ? `?only=${matches.map((m) => m.id).join(',')}` : ''
+  }`;
   const left = opts?.answered != null ? matches.length - opts.answered : matches.length;
 
   const rows = matches
@@ -850,11 +860,19 @@ export function seasonAvailabilityEmail(
     to: r.email,
     subject: opts?.reminder
       ? `Reminder: ${team} availability (${left} date${left === 1 ? '' : 's'} left)`
-      : `${team}: mark your availability for all ${matches.length} matches`,
+      : opts?.subset
+        ? `${team}: can you play ${matches.length === 1 ? 'this match' : `these ${matches.length} matches`}?`
+        : `${team}: mark your availability for all ${matches.length} matches`,
     html: shell(
       title,
       `<p style="font-size:16px;line-height:1.5;margin:0 0 18px">
-         ${pending.length ? 'Here are the match dates that are set.' : 'The schedule is final.'} Open your personal page and tap <strong>Yes</strong>,
+         ${
+           opts?.subset
+             ? `Your captain is asking about ${matches.length === 1 ? 'this match' : `these ${matches.length} matches`} first.`
+             : pending.length
+               ? 'Here are the match dates that are set.'
+               : 'The schedule is final.'
+         } Open your personal page and tap <strong>Yes</strong>,
          <strong>No</strong>, or <strong>Maybe</strong> for each of the ${matches.length} match dates
          below. It takes about a minute, and you can change an answer any time.
        </p>
@@ -871,7 +889,7 @@ export function seasonAvailabilityEmail(
        <div style="margin:20px 0 0">
          ${button(
            `${BASE}/api/captain/calendar/${r.token}`,
-           `📅 Add all ${matches.length} to my calendar`,
+           opts?.subset ? '📅 Add every match date to my calendar' : `📅 Add all ${matches.length} to my calendar`,
            '#e2e8f0',
          )}
        </div>

@@ -113,6 +113,8 @@ export async function POST(req: Request) {
     include_subs?: boolean;
     preview?: boolean;
     player_ids?: string[];
+    /** Ask about only these matches (e.g. the next two). Omitted = every dated match. */
+    match_ids?: string[];
   };
   if (!body.team_id) return NextResponse.json({ error: 'team_id is required.' }, { status: 400 });
 
@@ -122,8 +124,14 @@ export async function POST(req: Request) {
   const tz = await resolveClubTimeZone(getSupabaseAdmin(), team.club_id);
 
   const all = await upcomingAll(db, teamId);
-  const matches = all.filter((m) => !m.dateTbd);
-  const pending = all.filter((m) => m.dateTbd);
+  const picked = body.match_ids?.length ? new Set(body.match_ids) : null;
+  const matches = all.filter((m) => !m.dateTbd && (!picked || picked.has(m.id)));
+  // A chosen subset is its own question; listing the undated weeks under it would
+  // read as if those were being asked about too.
+  const pending = picked ? [] : all.filter((m) => m.dateTbd);
+  if (picked && !matches.length) {
+    return NextResponse.json({ error: 'None of the ticked matches is upcoming with a date.' }, { status: 400 });
+  }
   if (!matches.length) {
     return NextResponse.json(
       {
@@ -182,7 +190,7 @@ export async function POST(req: Request) {
         team.name,
         matches,
         { playerId: p.id, name: p.name, email: p.email as string, token: p.player_token },
-        { tz, reminder: !!body.only_missing, answered: answeredCount[p.id] ?? 0, pending },
+        { tz, reminder: !!body.only_missing, answered: answeredCount[p.id] ?? 0, pending, subset: !!picked },
       ),
       p.contact2_email,
     ),

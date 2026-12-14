@@ -11,16 +11,32 @@ import { useRouter } from 'next/navigation';
 import EmailPreviewModal, { type EmailPreview } from './EmailPreviewModal';
 
 type Row = { id: string; name: string; email: string | null; answered: number };
+type MatchOpt = { id: string; label: string };
+type SendOpts = { onlyMissing: boolean; playerIds?: string[] };
 
 export default function SeasonAvailabilityPanel({
   teamId,
   totalMatches,
   players,
+  matches = [],
 }: {
   teamId: string;
   totalMatches: number;
   players: Row[];
+  /** Upcoming matches that have a date, for choosing which ones to ask about. */
+  matches?: MatchOpt[];
 }) {
+  // Which matches this send asks about. All of them unless the captain unticks
+  // some (e.g. only the first two home matches, because they're close).
+  const [chosen, setChosen] = useState<Set<string>>(() => new Set(matches.map((m) => m.id)));
+  const allChosen = chosen.size === matches.length;
+  const toggle = (id: string) =>
+    setChosen((c) => {
+      const n = new Set(c);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
+      return n;
+    });
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -32,14 +48,9 @@ export default function SeasonAvailabilityPanel({
   const noEmail = players.filter((p) => !p.email);
 
   const [preview, setPreview] = useState<EmailPreview | null>(null);
-  const [pending, setPending] = useState<{ onlyMissing: boolean; playerIds?: string[] }>({
-    onlyMissing: false,
-  });
+  const [pending, setPending] = useState<SendOpts>({ onlyMissing: false });
 
-  async function post(
-    opts: { onlyMissing: boolean; playerIds?: string[] },
-    isPreview: boolean,
-  ) {
+  async function post(opts: SendOpts, isPreview: boolean) {
     const res = await fetch('/api/captain/season-poll', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -47,6 +58,7 @@ export default function SeasonAvailabilityPanel({
         team_id: teamId,
         only_missing: opts.onlyMissing,
         player_ids: opts.playerIds,
+        match_ids: allChosen ? undefined : [...chosen],
         preview: isPreview,
       }),
     });
@@ -56,7 +68,11 @@ export default function SeasonAvailabilityPanel({
   }
 
   /** Build it, show it, and wait. The button never sends on its own. */
-  async function requestPreview(opts: { onlyMissing: boolean; playerIds?: string[] }) {
+  async function requestPreview(opts: SendOpts) {
+    if (!chosen.size) {
+      setError('Tick at least one match to ask about.');
+      return;
+    }
     setBusy(true);
     setMsg(null);
     setError(null);
@@ -83,7 +99,9 @@ export default function SeasonAvailabilityPanel({
       setMsg(
         json.sent === 0
           ? 'Nobody needed it — everyone has answered every date.'
-          : `Sent to ${json.sent} player${json.sent === 1 ? '' : 's'}, covering all ${json.matches} match dates.`,
+          : `Sent to ${json.sent} player${json.sent === 1 ? '' : 's'}, asking about ${
+              json.matches === totalMatches ? `all ${json.matches} match dates` : `${json.matches} of the ${totalMatches} match dates`
+            }.`,
       );
       setPreview(null);
       router.refresh();
@@ -114,9 +132,38 @@ export default function SeasonAvailabilityPanel({
       </div>
 
       <p className="text-sm text-white/50 mt-2">
-        Emails each player one message listing all {totalMatches} match dates, times and locations,
-        with a personal link to mark Yes / No / Maybe for every one. No login, works all season.
+        Emails each player one message listing the match dates you tick below, with a personal
+        link to mark Yes / No / Maybe for each. No login, works all season.
       </p>
+
+      {matches.length > 1 && (
+        <div className="mt-4 rounded-xl border border-white/[0.08] bg-[#002838] p-3">
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-sm text-white/70">
+              Ask about {chosen.size} of {matches.length} matches
+            </span>
+            <button
+              onClick={() => setChosen(allChosen ? new Set() : new Set(matches.map((m) => m.id)))}
+              className="text-xs text-white/50 hover:text-white"
+            >
+              {allChosen ? 'Untick all' : 'Tick all'}
+            </button>
+          </div>
+          <div className="mt-2 grid gap-1 sm:grid-cols-2">
+            {matches.map((m) => (
+              <label key={m.id} className="flex items-center gap-2 text-sm text-white/80 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={chosen.has(m.id)}
+                  onChange={() => toggle(m.id)}
+                  className="accent-[#D3FB52]"
+                />
+                {m.label}
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
 
       {msg && <p className="text-sm text-[#D3FB52] mt-3">{msg}</p>}
       {error && <p className="text-sm text-red-300 mt-3">{error}</p>}

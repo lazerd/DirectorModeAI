@@ -34,6 +34,7 @@ import {
 import { CSS } from '@dnd-kit/utilities';
 import RatingsPastePanel from './RatingsPastePanel';
 import WtnPastePanel from './WtnPastePanel';
+import WtnLookupPanel from './WtnLookupPanel';
 import { doublesWtnOf } from '@/lib/captain/wtnPaste';
 
 export type RankablePlayer = {
@@ -43,12 +44,27 @@ export type RankablePlayer = {
   /** World Tennis Number — LOWER is stronger. Null until one is imported. */
   wtn: number | null;
   wtn_doubles: number | null;
+  /** Doubles strength rank (the original, single order). 1 = strongest. */
   sort_order: number | null;
+  /** Separate singles strength rank. Null = not ranked for singles. */
+  singles_order?: number | null;
   is_sub: boolean;
 };
 
-/** The WTN this roster should be ordered on: doubles when there is one. */
-const wtnOf = (p: RankablePlayer) => doublesWtnOf({ wtn: p.wtn, wtnDoubles: p.wtn_doubles });
+export type OrderKind = 'doubles' | 'singles';
+
+/**
+ * The WTN each order is built on. Doubles: the doubles number, else singles.
+ * Singles: the singles number only — a doubles rating says little about how
+ * someone plays alone.
+ */
+const wtnFor = (kind: OrderKind, p: RankablePlayer) =>
+  kind === 'singles'
+    ? p.wtn ?? null
+    : doublesWtnOf({ wtn: p.wtn, wtnDoubles: p.wtn_doubles });
+
+const rankFor = (kind: OrderKind, p: RankablePlayer) =>
+  kind === 'singles' ? p.singles_order ?? null : p.sort_order;
 
 function Row({
   id,
@@ -128,10 +144,10 @@ function Row({
 }
 
 /** Ranked players first in their given order, then unranked by rating. */
-function initialOrder(players: RankablePlayer[]): RankablePlayer[] {
+function initialOrder(players: RankablePlayer[], kind: OrderKind): RankablePlayer[] {
   return [...players].sort((a, b) => {
-    const ra = a.sort_order;
-    const rb = b.sort_order;
+    const ra = rankFor(kind, a);
+    const rb = rankFor(kind, b);
     if (ra != null && rb != null) return ra - rb;
     if (ra != null) return -1;
     if (rb != null) return 1;
@@ -149,8 +165,10 @@ export default function StrengthOrderPanel({
 }) {
   const router = useRouter();
   const roster = players.filter((p) => !p.is_sub);
+  const [kind, setKind] = useState<OrderKind>('doubles');
+  const wtnOf = (p: RankablePlayer) => wtnFor(kind, p);
   const withWtn = roster.filter((p) => wtnOf(p) !== null).length;
-  const [order, setOrder] = useState<RankablePlayer[]>(() => initialOrder(roster));
+  const [order, setOrder] = useState<RankablePlayer[]>(() => initialOrder(roster, 'doubles'));
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -159,9 +177,20 @@ export default function StrengthOrderPanel({
   // Re-sync when the roster changes underneath us (a player added or removed),
   // but never while there are unsaved drags to clobber.
   useEffect(() => {
-    if (!dirty) setOrder(initialOrder(players.filter((p) => !p.is_sub)));
+    if (!dirty) setOrder(initialOrder(players.filter((p) => !p.is_sub), kind));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [players]);
+
+  /** Switch between the doubles and singles orders. Unsaved drags are dropped. */
+  function switchKind(next: OrderKind) {
+    if (next === kind) return;
+    if (dirty && !window.confirm('Drop the unsaved changes to this order?')) return;
+    setKind(next);
+    setOrder(initialOrder(roster, next));
+    setDirty(false);
+    setMsg(null);
+    setError(null);
+  }
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
@@ -223,7 +252,7 @@ export default function StrengthOrderPanel({
       const res = await fetch('/api/captain/players', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ team_id: teamId, order: order.map((p) => p.id) }),
+        body: JSON.stringify({ team_id: teamId, order: order.map((p) => p.id), kind }),
       });
       const j = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -231,7 +260,11 @@ export default function StrengthOrderPanel({
         return;
       }
       setDirty(false);
-      setMsg(`Ranked ${j.ranked} players. Lineups will use this before rating.`);
+      setMsg(
+        `Saved the ${kind} order for ${j.ranked} players. ${
+          kind === 'singles' ? 'Singles courts' : 'Doubles courts'
+        } will use it before rating.`,
+      );
       router.refresh();
     } catch {
       setError('Network problem — try again.');
@@ -242,7 +275,7 @@ export default function StrengthOrderPanel({
 
   /** Back to the saved order, for a drag the captain didn't mean. */
   function reset() {
-    setOrder(initialOrder(roster));
+    setOrder(initialOrder(roster, kind));
     setDirty(false);
     setMsg(null);
     setError(null);
@@ -254,6 +287,21 @@ export default function StrengthOrderPanel({
     <section className="mt-10">
       <div className="flex items-center justify-between gap-4 flex-wrap">
         <h2 className="text-xl font-display text-white">Strength order</h2>
+        <div className="flex rounded-xl border border-white/10 p-0.5" role="tablist">
+          {(['doubles', 'singles'] as OrderKind[]).map((k) => (
+            <button
+              key={k}
+              role="tab"
+              aria-selected={kind === k}
+              onClick={() => switchKind(k)}
+              className={`px-3 py-1.5 rounded-lg text-sm ${
+                kind === k ? 'bg-white/10 text-white' : 'text-white/50 hover:text-white'
+              }`}
+            >
+              {k === 'doubles' ? 'Doubles order' : 'Singles order'}
+            </button>
+          ))}
+        </div>
         <div className="flex items-center gap-2">
           {/* Nobody should have to look up 23 players to get a usable order.
               The list already shows rating order, so this just commits it —
@@ -268,7 +316,7 @@ export default function StrengthOrderPanel({
               title={`${withWtn} of ${roster.length} players have a WTN`}
               className="text-sm px-4 py-2 rounded-xl border border-[#D3FB52]/30 text-[#D3FB52] hover:border-[#D3FB52]/60 disabled:opacity-50"
             >
-              Order by WTN
+              Order by {kind} WTN
             </button>
           )}
           <button
@@ -291,19 +339,23 @@ export default function StrengthOrderPanel({
       </div>
 
       <p className="text-sm text-white/50 mt-2">
-        #1 is your strongest. This beats rating when the generator picks courts — useful when half
-        the roster shares a rating. Quickest route: <em>Save this order</em> to lock in what&apos;s
-        shown, then drag the few that look wrong.
+        #1 is your strongest {kind === 'singles' ? 'singles player' : 'doubles player'}.{' '}
+        {kind === 'singles'
+          ? 'Singles courts are filled from this order; doubles courts use the doubles order.'
+          : 'Doubles courts are ordered from this; singles courts use the singles order.'}{' '}
+        It beats rating when the generator picks courts. Quickest route: <em>Save this order</em> to
+        lock in what&apos;s shown, then drag the few that look wrong.
       </p>
       <p className="text-sm text-white/40 mt-2">
         {withWtn === 0
-          ? 'No WTNs on this roster yet — “Order by WTN” appears as soon as there are some. Paste them in below.'
+          ? `No ${kind} WTNs on this roster yet. Look them up below.`
           : withWtn === roster.length
-            ? 'Every player has a WTN, so “Order by WTN” gives you an order nobody can argue with.'
-            : `${withWtn} of ${roster.length} players have a WTN — the rest sort to the bottom until you paste theirs in.`}
+            ? `Every player has a ${kind} WTN.`
+            : `${withWtn} of ${roster.length} players have a ${kind} WTN. The rest sort to the bottom.`}
       </p>
 
-      <WtnPastePanel teamId={teamId} startOpen={withWtn === 0} />
+      <WtnLookupPanel teamId={teamId} />
+      <WtnPastePanel teamId={teamId} startOpen={false} />
       <RatingsPastePanel teamId={teamId} />
 
       {msg && <p className="text-sm text-[#D3FB52] mt-3">{msg}</p>}
@@ -321,7 +373,7 @@ export default function StrengthOrderPanel({
                   rating={p.rating}
                   wtn={wtnOf(p)}
                   rank={i + 1}
-                  ranked={p.sort_order != null}
+                  ranked={rankFor(kind, p) != null}
                   first={i === 0}
                   last={i === order.length - 1}
                   onUp={() => move(i, i - 1)}

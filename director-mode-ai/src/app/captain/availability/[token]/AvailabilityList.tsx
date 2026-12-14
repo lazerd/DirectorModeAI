@@ -31,6 +31,7 @@ export default function AvailabilityList({
   preselect,
   timeZone,
   pending = [],
+  fullListHref = null,
 }: {
   token: string;
   playerName: string;
@@ -42,6 +43,8 @@ export default function AvailabilityList({
   timeZone: string;
   /** Away matches whose day isn't posted yet: shown as a note, not answerable. */
   pending?: { opponent: string | null; weekOf: string }[];
+  /** Set when only some matches are shown; links to the whole season. */
+  fullListHref?: string | null;
 }) {
   const [state, setState] = useState<Record<string, AvailMatch['status']>>(
     Object.fromEntries(matches.map((m) => [m.id, m.status])),
@@ -231,6 +234,15 @@ export default function AvailabilityList({
             }}
           >
             No upcoming matches on the schedule yet — check back soon.
+          </p>
+        )}
+
+        {fullListHref && (
+          <p style={{ color: '#475569', fontSize: 14, marginTop: 16 }}>
+            Your captain asked about these matches first.{' '}
+            <a href={fullListHref} style={{ color: '#2563eb', textDecoration: 'underline' }}>
+              See the whole season
+            </a>
           </p>
         )}
 

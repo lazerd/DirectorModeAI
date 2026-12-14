@@ -9,7 +9,7 @@ export default async function CaptainAvailabilityPage({
   searchParams,
 }: {
   params: { token: string };
-  searchParams: { m?: string; r?: string };
+  searchParams: { m?: string; r?: string; only?: string };
 }) {
   const admin = getSupabaseAdmin();
   const { data: playerRow } = await admin
@@ -69,7 +69,14 @@ export default async function CaptainAvailabilityPage({
       opponent: (m.opponent as string) || null,
       weekOf: weekOfLabel(m.match_at as string, clubTimeZoneOf(team)),
     }));
-  const list: AvailMatch[] = rows.filter((m) => !m.date_tbd).map((m) => ({
+  // ?only= comes from a send that asked about just some matches. Show those;
+  // the full list is one tap away.
+  const only = searchParams.only ? new Set(searchParams.only.split(',')) : null;
+  const dated = rows.filter((m) => !m.date_tbd);
+  const shown = only && dated.some((m) => only.has(m.id as string))
+    ? dated.filter((m) => only.has(m.id as string))
+    : dated;
+  const list: AvailMatch[] = shown.map((m) => ({
     id: m.id as string,
     matchAt: m.match_at as string,
     isHome: m.is_home as boolean,
@@ -93,7 +100,8 @@ export default async function CaptainAvailabilityPage({
       matches={list}
       preselect={pre}
       timeZone={clubTimeZoneOf(team)}
-      pending={pending}
+      pending={only ? [] : pending}
+      fullListHref={shown.length < dated.length ? `/captain/availability/${params.token}` : null}
     />
   );
 }

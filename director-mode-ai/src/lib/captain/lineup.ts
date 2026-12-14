@@ -55,6 +55,12 @@ export type Player = {
    */
   sortOrder?: number | null;
   /**
+   * Captain's separate SINGLES ranking, 1 = strongest. sortOrder is the doubles
+   * order. When set, singles courts are picked and ordered on this; when no one
+   * has one, singles fall back to sortOrder exactly as before.
+   */
+  singlesOrder?: number | null;
+  /**
    * World Tennis Number. Runs the OPPOSITE way to NTRP — 40 is a beginner and
    * 1 is a pro — so LOWER is stronger everywhere it is read. Kept apart from
    * `rating` for exactly that reason: one sign flip would seat the weakest pair
@@ -225,6 +231,19 @@ export function byStrength(a: Player, b: Player): number {
   }
   const d = ratingOf(b) - ratingOf(a);
   return d !== 0 ? d : a.name.localeCompare(b.name);
+}
+
+/** Singles strength: the captain's singles order when set, else the normal order. */
+export function bySinglesStrength(a: Player, b: Player): number {
+  const ra = typeof a.singlesOrder === 'number' ? a.singlesOrder : null;
+  const rb = typeof b.singlesOrder === 'number' ? b.singlesOrder : null;
+  if (ra !== null || rb !== null) {
+    if (ra === null) return 1;
+    if (rb === null) return -1;
+    if (ra !== rb) return ra - rb;
+    return a.name.localeCompare(b.name);
+  }
+  return byStrength(a, b);
 }
 
 /**
@@ -568,7 +587,7 @@ export function generateLineup(input: LineupInput): LineupResult {
   // boundary-tier player while someone who is behind sits out.
   const singlesEligible = available
     .filter((p) => p.courtLimit !== 'doubles_only')
-    .sort((a, b) => Number(!!b.mustPlay) - Number(!!a.mustPlay) || byStrength(a, b));
+    .sort((a, b) => Number(!!b.mustPlay) - Number(!!a.mustPlay) || bySinglesStrength(a, b));
 
   const singlesPicked: Player[] = [];
   for (const p of singlesEligible) {
@@ -600,13 +619,15 @@ export function generateLineup(input: LineupInput): LineupResult {
    * strength ranking still wins over both, because it is the one input that
    * knows what a number cannot.
    */
+  const singlesManual = singlesPicked.some((p) => typeof p.singlesOrder === 'number');
   const singlesWtnComplete =
+    !singlesManual &&
     singlesPicked.length > 0 &&
     singlesPicked.every((p) => wtnOf(p) !== null) &&
     singlesPicked.every((p) => typeof p.sortOrder !== 'number');
   const singlesSorted = singlesWtnComplete
     ? [...singlesPicked].sort((a, b) => wtnOf(a)! - wtnOf(b)! || a.name.localeCompare(b.name))
-    : [...singlesPicked].sort(byStrength);
+    : [...singlesPicked].sort(bySinglesStrength);
   singlesSorted.forEach((p, i) => {
     const notes: string[] = [];
     if (p.needsEligibility) notes.push(`${p.name} needs matches for playoff eligibility`);

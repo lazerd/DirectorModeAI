@@ -194,6 +194,8 @@ export async function PATCH(req: Request) {
     patch?: Record<string, unknown>;
     partner_prefs?: { preferred_player_id: string; rank: number }[];
     order?: unknown;
+    /** Which strength order the list is: doubles (sort_order, default) or singles. */
+    kind?: 'doubles' | 'singles';
   };
   const ctx = await requireTeam(body.team_id || '');
   if (isError(ctx)) return ctx.error;
@@ -216,7 +218,10 @@ export async function PATCH(req: Request) {
       ids.map((id, i) =>
         ctx.db
           .from('captain_players')
-          .update({ sort_order: i + 1, updated_at: stamp })
+          .update({
+            [body.kind === 'singles' ? 'singles_order' : 'sort_order']: i + 1,
+            updated_at: stamp,
+          })
           .eq('id', id)
           .eq('team_id', ctx.teamId),
       ),
@@ -251,6 +256,7 @@ export async function PATCH(req: Request) {
     'notes',
     'is_sub',
     'sort_order',
+    'singles_order',
   ];
   const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
   for (const k of allowed) {

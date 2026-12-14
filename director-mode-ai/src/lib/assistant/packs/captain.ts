@@ -449,6 +449,7 @@ async function planLineup(
       matchesPlayed: booked,
       needsEligibility: need > 0 && booked < need,
       sortOrder: p.sort_order == null ? null : Number(p.sort_order),
+      singlesOrder: p.singles_order == null ? null : Number(p.singles_order),
       wtn: p.wtn == null ? null : Number(p.wtn),
       wtnDoubles: p.wtn_doubles == null ? null : Number(p.wtn_doubles),
     };
