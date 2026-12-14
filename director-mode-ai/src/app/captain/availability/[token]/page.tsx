@@ -1,6 +1,6 @@
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import AvailabilityList, { type AvailMatch } from './AvailabilityList';
-import { CLUB_TZ_EMBED, clubTimeZoneOf } from '@/lib/captain/clubTime';
+import { CLUB_TZ_EMBED, clubTimeZoneOf, weekOfLabel } from '@/lib/captain/clubTime';
 
 export const dynamic = 'force-dynamic';
 
@@ -46,7 +46,7 @@ export default async function CaptainAvailabilityPage({
 
   const { data: matches } = await admin
     .from('captain_matches')
-    .select('id, match_at, is_home, opponent, location')
+    .select('id, match_at, is_home, opponent, location, date_tbd')
     .eq('team_id', player.team_id)
     .eq('status', 'scheduled')
     .gte('match_at', new Date(Date.now() - 12 * 60 * 60 * 1000).toISOString())
@@ -61,7 +61,15 @@ export default async function CaptainAvailabilityPage({
     ((avail as { match_id: string; status: string }[]) || []).find((a) => a.match_id === id)
       ?.status ?? null;
 
-  const list: AvailMatch[] = ((matches as Record<string, unknown>[]) || []).map((m) => ({
+  const rows = (matches as Record<string, unknown>[]) || [];
+  // No day yet means nothing to answer; list those weeks as a note instead.
+  const pending = rows
+    .filter((m) => m.date_tbd)
+    .map((m) => ({
+      opponent: (m.opponent as string) || null,
+      weekOf: weekOfLabel(m.match_at as string, clubTimeZoneOf(team)),
+    }));
+  const list: AvailMatch[] = rows.filter((m) => !m.date_tbd).map((m) => ({
     id: m.id as string,
     matchAt: m.match_at as string,
     isHome: m.is_home as boolean,
@@ -85,6 +93,7 @@ export default async function CaptainAvailabilityPage({
       matches={list}
       preselect={pre}
       timeZone={clubTimeZoneOf(team)}
+      pending={pending}
     />
   );
 }

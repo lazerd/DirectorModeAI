@@ -6,6 +6,7 @@ import NewTeamForm from '@/components/captain/NewTeamForm';
 import { CLUB_TZ, CLUB_TZ_EMBED, clubTimeZoneOf } from '@/lib/captain/clubTime';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { leagueLabel } from '@/lib/captain/leagues';
+import { SHARED_DEMO_EMAIL } from '@/lib/boardroom/demo/sample';
 
 export const dynamic = 'force-dynamic';
 
@@ -67,8 +68,17 @@ export default async function CaptainHome() {
     <div className="p-6 md:p-10 max-w-4xl">
       <h1 className="text-3xl font-display text-white">My Teams</h1>
       <p className="text-white/50 mt-1">
-        Free · {owned} of {MAX_TEAMS_PER_CAPTAIN} teams used
+        Free · {owned} of {MAX_TEAMS_PER_CAPTAIN} teams used · Signed in as {user.email}
       </p>
+      {/* Opening the Boardroom sample while signed out signs the browser in to its shared
+          account, which owns no teams. Say so instead of showing an empty list. */}
+      {(user.email ?? '').toLowerCase() === SHARED_DEMO_EMAIL && (
+        <p className="mt-4 rounded-xl border border-amber-300/30 bg-amber-300/10 p-4 text-sm text-amber-100">
+          You&apos;re signed in to the Boardroom sample account, not your own, so no teams show
+          here.{' '}
+          <a href="/login?redirect=/captain" className="underline">Sign in with your own email</a>
+        </p>
+      )}
 
       <div className="mt-8 space-y-3">
         {teams.length === 0 && (

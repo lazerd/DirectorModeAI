@@ -139,6 +139,8 @@ export type MatchRow = {
   nudge_sent_at: string | null;
   lineup_email_sent_at: string | null;
   reminder_sent_at: string | null;
+  /** Away match whose day the host hasn't posted; match_at is only a placeholder. */
+  date_tbd?: boolean | null;
 };
 
 export type TimelineStatus =
@@ -350,6 +352,9 @@ export function buildTimeline(args: BuildTimelineArgs): TimelineEvent[] {
       } else if (checkMooted(kind, m)) {
         status = 'skipped';
         reason = 'The lineup already went out, so there is nothing left to check.';
+      } else if (m.date_tbd) {
+        status = 'blocked';
+        reason = 'Date not set yet. Enter the real date and this goes on the schedule.';
       } else if (!setting.enabled) {
         status = 'off';
         reason = `${KIND_META[kind].label} emails are turned off for this team.`;

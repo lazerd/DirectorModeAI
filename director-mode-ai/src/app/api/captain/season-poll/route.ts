@@ -35,11 +35,19 @@ type Player = {
   is_sub: boolean;
 };
 
-/** Upcoming scheduled matches, using the same window the player page shows. */
+/**
+ * Upcoming scheduled matches, using the same window the player page shows.
+ * Matches with no date yet (date_tbd) are left out: nobody can say whether they
+ * can play a day that doesn't exist. They come back once the captain sets it.
+ */
 async function upcoming(db: CaptainCtx['db'], teamId: string) {
+  return (await upcomingAll(db, teamId)).filter((m) => !m.dateTbd);
+}
+
+async function upcomingAll(db: CaptainCtx['db'], teamId: string) {
   const { data } = await db
     .from('captain_matches')
-    .select('id, match_at, is_home, opponent, location')
+    .select('id, match_at, is_home, opponent, location, date_tbd')
     .eq('team_id', teamId)
     .eq('status', 'scheduled')
     .gte('match_at', new Date(Date.now() - 12 * 60 * 60 * 1000).toISOString())
@@ -51,6 +59,7 @@ async function upcoming(db: CaptainCtx['db'], teamId: string) {
       isHome: m.is_home as boolean,
       opponent: (m.opponent as string) || null,
       location: (m.location as string) || null,
+      dateTbd: !!m.date_tbd,
     }),
   );
 }
@@ -112,10 +121,16 @@ export async function POST(req: Request) {
   const { db, team, teamId } = ctx;
   const tz = await resolveClubTimeZone(getSupabaseAdmin(), team.club_id);
 
-  const matches = await upcoming(db, teamId);
+  const all = await upcomingAll(db, teamId);
+  const matches = all.filter((m) => !m.dateTbd);
+  const pending = all.filter((m) => m.dateTbd);
   if (!matches.length) {
     return NextResponse.json(
-      { error: 'No upcoming matches on the schedule to ask about.' },
+      {
+        error: pending.length
+          ? 'None of the upcoming matches has a date yet. Set the dates first, then ask.'
+          : 'No upcoming matches on the schedule to ask about.',
+      },
       { status: 400 },
     );
   }
@@ -167,7 +182,7 @@ export async function POST(req: Request) {
         team.name,
         matches,
         { playerId: p.id, name: p.name, email: p.email as string, token: p.player_token },
-        { tz, reminder: !!body.only_missing, answered: answeredCount[p.id] ?? 0 },
+        { tz, reminder: !!body.only_missing, answered: answeredCount[p.id] ?? 0, pending },
       ),
       p.contact2_email,
     ),

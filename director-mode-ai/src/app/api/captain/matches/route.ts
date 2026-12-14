@@ -92,6 +92,8 @@ export async function PATCH(req: Request) {
       .from('captain_matches')
       .update({
         match_at: body.reschedule_to,
+        // A real date was entered, so it is no longer a placeholder.
+        date_tbd: false,
         status: 'scheduled',
         lineup_email_sent_at: null,
         reminder_sent_at: null,
@@ -132,6 +134,8 @@ export async function PATCH(req: Request) {
     'status',
     // The coach going to this match — one of the team's own contacts, or null.
     'match_coach_id',
+    // Away match whose day the host club hasn't posted yet.
+    'date_tbd',
   ];
   const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
   for (const k of allowed) {
@@ -143,6 +147,8 @@ export async function PATCH(req: Request) {
    * "my name isn't listed"), so make that contact row now. It's off team
    * emails; being the match coach already copies them on this match.
    */
+  // Typing in a real date ends the placeholder unless the caller says otherwise.
+  if ('match_at' in patch && !('date_tbd' in patch)) patch.date_tbd = false;
   if (patch.match_coach_id === 'self') {
     const admin = getSupabaseAdmin();
     const { data: u } = await admin.auth.admin.getUserById(ctx.userId);

@@ -38,6 +38,8 @@ export async function GET(_req: Request, { params }: Ctx) {
       .select('id, match_at, is_home, opponent, location, arrival_note')
       .eq('team_id', player.team_id)
       .neq('status', 'cancelled')
+      // No day yet: a placeholder must never land in someone's calendar.
+      .eq('date_tbd', false)
       .order('match_at'),
     admin.from('captain_teams').select(`name, ${CLUB_TZ_EMBED}`).eq('id', player.team_id).maybeSingle(),
   ]);

@@ -30,6 +30,7 @@ export default function AvailabilityList({
   matches,
   preselect,
   timeZone,
+  pending = [],
 }: {
   token: string;
   playerName: string;
@@ -39,6 +40,8 @@ export default function AvailabilityList({
   preselect: { matchId: string; status: 'yes' | 'no' | 'maybe' } | null;
   /** The club's IANA zone. */
   timeZone: string;
+  /** Away matches whose day isn't posted yet: shown as a note, not answerable. */
+  pending?: { opponent: string | null; weekOf: string }[];
 }) {
   const [state, setState] = useState<Record<string, AvailMatch['status']>>(
     Object.fromEntries(matches.map((m) => [m.id, m.status])),
@@ -228,6 +231,26 @@ export default function AvailabilityList({
             }}
           >
             No upcoming matches on the schedule yet — check back soon.
+          </p>
+        )}
+
+        {pending.length > 0 && (
+          <p
+            style={{
+              color: '#475569',
+              background: '#fff',
+              border: '1px solid #e2e8f0',
+              borderRadius: 14,
+              padding: 16,
+              marginTop: 16,
+              fontSize: 14,
+              lineHeight: 1.5,
+            }}
+          >
+            Not on this list yet: {pending.length} away match{pending.length === 1 ? '' : 'es'} whose
+            day the other club hasn&apos;t posted (
+            {pending.map((p) => `${p.opponent || 'TBD'}, ${p.weekOf}`).join('; ')}). They&apos;ll
+            show up here once the date is set.
           </p>
         )}
 

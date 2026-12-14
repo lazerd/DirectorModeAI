@@ -37,6 +37,7 @@ export async function GET(_req: Request, { params }: { params: { token: string }
     .select('id, match_at, is_home, opponent, location, status')
     .eq('team_id', player.team_id)
     .eq('status', 'scheduled')
+    .eq('date_tbd', false)
     .gte('match_at', new Date(Date.now() - 12 * 60 * 60 * 1000).toISOString())
     .order('match_at');
 
@@ -77,7 +78,7 @@ export async function POST(req: Request, { params }: { params: { token: string }
   // that team.
   const { data: match } = await admin
     .from('captain_matches')
-    .select('id, team_id, status')
+    .select('id, team_id, status, date_tbd')
     .eq('id', body.match_id || '')
     .maybeSingle();
   const m = match as { id: string; team_id: string; status: string } | null;
@@ -86,6 +87,9 @@ export async function POST(req: Request, { params }: { params: { token: string }
   }
   if (m.status !== 'scheduled') {
     return NextResponse.json({ error: 'That match is no longer scheduled.' }, { status: 400 });
+  }
+  if ((m as { date_tbd?: boolean }).date_tbd) {
+    return NextResponse.json({ error: 'That match does not have a date yet.' }, { status: 400 });
   }
 
   const { data: before } = await admin

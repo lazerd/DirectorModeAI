@@ -17,6 +17,15 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 
 export const CLUB_TZ = 'America/Los_Angeles';
 
+/**
+ * "week of Jan 18" for a match whose day isn't set yet (captain_matches.date_tbd).
+ * Its match_at is only a placeholder inside the league week, so never print its
+ * weekday or time.
+ */
+export function weekOfLabel(iso: string, tz: string = CLUB_TZ): string {
+  return `week of ${new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: tz }).format(new Date(iso))}`;
+}
+
 /** PostgREST embed for a team's club zone: `.select('name, ' + CLUB_TZ_EMBED)`. */
 export const CLUB_TZ_EMBED = 'cc_clubs(timezone)';
 

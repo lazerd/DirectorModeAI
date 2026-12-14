@@ -58,7 +58,7 @@ export const MATCH_COLUMNS =
   'id, team_id, match_at, status, is_home, opponent, location, arrival_note, ' +
   'opposing_captain_name, opposing_captain_phone, availability_poll_sent_at, availability_check_sent_at, ' +
   'nudge_sent_at, lineup_email_sent_at, reminder_sent_at, court_format, singles_courts, doubles_courts, ' +
-  'match_coach_id';
+  'match_coach_id, date_tbd';
 
 type PlayerRow = {
   id: string;

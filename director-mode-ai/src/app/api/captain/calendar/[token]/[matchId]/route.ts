@@ -33,7 +33,7 @@ export async function GET(_req: Request, { params }: Ctx) {
     admin
       .from('captain_matches')
       .select(
-        'id, match_at, is_home, opponent, location, arrival_note, opposing_captain_name, opposing_captain_phone',
+        'id, match_at, is_home, opponent, location, arrival_note, opposing_captain_name, opposing_captain_phone, date_tbd',
       )
       .eq('id', params.matchId)
       .eq('team_id', player.team_id)
@@ -50,6 +50,9 @@ export async function GET(_req: Request, { params }: Ctx) {
 
   const m = matchRow as Record<string, unknown> | null;
   if (!m) return NextResponse.json({ error: 'Match not found.' }, { status: 404 });
+  if (m.date_tbd) {
+    return NextResponse.json({ error: 'This match does not have a date yet.' }, { status: 404 });
+  }
 
   const info: MatchInfo = {
     id: m.id as string,

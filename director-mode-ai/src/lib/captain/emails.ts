@@ -7,7 +7,7 @@
  */
 import { sendBilledEmails, type SafeSendResult } from '@/lib/email';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
-import { CLUB_TZ } from './clubTime';
+import { CLUB_TZ, weekOfLabel } from './clubTime';
 import { lineName, lineNames } from './leagues';
 import { googleCalendarUrl, matchEvent } from './calendar';
 
@@ -23,6 +23,8 @@ export type MatchInfo = {
   isHome: boolean;
   opponent?: string | null;
   location?: string | null;
+  /** The host club hasn't posted the day yet; matchAt is only a placeholder in that week. */
+  dateTbd?: boolean;
   arrivalNote?: string | null;
   opposingCaptainName?: string | null;
   opposingCaptainPhone?: string | null;
@@ -796,9 +798,19 @@ export function seasonAvailabilityEmail(
   team: string,
   matches: MatchInfo[],
   r: Recipient,
-  opts?: { tz?: string; reminder?: boolean; answered?: number },
+  opts?: { tz?: string; reminder?: boolean; answered?: number; pending?: MatchInfo[] },
 ): { to: string; subject: string; html: string } {
   const tz = opts?.tz;
+  const pending = opts?.pending ?? [];
+  const pendingNote = pending.length
+    ? `<p style="font-size:14px;line-height:1.5;color:#475569;margin:14px 0 0">
+         Not on this list yet: ${pending.length} away match${pending.length === 1 ? '' : 'es'} whose
+         day the other club hasn't posted (${pending
+           .map((m) => `${escapeHtml(m.opponent || 'TBD')}, ${weekOfLabel(m.matchAt, tz || CLUB_TZ)}`)
+           .join('; ')}). We'll ask about ${pending.length === 1 ? 'it' : 'those'} once the
+         date${pending.length === 1 ? ' is' : 's are'} set.
+       </p>`
+    : '';
   const link = `${BASE}/captain/availability/${r.token}`;
   const left = opts?.answered != null ? matches.length - opts.answered : matches.length;
 
@@ -842,7 +854,7 @@ export function seasonAvailabilityEmail(
     html: shell(
       title,
       `<p style="font-size:16px;line-height:1.5;margin:0 0 18px">
-         The schedule is final. Open your personal page and tap <strong>Yes</strong>,
+         ${pending.length ? 'Here are the match dates that are set.' : 'The schedule is final.'} Open your personal page and tap <strong>Yes</strong>,
          <strong>No</strong>, or <strong>Maybe</strong> for each of the ${matches.length} match dates
          below. It takes about a minute, and you can change an answer any time.
        </p>
@@ -855,6 +867,7 @@ export function seasonAvailabilityEmail(
          </tr>
          ${rows}
        </table>
+       ${pendingNote}
        <div style="margin:20px 0 0">
          ${button(
            `${BASE}/api/captain/calendar/${r.token}`,
