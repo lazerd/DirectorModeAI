@@ -359,10 +359,10 @@ export default function RosterPanel({
                             {p.rating != null && (
                               <span className="text-white/40 font-normal"> · {p.rating}</span>
                             )}
-                            {(p.wtn_doubles ?? p.wtn) != null && (
+                            {(p.wtn != null || p.wtn_doubles != null) && (
                               <span className="text-[#D3FB52]/70 font-normal">
                                 {' '}
-                                · WTN {p.wtn_doubles ?? p.wtn}
+                                · WTN singles {p.wtn ?? '–'} · doubles {p.wtn_doubles ?? '–'}
                               </span>
                             )}
                             {p.return_side && (
@@ -437,16 +437,28 @@ export default function RosterPanel({
                             <label className="block text-xs text-white/50 mb-1">
                               WTN <span className="text-white/25">(lower = stronger)</span>
                             </label>
-                            <input
-                              defaultValue={p.wtn_doubles ?? p.wtn ?? ''}
-                              placeholder="18.4"
-                              onBlur={(ev) =>
-                                patch(p.id, {
-                                  wtn_doubles: ev.target.value ? Number(ev.target.value) : null,
-                                })
-                              }
-                              className={field}
-                            />
+                            <div className="grid grid-cols-2 gap-2">
+                              <input
+                                aria-label="Singles WTN"
+                                defaultValue={p.wtn ?? ''}
+                                placeholder="Singles"
+                                onBlur={(ev) =>
+                                  patch(p.id, { wtn: ev.target.value ? Number(ev.target.value) : null })
+                                }
+                                className={field}
+                              />
+                              <input
+                                aria-label="Doubles WTN"
+                                defaultValue={p.wtn_doubles ?? ''}
+                                placeholder="Doubles"
+                                onBlur={(ev) =>
+                                  patch(p.id, {
+                                    wtn_doubles: ev.target.value ? Number(ev.target.value) : null,
+                                  })
+                                }
+                                className={field}
+                              />
+                            </div>
                           </div>
                           <div>
                             <label className="block text-xs text-white/50 mb-1">Rating</label>
