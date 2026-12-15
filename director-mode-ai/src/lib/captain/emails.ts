@@ -1545,3 +1545,36 @@ export function makeupPollEmail(
     ),
   };
 }
+
+/**
+ * Note to the captain (and co-captains) after the NorCal roster sync added
+ * players. Vi Le asked for it 12/14/26: a player who registered on NorCal after
+ * the team was set up never showed up in CaptainMode.
+ */
+export function rosterSyncNoticeEmail(
+  team: string,
+  to: string,
+  added: { name: string; rating: string | null; emailed: boolean }[],
+): { to: string; subject: string; html: string } {
+  const rows = added
+    .map(
+      (a) =>
+        `<li style="margin:0 0 6px">${escapeHtml(a.name)}${a.rating ? ` (${escapeHtml(a.rating)})` : ''}: ${
+          a.emailed
+            ? 'added, and sent the pre-season questions'
+            : '<b>added, but we have no email for her or him</b>. Add one on the roster page so they get your emails.'
+        }</li>`,
+    )
+    .join('');
+  const n = added.length;
+  return {
+    to,
+    subject: `${n} new player${n === 1 ? '' : 's'} added to ${team}`,
+    html: shell(
+      `New on your NorCal roster`,
+      `<p style="font-size:15px;line-height:1.5">${n === 1 ? 'This player' : 'These players'} registered for ${escapeHtml(team)} on USTA NorCal, so we added them to your team in CaptainMode:</p>
+      <ul style="font-size:15px;line-height:1.5;padding-left:20px">${rows}</ul>`,
+      'CaptainMode checks your NorCal roster every two days.',
+    ),
+  };
+}
