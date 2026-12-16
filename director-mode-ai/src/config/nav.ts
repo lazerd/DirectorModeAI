@@ -41,6 +41,7 @@ import {
   LayoutGrid, CalendarDays, Shuffle, Calendar, Trophy, ClipboardList, Waves,
   Users, Database, Wrench, Clock, GraduationCap, Mountain, BarChart3, Sparkles,
   Grid3x3, User, Search, CalendarCheck, HardHat, Globe, Handshake, QrCode,
+  Landmark, FileText, Receipt, Briefcase, CircleDot,
 } from 'lucide-react';
 
 export type NavIcon = typeof LayoutGrid;
@@ -490,6 +491,165 @@ export const FOR_YOU: Tool[] = [
     tag: 'YOUR CAREER',
   },
 ];
+
+/* ================= The rail: organised by WHO runs what ================= */
+/**
+ * Since 12/16/26 the left rail is organised by job title, not by task.
+ * Darrin: "we now have some management tools, tennis director tools, a swim
+ * director tool" — a GM hunting for Boardroom should not have to wade through
+ * fifteen tennis tools, and SwimMode should not sit under "Programs" next to
+ * MixerMode.
+ *
+ * ROLES is a presentation layer over the same tools as SECTIONS. No tool URL
+ * changed, SECTIONS still drives the /run/* section pages, /tools and the
+ * product count. A tool may appear under more than one role (QR check-in runs
+ * the courts AND the pool gate).
+ *
+ * Decided with Darrin 12/16/26:
+ *   - Boardroom opens in its OWN app (no club rail): board members must never
+ *     see the tennis tools.
+ *   - No Pickleball Director role yet: MixerMode, CourtSheet and lessons already
+ *     run pickleball, so it would only repeat Tennis Director.
+ *   - MaintenanceMode lives under General Manager (the crew's own login still
+ *     gets its stripped-down rail).
+ *   - Club site and the Members roster sit under a shared "Whole club" heading,
+ *     because every role uses them.
+ */
+
+export type RoleGroup = { heading: string | null; tools: Tool[] };
+
+export type Role = {
+  key: string;
+  label: string;
+  /** Role landing page: every tool in the role, grouped. */
+  href: string;
+  blurb: string;
+  icon: NavIcon;
+  color: string;
+  /** Path prefixes that mark this role active / open it in the rail. */
+  matches: string[];
+  groups: RoleGroup[];
+};
+
+function toolAt(href: string): Tool {
+  const t = ALL_CLUB_TOOLS_INTERNAL().find((x) => x.href === href);
+  if (!t) throw new Error(`nav.ts: no tool at ${href}`);
+  return t;
+}
+function ALL_CLUB_TOOLS_INTERNAL(): Tool[] {
+  return SECTIONS.flatMap((s) => s.tools);
+}
+
+/** Not in SECTIONS: Boardroom is its own product with its own app and shell. */
+export const BOARDROOM_TOOL: Tool = {
+  name: 'Boardroom',
+  href: '/boardroom/app',
+  match: '/boardroom',
+  description: 'Board meetings, motions, packets and the club’s numbers, with an AI that knows your bylaws and history.',
+  icon: Landmark,
+  color: '#D3FB52',
+  badge: 'NEW',
+};
+
+export const BOARD_REPORT_TOOL: Tool = {
+  name: 'Board report',
+  href: '/reports/board',
+  match: '/reports/board',
+  description: 'Last month at the club in one page for the board: courts, programs, members and revenue.',
+  icon: FileText,
+  color: '#a3e635',
+};
+
+export const LEDGER_TOOL: Tool = {
+  name: 'Ledger',
+  href: '/ledger',
+  match: '/ledger',
+  description: 'Turns each pro’s lesson sheet into a charge file your club billing system imports.',
+  icon: Receipt,
+  color: '#34d399',
+};
+
+export function buildRoles(): Role[] {
+  return [
+    {
+      key: 'gm',
+      label: 'General Manager',
+      href: '/run/gm',
+      blurb: 'The board, the numbers and the buildings.',
+      icon: Briefcase,
+      color: '#D3FB52',
+      matches: ['/run/gm', '/boardroom', '/reports/board', '/maintenance', '/run/facilities'],
+      groups: [
+        { heading: null, tools: [BOARDROOM_TOOL, BOARD_REPORT_TOOL, toolAt('/maintenance')] },
+      ],
+    },
+    {
+      key: 'tennis',
+      label: 'Tennis Director',
+      href: '/run/tennis',
+      blurb: 'Courts, lessons, events, leagues and the pro shop.',
+      icon: CircleDot,
+      color: '#fb923c',
+      matches: [
+        '/run/tennis', '/run/courts', '/run/programs', '/run/coaching', '/run/pro-shop',
+        '/courtsheet', '/calendar', '/run/checkin', '/lessons', '/pathway', '/ledger',
+        '/mixer', '/captain', '/quads', '/leagues', '/tournaments',
+        '/run/members/season-builder', '/courtconnect', '/run/members/courtconnect', '/stringing',
+      ],
+      groups: [
+        { heading: 'Courts', tools: [toolAt('/courtsheet/staff'), toolAt('/run/checkin'), toolAt('/calendar')] },
+        { heading: 'Lessons', tools: [toolAt('/lessons/open'), toolAt('/lessons/recap'), toolAt('/pathway'), LEDGER_TOOL] },
+        {
+          heading: 'Events & leagues',
+          tools: [
+            toolAt('/mixer/home'), toolAt('/mixer/leagues'), toolAt('/mixer/tournaments'),
+            toolAt('/captain'), toolAt('/run/members/season-builder'),
+          ],
+        },
+        {
+          heading: 'Players & shop',
+          tools: [toolAt('/courtconnect/vault'), toolAt('/run/members/courtconnect'), toolAt('/stringing/jobs')],
+        },
+      ],
+    },
+    {
+      key: 'swim',
+      label: 'Swim Director',
+      href: '/run/swim',
+      blurb: 'The swim team and the pool gate.',
+      icon: Waves,
+      color: '#38bdf8',
+      matches: ['/run/swim', '/swim'],
+      groups: [
+        {
+          heading: null,
+          tools: [
+            toolAt('/swim'),
+            {
+              ...toolAt('/run/checkin'),
+              name: 'Pool gate check-in',
+              description: 'Members and guests scan in at the pool gate. No paper register.',
+            },
+          ],
+        },
+      ],
+    },
+  ];
+}
+
+export const ROLES: Role[] = buildRoles();
+
+/** Shared by every role, shown under its own "Whole club" heading. */
+export const WHOLE_CLUB: Tool[] = [toolAt('/run/site'), toolAt('/club/members')];
+
+export function findRole(key: string): Role | undefined {
+  return ROLES.find((r) => r.key === key);
+}
+
+/** Every tool in a role, flattened in rail order. */
+export function roleTools(r: Role): Tool[] {
+  return r.groups.flatMap((g) => g.tools);
+}
 
 /* ============================== Helpers ============================== */
 

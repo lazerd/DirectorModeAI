@@ -33,12 +33,14 @@ import { pickPrimaryClub } from '@/lib/clubRoles';
 import { isClubPublicPath, clubSlugFromAppPath } from '@/lib/clubSite/publicPaths';
 import ClubSwitcher from './ClubSwitcher';
 import {
-  SECTIONS, FOR_PLAYERS, FOR_YOU, ALL_TOOLS_ITEM, activeHref, type NavIcon,
+  ROLES, WHOLE_CLUB, FOR_PLAYERS, FOR_YOU, ALL_TOOLS_ITEM, activeHref, type NavIcon,
 } from '@/config/nav';
 import {
   Zap, Home, LayoutGrid, Calendar, GraduationCap,
-  ChevronLeft, ChevronRight, Menu, X, HardHat, Eye, ClipboardList, Handshake, Target, Users,
+  ChevronLeft, ChevronRight, ChevronDown, Menu, X, HardHat, Eye, ClipboardList, Handshake, Target, Users,
 } from 'lucide-react';
+
+type ToolLink = { name: string; href: string; description: string; icon: NavIcon; color: string; matches: string[] };
 
 type Item = {
   name: string;
@@ -48,33 +50,46 @@ type Item = {
   icon: NavIcon;
   color: string;
   /**
-   * The tools inside this section. Present on the five "Run the club" sections
-   * and nowhere else — an item with tools gets a hover flyout, which is how you
-   * reach CourtSheet without first landing on /run/courts and clicking again.
+   * Present on the ROLE rows only (General Manager, Tennis Director, Swim
+   * Director). A role row expands in place on click (one at a time, remembered)
+   * and, while closed, shows its tools in a hover flyout. See ROLES in nav.ts.
    */
-  tools?: { name: string; href: string; description: string; icon: NavIcon; color: string }[];
+  roleKey?: string;
+  groups?: { heading: string | null; tools: ToolLink[] }[];
 };
 
 type Group = { heading: string | null; items: Item[] };
 
-/** "Run the club" (default space) + "For players". "For you" lives in the footer. */
+const toLink = (t: { name: string; href: string; match?: string; description: string; icon: NavIcon; color: string }): ToolLink => ({
+  name: t.name, href: t.href, description: t.description, icon: t.icon, color: t.color, matches: [t.match ?? t.href],
+});
+
+/**
+ * The rail, organised by who does the job (12/16/26): the roles, then the
+ * shared "Whole club" tools, then "For players". "For you" lives in the footer.
+ */
 const PRIMARY_GROUPS: Group[] = [
   {
     heading: 'Run the club',
+    items: ROLES.map((r) => ({
+      name: r.label,
+      href: r.href,
+      matches: r.matches,
+      icon: r.icon,
+      color: r.color,
+      roleKey: r.key,
+      groups: r.groups.map((g) => ({ heading: g.heading, tools: g.tools.map(toLink) })),
+    })),
+  },
+  {
+    heading: 'Whole club',
     items: [
-      ...SECTIONS.map((s) => ({
-        name: s.label,
-        href: s.href,
-        matches: s.matches,
-        icon: s.icon,
-        color: s.color,
-        tools: s.tools.map((t) => ({
-          name: t.name,
-          href: t.href,
-          description: t.description,
-          icon: t.icon,
-          color: t.color,
-        })),
+      ...WHOLE_CLUB.map((t) => ({
+        name: t.name === 'SiteMode' ? 'Club site' : t.name,
+        href: t.href,
+        matches: [t.match ?? t.href],
+        icon: t.icon,
+        color: t.color,
       })),
       {
         name: ALL_TOOLS_ITEM.label,
@@ -455,7 +470,45 @@ export default function ClubSidebar() {
     memberNav && captainItem
       ? memberNav.map((g, i) => (i === 0 ? { ...g, items: [captainItem, ...g.items] } : g))
       : (memberNav ?? PRIMARY_GROUPS);
-  const active = activeHref(pathname, [...groups.flatMap((g) => g.items), ...footerItems]);
+  /*
+   * Active state is decided over the LEAF links: plain rail items plus every
+   * tool inside a role. A role row lights up when one of its tools is active
+   * (or the path is one of its own prefixes, e.g. its landing page).
+   */
+  const leafEntries: { href: string; matches: string[] }[] = [
+    ...groups.flatMap((g) => g.items).flatMap((it): { href: string; matches: string[] }[] =>
+      it.groups ? it.groups.flatMap((gr) => gr.tools) : [it]),
+    ...footerItems,
+  ];
+  const active = activeHref(pathname, leafEntries);
+  const activeRoleKey =
+    PRIMARY_GROUPS[0].items.find((it) =>
+      it.groups?.some((gr) => gr.tools.some((t) => t.href === active)))?.roleKey ??
+    PRIMARY_GROUPS[0].items.find((it) =>
+      it.matches.some((m) => pathname === m || pathname.startsWith(m + '/')))?.roleKey ??
+    null;
+
+  /*
+   * Which role is expanded in place. One at a time; the choice is remembered,
+   * and landing on a page inside a role opens that role. Tennis Director is the
+   * default because every club on ClubMode today is run by one.
+   */
+  const [openRole, setOpenRole] = useState<string | null>('tennis');
+  useEffect(() => {
+    const saved = localStorage.getItem('clubnav-role');
+    if (saved !== null) setOpenRole(saved || null);
+  }, []);
+  useEffect(() => {
+    if (activeRoleKey) setOpenRole(activeRoleKey);
+  }, [activeRoleKey]);
+  const toggleRole = (key: string) => {
+    setFlyout(null);
+    setOpenRole((cur) => {
+      const next = cur === key ? null : key;
+      localStorage.setItem('clubnav-role', next ?? '');
+      return next;
+    });
+  };
 
   // Restore the pinned/collapsed preference before first paint of the rail.
   // Default is COLLAPSED (a thin icon rail) so the nav stays out of the way and
@@ -512,7 +565,13 @@ export default function ClubSidebar() {
    * the diagonal mouse path from the row into the panel doesn't lose it.
    */
   const openFlyout = (it: Item, el: HTMLElement) => {
-    if (!it.tools?.length) return;
+    if (!it.groups?.length) return;
+    // An expanded role already shows its tools in the rail; no flyout to repeat them.
+    if (it.roleKey && it.roleKey === openRole && showLabels) return;
+    // Big roles (Tennis Director: 15 tools) go compact: names only, ~34px a row.
+    const count = it.groups.reduce((n, g) => n + g.tools.length, 0);
+    const rowH = count > 6 ? 34 : 58;
+    const rows = it.groups.reduce((n, g) => n + g.tools.length + (g.heading ? 0.8 : 0), 0);
     if (closeTimer.current) clearTimeout(closeTimer.current);
     const r = el.getBoundingClientRect();
     /*
@@ -525,7 +584,7 @@ export default function ClubSidebar() {
     setFlyout({
       item: it,
       // Keep the panel on screen when the row sits near the bottom.
-      top: Math.min(r.top - 8, Math.max(8, window.innerHeight - 40 - it.tools.length * 58)),
+      top: Math.min(r.top - 8, Math.max(8, window.innerHeight - 60 - rows * rowH)),
       left: EXPANDED + 8,
     });
   };
@@ -537,7 +596,96 @@ export default function ClubSidebar() {
     if (closeTimer.current) clearTimeout(closeTimer.current);
   };
 
+  const renderRole = (it: Item) => {
+    const Icon = it.icon;
+    const isOpen = showLabels && openRole === it.roleKey;
+    const isActive = activeRoleKey === it.roleKey;
+    const iconOnly = !showLabels;
+    const rowCls = [
+      'group relative flex w-full items-center gap-2.5 rounded-xl px-1.5 py-1.5 text-left transition-colors',
+      isActive && !isOpen ? 'bg-white/[0.06]' : 'hover:bg-white/[0.05]',
+      iconOnly ? 'justify-center' : '',
+    ].join(' ');
+    const inner = (
+      <>
+        {isActive && !isOpen && <span className="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-full bg-[#D3FB52]" />}
+        <span
+          className="w-9 h-9 shrink-0 rounded-lg flex items-center justify-center transition-colors"
+          style={{ background: isActive || isOpen ? `${it.color}22` : 'transparent' }}
+        >
+          <Icon size={19} style={{ color: isActive || isOpen ? it.color : undefined }} className={isActive || isOpen ? '' : 'text-white/60 group-hover:text-white'} />
+        </span>
+        {showLabels && (
+          <span className={`truncate text-[14px] font-semibold ${isActive || isOpen ? 'text-white' : 'text-white/75 group-hover:text-white'}`}>
+            {it.name}
+          </span>
+        )}
+        {showLabels && (
+          isOpen
+            ? <ChevronDown size={14} className="ml-auto shrink-0 text-white/50" />
+            : <ChevronRight size={14} className="ml-auto shrink-0 text-white/25 group-hover:text-white/60" />
+        )}
+      </>
+    );
+    return (
+      <div key={it.href}>
+        {iconOnly ? (
+          <Link
+            href={it.href}
+            className={rowCls}
+            title={it.name}
+            onMouseEnter={(e) => openFlyout(it, e.currentTarget)}
+            onMouseLeave={scheduleClose}
+          >
+            {inner}
+          </Link>
+        ) : (
+          <button
+            type="button"
+            className={rowCls}
+            aria-expanded={isOpen}
+            onClick={() => toggleRole(it.roleKey!)}
+            onMouseEnter={(e) => openFlyout(it, e.currentTarget)}
+            onMouseLeave={scheduleClose}
+          >
+            {inner}
+          </button>
+        )}
+        {isOpen && (
+          <div className="mt-0.5 mb-2 ml-[22px] border-l border-white/[0.08] pl-2.5">
+            {it.groups!.map((g, gi) => (
+              <div key={g.heading ?? gi} className={gi > 0 ? 'mt-1.5' : ''}>
+                {g.heading && (
+                  <p className="px-2 pb-0.5 pt-1 text-[10px] font-semibold uppercase tracking-[0.13em] text-white/25">{g.heading}</p>
+                )}
+                {g.tools.map((t) => {
+                  const ToolIcon = t.icon;
+                  const on = t.href === active;
+                  return (
+                    <Link
+                      key={t.href + t.name}
+                      href={t.href}
+                      className={`group relative flex items-center gap-2 rounded-lg px-2 py-[5px] transition-colors ${on ? 'bg-white/[0.07]' : 'hover:bg-white/[0.05]'}`}
+                    >
+                      {on && <span className="absolute -left-[11px] top-1 bottom-1 w-[3px] rounded-full bg-[#D3FB52]" />}
+                      <ToolIcon size={15} style={{ color: on ? t.color : undefined }} className={on ? '' : 'text-white/45 group-hover:text-white/80'} />
+                      <span className={`truncate text-[13px] ${on ? 'font-semibold text-white' : 'text-white/60 group-hover:text-white'}`}>{t.name}</span>
+                    </Link>
+                  );
+                })}
+              </div>
+            ))}
+            <Link href={it.href} className="mt-1 block rounded-lg px-2 py-1 text-[11.5px] font-medium text-white/30 hover:text-white/70">
+              All {it.name} tools →
+            </Link>
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const renderItem = (it: Item) => {
+    if (it.roleKey) return renderRole(it);
     const Icon = it.icon;
     const isActive = it.href === active;
     const cls = [
@@ -572,9 +720,6 @@ export default function ClubSidebar() {
           <span className={`truncate text-[14px] font-medium ${isActive ? 'text-white' : 'text-white/70 group-hover:text-white'}`}>
             {it.name}
           </span>
-        )}
-        {showLabels && !!it.tools?.length && (
-          <ChevronRight size={14} className="ml-auto shrink-0 text-white/25 group-hover:text-white/60" />
         )}
       </Link>
     );
@@ -722,43 +867,56 @@ export default function ClubSidebar() {
             scheduleClose();
           }}
           style={{ top: flyout.top, left: flyout.left, fontFamily: "'Inter', system-ui, sans-serif" }}
-          className="hidden md:block fixed z-[80] w-[292px] rounded-2xl border border-white/10 bg-[#001016] p-2 shadow-2xl shadow-black/50"
+          className="hidden md:block fixed z-[80] w-[292px] max-h-[calc(100vh-16px)] overflow-y-auto rounded-2xl border border-white/10 bg-[#001016] p-2 shadow-2xl shadow-black/50"
         >
           <p className="px-2.5 pb-1 pt-1.5 text-[10.5px] font-semibold uppercase tracking-[0.14em] text-white/30">
             {flyout.item.name}
           </p>
-          {flyout.item.tools?.map((t) => {
-            const ToolIcon = t.icon;
-            return (
-              <Link
-                key={t.href}
-                href={t.href}
-                onClick={() => setFlyout(null)}
-                className="group flex items-start gap-2.5 rounded-xl px-2.5 py-2 transition-colors hover:bg-white/[0.06]"
-              >
-                <span
-                  className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
-                  style={{ background: `${t.color}1f` }}
-                >
-                  <ToolIcon size={16} style={{ color: t.color }} />
-                </span>
-                <span className="min-w-0">
-                  <span className="block truncate text-[13.5px] font-semibold text-white/85 group-hover:text-white">
-                    {t.name}
-                  </span>
-                  <span className="mt-0.5 block text-[11.5px] leading-snug text-white/40 line-clamp-2">
-                    {t.description}
-                  </span>
-                </span>
-              </Link>
-            );
-          })}
+          {(() => {
+            const compact = (flyout.item.groups ?? []).reduce((n, g) => n + g.tools.length, 0) > 6;
+            return flyout.item.groups?.map((g, gi) => (
+            <div key={g.heading ?? gi}>
+              {g.heading && (
+                <p className="px-2.5 pb-0.5 pt-2 text-[10px] font-semibold uppercase tracking-[0.13em] text-white/25">{g.heading}</p>
+              )}
+              {g.tools.map((t) => {
+                const ToolIcon = t.icon;
+                return (
+                  <Link
+                    key={t.href + t.name}
+                    href={t.href}
+                    onClick={() => setFlyout(null)}
+                    title={compact ? t.description : undefined}
+                    className={`group flex gap-2.5 rounded-xl px-2.5 transition-colors hover:bg-white/[0.06] ${compact ? 'items-center py-1' : 'items-start py-1.5'}`}
+                  >
+                    <span
+                      className={`flex shrink-0 items-center justify-center rounded-lg ${compact ? 'h-6 w-6' : 'mt-0.5 h-7 w-7'}`}
+                      style={{ background: `${t.color}1f` }}
+                    >
+                      <ToolIcon size={compact ? 13 : 15} style={{ color: t.color }} />
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block truncate text-[13.5px] font-semibold text-white/85 group-hover:text-white">
+                        {t.name}
+                      </span>
+                      {!compact && (
+                        <span className="mt-0.5 block text-[11.5px] leading-snug text-white/40 line-clamp-2">
+                          {t.description}
+                        </span>
+                      )}
+                    </span>
+                  </Link>
+                );
+              })}
+            </div>
+          ));
+          })()}
           <Link
             href={flyout.item.href}
             onClick={() => setFlyout(null)}
             className="mt-1 block rounded-xl px-2.5 py-2 text-[12.5px] font-medium text-white/45 transition-colors hover:bg-white/[0.06] hover:text-white"
           >
-            Open {flyout.item.name} →
+            All {flyout.item.name} tools →
           </Link>
         </div>
       )}
