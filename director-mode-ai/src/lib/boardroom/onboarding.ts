@@ -8,6 +8,7 @@ import { SAMPLE_INVITES_NA } from './setupProgress';
 import { documentFacts } from './documentFacts';
 import { documentChecklist } from './documentChecklist';
 import { aiPolicy, AI_MODES } from './aiPolicy';
+import { inviteEmail } from './inviteEmail';
 
 /**
  * Boardroom onboarding (12/10/26, Darrin: "the onboarding flow" + "how are board members going to
@@ -94,23 +95,8 @@ export async function sendInvite(s: Session, personId: string): Promise<{ sent: 
 
   const roles = ((p as any).br_roles ?? []).filter((r: any) => !r.term_end || r.term_end >= new Date().toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' }));
   const roleText = roles.map((r: any) => (ROLE_LABEL[r.role] ?? r.role) + (r.committee ? `, ${r.committee}` : '')).join(' and ') || 'board member';
-  const first = p.name.split(' ')[0];
-  const from = s.realPerson?.name ?? s.person.name;
-  const club = s.org.name;
-  const signIn = `${SITE}/login?next=${encodeURIComponent('/boardroom/app/welcome')}`;
-  const subject = `${from} added you to ${club}’s Boardroom`;
-  const html = `
-<div style="font-family:Georgia,serif;max-width:560px;color:#1d1b18">
-  <p style="font-size:16px">Hi ${esc(first)},</p>
-  <p style="font-size:16px">${esc(from)} added you to <b>${esc(club)}</b>’s board on ClubMode Boardroom, as <b>${esc(roleText)}</b>.</p>
-  <p style="font-size:16px">It’s where the board keeps the bylaws, minutes, decisions, financials and votes in one place.</p>
-  <p style="margin:28px 0"><a href="${signIn}" style="background:#0B1B2B;color:#fff;padding:14px 24px;border-radius:8px;text-decoration:none;font-family:Arial,sans-serif;font-weight:bold">Open ${esc(club)}’s Boardroom</a></p>
-  <p style="font-size:15px">Sign in with this email address, <b>${esc(p.email)}</b>. We send you a 6-digit code. There’s no password to remember.</p>
-  <p style="font-size:15px"><b>Use Claude or ChatGPT?</b> After you sign in, the Connect page shows how to link it, if you’d like to ask it about the bylaws or the next agenda. It’s optional: everything also works inside Boardroom. It can read, never vote.</p>
-  <p style="font-size:13px;color:#7A766C">If you weren’t expecting this, you can ignore it. Nothing happens unless you sign in.</p>
-</div>`;
-  const text = `Hi ${first},\n\n${from} added you to ${club}'s board on ClubMode Boardroom, as ${roleText}.\n\nOpen it: ${signIn}\n\nSign in with ${p.email}. We send you a 6-digit code; there's no password.\n\nUse Claude or ChatGPT? After you sign in, the Connect page shows how to link it. It's optional, and it can read, never vote.\n\nIf you weren't expecting this, ignore it.`;
-  const r = await sendBilledEmail(null, { to: p.email, platformPaid: true, operational: true, fromName: `${club} Boardroom`, replyTo: s.realPerson?.email ?? s.email, subject, html, text });
+  const { subject, html, text } = inviteEmail({ name: p.name, email: p.email, from: s.realPerson?.name ?? s.person.name, club: s.org.name, roleText, roles, isDemo: s.org.is_demo, settings: s.org.settings, site: SITE });
+  const r = await sendBilledEmail(null, { to: p.email, platformPaid: true, operational: true, fromName: `${s.org.name} Boardroom`, replyTo: s.realPerson?.email ?? s.email, subject, html, text });
   if (!r.sent) return { sent: false, error: r.error ?? 'The email didn’t go out.' };
   await db.from('br_people').update({ invited_at: new Date().toISOString(), invite_count: (p.invite_count ?? 0) + 1 }).eq('id', p.id);
   await db.from('br_audit').insert({ org_id: s.org.id, person_id: s.person.id || null, action: 'invite_sent', target: p.id, detail: { by: s.email, to: p.email } });

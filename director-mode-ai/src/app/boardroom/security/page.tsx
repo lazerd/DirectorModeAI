@@ -52,7 +52,7 @@ export default function BoardroomSecurity() {
         <ul>
           <li>Each person sees what their role allows. For example, executive-session records are shown only to voting directors, and financial pages only to the roles that can see financials.</li>
           <li>A seat on another club’s board gives no access to your club’s records, and neither does the public demo login.</li>
-          <li>Boardroom doesn’t offer two-factor authentication or single sign-on yet.</li>
+          <li>Two-step email verification: after signing in, the president, GM and administrators get a 6-digit code by email before Boardroom opens. A club can require it for everyone, and any director can turn it on. A device is remembered for 30 days. Boardroom doesn’t offer single sign-on yet.</li>
         </ul>
       </LegalSection>
 
@@ -78,6 +78,7 @@ export default function BoardroomSecurity() {
           <li><b>Boardroom AI:</b> the built-in features below. Personal assistants can’t connect.</li>
           <li><b>Boardroom AI + personal assistants:</b> directors may also connect their own ChatGPT or Claude, limited to the kinds of records the club switches on (for example, bylaws and decisions but not financial statements).</li>
         </ul>
+        <p>A new club starts on Records only. Any document, set of minutes, decision, agenda item, motion, board paper or reference file can also be marked “Keep out of AI”. Boardroom then never sends it to an AI, whatever the club’s setting, and a file uploaded with that box ticked is read without AI.</p>
         <p>New clubs start with personal assistants turned off.</p>
 
         <p>Information can reach an AI provider through three separate channels. Each is described on its own below.</p>
@@ -109,15 +110,15 @@ export default function BoardroomSecurity() {
 
       <LegalSection id="export" title="Export and deletion">
         <p>Your club’s president, secretary or an administrator can download the club’s full record at any time, including the audit trail of activity in Boardroom, as a JSON file or table by table as CSV. Exporting doesn’t delete anything; we recommend keeping a current copy somewhere your club controls.</p>
-        <p>We haven’t yet published a retention schedule (covering backups, logs and Ask the Club history), and there is no self-service button to delete a club: deletion is done by hand, on written request from an officer of record. After a club cancels, service continues through the paid period and its records stay exportable for at least 90 days after service ends. The <Link href="/boardroom/privacy#export" className="underline">privacy page</Link> has the details.</p>
+        <p>The president or an administrator can delete the club’s Boardroom from the Security &amp; Access screen. Every record is deleted at once, and we keep one line recording the deletion (the club’s name, when and by whom). Database backups at our hosting provider roll off on its schedule. We haven’t yet published a full retention schedule. After a club cancels, service continues through the paid period and its records stay exportable for at least 90 days after service ends. The <Link href="/boardroom/privacy#export" className="underline">privacy page</Link> has the details.</p>
       </LegalSection>
 
       <LegalSection id="limitations" title="Independent reviews and current limitations">
         <ul>
           <li>Boardroom has had no independent security audit, penetration test or SOC 2 examination.</li>
-          <li>No two-factor authentication or single sign-on yet.</li>
+          <li>No single sign-on or authenticator-app option yet. Sign-in codes are sent by email.</li>
           <li>No ClubMode data processing agreement for clubs yet.</li>
-          <li>No published retention schedule yet; deletion is a manual request.</li>
+          <li>No published retention schedule yet.</li>
           <li>The operator-access log covers access through the application, not direct database access.</li>
         </ul>
         <p>We’d rather tell you this now than have your attorney find it later. If any of these matters to your club, <Link href="/boardroom/support" className="underline">contact Boardroom support</Link>.</p>
