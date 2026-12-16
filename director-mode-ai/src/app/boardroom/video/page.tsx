@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import TrackedVideo from './TrackedVideo';
 
 /*
  * Shareable page for the 57-second Boardroom video (v2, 12/14/26), so Darrin can text one link.
@@ -20,20 +21,12 @@ export const metadata: Metadata = {
   },
 };
 
-export default function BoardroomVideo() {
+export default function BoardroomVideo({ searchParams }: { searchParams?: { r?: string | string[] } }) {
+  const r = typeof searchParams?.r === 'string' ? searchParams.r : undefined;
   return (
     <main className="mx-auto flex min-h-screen max-w-md flex-col items-center px-4 py-6 sm:py-10">
       <Link href="/boardroom" className="font-br-serif text-xl font-semibold text-[#0B1B2B]">ClubMode Boardroom</Link>
-      <video
-        className="mt-5 w-full rounded-2xl bg-[#0B1B2B] shadow-lg"
-        style={{ aspectRatio: '9 / 16' }}
-        src="/boardroom/boardroom-video.mp4"
-        poster="/boardroom/boardroom-video-poster.jpg"
-        controls
-        playsInline
-        preload="metadata"
-      />
-      <Link href="/boardroom/demo" className="mt-6 inline-flex min-h-[48px] items-center rounded-lg bg-[#B08D57] px-6 text-base font-semibold text-white hover:bg-[#9A7843]">Explore a sample club’s Boardroom</Link>
+      <TrackedVideo r={r} />
     </main>
   );
 }
