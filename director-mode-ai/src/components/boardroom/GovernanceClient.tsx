@@ -34,8 +34,10 @@ export function ConflictForm({ current }: { current: string }) {
   );
 }
 
-export function DocUpload({ docs }: { docs: { id: string; title: string }[] }) {
+export function DocUpload({ docs, aiOn = true }: { docs: { id: string; title: string }[]; aiOn?: boolean }) {
   const { run, busy, error } = useAct();
+  // "Keep out of AI" (boardroom_023): the file is read without AI and the document is never given to any AI.
+  const [keepOut, setKeepOut] = useState(false);
   const [f, setF] = useState({ document_id: docs[0]?.id ?? '', kind: 'bylaws', title: docs.length ? '' : 'Bylaws', version_label: '', adopted_date: '', effective_from: '', text: '' });
   const [msg, setMsg] = useState<string | null>(null);
   const [reading, setReading] = useState<string | null>(null);
@@ -45,7 +47,7 @@ export function DocUpload({ docs }: { docs: { id: string; title: string }[] }) {
     if (file.size > 4.4 * 1024 * 1024) { setMsg('That file is over 4 MB. Save a smaller PDF, or upload the Word or Excel version.'); return; }
     setReading(file.name);
     try {
-      const fd = new FormData(); fd.append('file', file); fd.append('purpose', 'bylaws');
+      const fd = new FormData(); fd.append('file', file); fd.append('purpose', 'bylaws'); if (keepOut) fd.append('ai_excluded', '1');
       const r = await fetch('/api/boardroom/extract', { method: 'POST', body: fd });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) { setMsg(j.error ?? 'Couldn’t read that file.'); return; }
@@ -56,8 +58,14 @@ export function DocUpload({ docs }: { docs: { id: string; title: string }[] }) {
   async function save() {
     // "Takes effect" defaults to today on the person's own calendar, not the server's (UTC is tomorrow by evening).
     const d = new Date(); const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    const r = await run<any>('doc_upload', { ...f, effective_from: f.effective_from || today }, { refresh: false });
+    // Keep out of AI applies to a new document; a new version of an existing document follows that document's setting.
+    const r = await run<any>('doc_upload', { ...f, effective_from: f.effective_from || today, ai_excluded: keepOut && !f.document_id }, { refresh: false });
     if (!r) return;
+    if (!aiOn || (keepOut && !f.document_id)) {
+      setMsg(`Saved ${r.sections} sections. ${aiOn ? 'This document is kept out of AI, so' : 'Boardroom’s AI is off for your club, so'} the voting and approval rules aren’t pulled out of it automatically.`);
+      setF((y) => ({ ...y, text: '' }));
+      return;
+    }
     setMsg(`Saved: ${r.sections} sections. Now finding the voting and approval rules in it (about a minute)…`);
     const x = await run<any>('rules_extract', { version_id: r.version_id });
     setMsg(x ? `Saved ${r.sections} sections and found ${x.found} rules for the secretary to check below.` : `Saved ${r.sections} sections.`);
@@ -82,6 +90,12 @@ export function DocUpload({ docs }: { docs: { id: string; title: string }[] }) {
           <Field label="Adopted"><input type="date" className={inputCls} value={f.adopted_date} onChange={(e) => setF({ ...f, adopted_date: e.target.value })} /></Field>
           <Field label="Takes effect"><input type="date" className={inputCls} value={f.effective_from} onChange={(e) => setF({ ...f, effective_from: e.target.value })} /></Field>
         </div>
+      )}
+      {!f.document_id && (
+        <label className="flex min-h-[44px] items-start gap-2 text-[14px] text-[#3A3833]">
+          <input type="checkbox" className="mt-1" checked={keepOut} onChange={(e) => setKeepOut(e.target.checked)} />
+          <span><b>Keep this document out of AI.</b> No AI will read it: not Ask the Club, not Boardroom’s drafting tools, not a director’s own ChatGPT or Claude. People on the board can still read it here.</span>
+        </label>
       )}
       <Button busy={!!busy} disabled={f.text.length < 200 || !!reading} onClick={save}>Save</Button>
       <ErrorLine error={error} />

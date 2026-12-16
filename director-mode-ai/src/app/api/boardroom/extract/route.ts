@@ -1,8 +1,8 @@
 import { NextResponse } from 'next/server';
 import { getSession } from '@/lib/boardroom/access';
-import { extractFile, MAX_BYTES, type Purpose } from '@/lib/boardroom/extract';
+import { AI_IMPORT_OFF, extractFile, MAX_BYTES, type Purpose } from '@/lib/boardroom/extract';
 import { isPlatformOwnerEmail } from '@/lib/platformOwner';
-import { builtInAiAllowed } from '@/lib/boardroom/aiPolicy';
+import { builtInAiAllowed, keepOutTicked, uploadAiAllowed } from '@/lib/boardroom/aiPolicy';
 
 /** Upload → text. Nothing is saved here: the page shows the result, and the person saves it. */
 export const dynamic = 'force-dynamic';
@@ -26,10 +26,14 @@ export async function POST(req: Request) {
   }
   if (file.size > MAX_BYTES) return NextResponse.json({ error: 'That file is over 4 MB. Save a smaller PDF, or upload the Word or Excel version.' }, { status: 400 });
   try {
-    // Records-only clubs: the file's own text only, never an AI reading (aiPolicy.ts).
-    const r = await extractFile(file.name, Buffer.from(await file.arrayBuffer()), purpose, { allowAi: builtInAiAllowed(s.org) });
+    // Records-only clubs, and a file marked "Keep out of AI" on the upload form: the file's own text only, never an
+    // AI reading (aiPolicy.ts, boardroom_023).
+    const r = await extractFile(file.name, Buffer.from(await file.arrayBuffer()), purpose, { allowAi: uploadAiAllowed(s.org, form?.get('ai_excluded')) });
     return NextResponse.json({ ok: true, ...r, name: file.name });
   } catch (e: any) {
+    if (e?.message === AI_IMPORT_OFF && keepOutTicked(form?.get('ai_excluded')) && builtInAiAllowed(s.org)) {
+      return NextResponse.json({ error: 'This PDF’s layout can’t be read line by line, and reading it would need Boardroom’s AI, which you’ve asked to keep out of this file. Upload the Excel (.xlsx) or CSV export of the statement instead: those are read without AI.' }, { status: 400 });
+    }
     return NextResponse.json({ error: e?.message ?? 'Couldn’t read that file.' }, { status: 400 });
   }
 }

@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { Badge, Button, ErrorLine, Field, fmtDate, inputCls, useAct } from './ui';
 import { titleHasDate } from '@/lib/boardroom/minutesSummary';
+import KeepOutOfAi, { KeptOutBadge } from './KeepOutOfAi';
 
 export function MeetingCreate() {
   const { run, busy, error } = useAct();
@@ -63,7 +64,7 @@ export function MinutesDraft({ meetingId }: { meetingId: string }) {
   );
 }
 
-export function MinutesItem({ m, canEdit, summary }: { m: any; canEdit: boolean; summary?: string }) {
+export function MinutesItem({ m, canEdit, summary, canKeepOut = false }: { m: any; canEdit: boolean; summary?: string; canKeepOut?: boolean }) {
   const { run, busy, error } = useAct();
   const [open, setOpen] = useState(false);
   const [body, setBody] = useState(m.body);
@@ -74,16 +75,17 @@ export function MinutesItem({ m, canEdit, summary }: { m: any; canEdit: boolean;
     <li id={`minutes-${m.id}`} className="rounded-lg border border-[#EFE9DE]">
       <button onClick={() => setOpen(!open)} aria-expanded={open} className="flex min-h-[44px] w-full items-center justify-between gap-3 px-4 py-3 text-left">
         <span><span className="font-semibold">{m.title}</span><span className="block text-[13px] text-[#6B675F]">{[titleHasDate(m.title, m.meeting_date) ? '' : fmtDate(m.meeting_date), summary ?? '', m.version > 1 ? `Correction version ${m.version}` : ''].filter(Boolean).join(' · ')}</span></span>
-        <Badge status={m.status} />
+        <span className="flex shrink-0 flex-wrap items-center justify-end gap-1">{m.ai_excluded && <KeptOutBadge />}<Badge status={m.status} /></span>
       </button>
       {open && (
         <div className="border-t border-[#EFE9DE] px-4 py-3">
           {editable ? <textarea rows={14} className={`${inputCls} font-mono text-[13px]`} value={body} onChange={(e) => setBody(e.target.value)} /> : <div className="whitespace-pre-wrap font-br-serif text-base leading-relaxed">{m.body}</div>}
+          {canKeepOut && <div className="mt-3"><KeepOutOfAi kind="minutes" id={m.id} excluded={!!m.ai_excluded} canEdit /></div>}
           {canEdit && (
             <div className="mt-3 flex flex-wrap gap-2">
               {m.status === 'draft' && <Button kind="secondary" busy={busy === 'minutes_save'} onClick={() => run('minutes_save', { id: m.id, body })}>Save draft</Button>}
               {m.status === 'draft' && <Button busy={busy === 'minutes_approve'} onClick={async () => { await run('minutes_save', { id: m.id, body }, { refresh: false }); await run('minutes_approve', { id: m.id }); }}>Mark approved by the board</Button>}
-              {m.status === 'approved' && <Button kind="secondary" busy={busy === 'minutes_extract'} onClick={async () => { const r = await run('minutes_extract', { id: m.id }); if (r) setMsg(`Found ${r.found} decision${r.found === 1 ? '' : 's'}; they’re waiting for your review in the Decision log.${r.dropped ? ` ${r.dropped} dropped because the quoted text didn’t match the minutes.` : ''}`); }}>Pull decisions into the log</Button>}
+              {m.status === 'approved' && !m.ai_excluded && <Button kind="secondary" busy={busy === 'minutes_extract'} onClick={async () => { const r = await run('minutes_extract', { id: m.id }); if (r) setMsg(`Found ${r.found} decision${r.found === 1 ? '' : 's'}; they’re waiting for your review in the Decision log.${r.dropped ? ` ${r.dropped} dropped because the quoted text didn’t match the minutes.` : ''}`); }}>Pull decisions into the log</Button>}
               {m.status === 'approved' && !correcting && <Button kind="ghost" onClick={() => setCorrecting(true)}>Correct (new version)</Button>}
               {m.status === 'approved' && correcting && <Button busy={busy === 'minutes_save'} onClick={async () => { if (await run('minutes_save', { id: m.id, body })) setCorrecting(false); }}>Save correction as a new draft version</Button>}
             </div>

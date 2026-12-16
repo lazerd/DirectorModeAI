@@ -35,6 +35,7 @@ export function AttachForAssignment({ motionId, sourceKey, kind, motionTitle, mo
   const what = (ATTACHMENT_KIND[kind] ?? 'paper').toLowerCase().replace(/^gm /, 'GM ');
   const [f, setF] = useState({ title: `${ATTACHMENT_KIND[kind] ?? 'Paper'}: ${motionTitle}`.slice(0, 200), url: '', body: '' });
   const [file, setFile] = useState<File | null>(null);
+  const [keepOut, setKeepOut] = useState(false);
   const demo = DEMO_PAPERS[sourceKey];
 
   if (mode === 'none') return null;
@@ -64,6 +65,7 @@ export function AttachForAssignment({ motionId, sourceKey, kind, motionTitle, mo
       const fd = new FormData();
       fd.set('op', 'add'); fd.set('motion_id', motionId); fd.set('kind', kind); fd.set('title', f.title); fd.set('url', f.url); fd.set('body', f.body);
       if (file) fd.set('file', file);
+      if (keepOut) fd.set('ai_excluded', '1');
       await post(fd);
       setOpen(false); router.refresh();
     } catch (e: any) { setError(e.message); } finally { setBusy(false); }
@@ -85,7 +87,8 @@ export function AttachForAssignment({ motionId, sourceKey, kind, motionTitle, mo
       <label className="block text-sm"><span className="mb-1 block font-semibold text-[#5C5A55]">Or a short summary</span>
         <textarea rows={3} className={input} value={f.body} onChange={(e) => setF({ ...f, body: e.target.value })} />
       </label>
-      <p className="text-[13px] text-[#6B675F]">An uploaded file is read and its text is kept in the packet, so directors and Ask can read it.</p>
+      <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={keepOut} onChange={(e) => setKeepOut(e.target.checked)} /><span><b>Keep this paper out of AI.</b> Board members can read it here, but no AI will.</span></label>
+      <p className="text-[13px] text-[#6B675F]">An uploaded file is read and its text is kept in the packet, so directors can read it{keepOut ? '' : ' and Ask can use it'}.</p>
       <div className="flex gap-2">
         <button type="button" disabled={busy || !f.title || (!file && !f.url && !f.body)} onClick={save} className={`${btn} bg-[#0B1B2B] text-white hover:bg-[#1A2F45]`}>{busy ? 'Attaching…' : 'Attach'}</button>
         <button type="button" onClick={() => setOpen(false)} className={`${btn} text-[#0B1B2B] hover:bg-[#F3EFE7]`}>Cancel</button>

@@ -6,6 +6,7 @@ import { quorumRequired } from '@/lib/boardroom/rules';
 import { Badge, Card, Empty, PageHead, fmtDate, fmtDateTime, label, linkCls, sentence } from '@/components/boardroom/kit';
 import CalendarSubscribe from '@/components/boardroom/CalendarSubscribe';
 import { AgendaAdd, MeetingCreate, MinutesDraft, MinutesItem } from '@/components/boardroom/MeetingsClient';
+import KeepOutOfAi from '@/components/boardroom/KeepOutOfAi';
 import { AttendanceMark, RsvpButtons } from '@/components/boardroom/VotingClient';
 import { meetingStarted } from '@/lib/boardroom/voting';
 import { minutesSummaryLine, minutesTopics } from '@/lib/boardroom/minutesSummary';
@@ -60,7 +61,7 @@ export default async function Meetings() {
                   <li key={a.id} className="flex gap-3 rounded-lg border border-[#EFE9DE] p-3">
                     <span className="font-br-serif text-lg text-[#7A5C2E]">{i + 1}</span>
                     <div className="min-w-0 flex-1">
-                      <p className="flex flex-wrap items-center gap-2 text-base font-semibold">{a.title} {a.restricted && <Badge status="executive" />}</p>
+                      <p className="flex flex-wrap items-center gap-2 text-base font-semibold">{a.title} {a.restricted && <Badge status="executive" />}{!a.restricted && <KeepOutOfAi kind="agenda" id={a.id} excluded={!!a.ai_excluded} canEdit={(s.can.manage || s.can.gm) && !s.org.is_demo} />}</p>
                       <p className="text-[13px] text-[#6B675F]">{sentence(label(a.kind))}{a.presenter ? `, ${a.presenter}` : ''}</p>
                       {a.body && <p className="mt-1 text-sm text-[#5C5A55]">{a.body}</p>}
                     </div>
@@ -112,7 +113,7 @@ export default async function Meetings() {
       <Card title="Minutes" id="minutes">
         {visibleMinutes.length === 0 ? <Empty>No minutes yet.</Empty> : (
           <ul className="space-y-3">
-            {visibleMinutes.map((m) => <MinutesItem key={m.id} m={m} canEdit={s.can.secretary} summary={minutesSummaryLine(minutesTopics(m.body), decisionsBy.get(m.id) ?? 0)} />)}
+            {visibleMinutes.map((m) => <MinutesItem key={m.id} m={m} canEdit={s.can.secretary} canKeepOut={(s.can.secretary || s.can.gm) && !s.org.is_demo} summary={minutesSummaryLine(minutesTopics(m.body), decisionsBy.get(m.id) ?? 0)} />)}
           </ul>
         )}
       </Card>

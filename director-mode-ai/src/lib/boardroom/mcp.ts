@@ -82,7 +82,7 @@ export function buildBoardroomServer(email: string): McpServer {
     const db = getSupabaseAdmin();
     const [{ data: next }, { count: openVotes }, { count: mine }] = await Promise.all([
       db.from('br_meetings').select('title, starts_at, location').eq('org_id', s.org.id).gte('starts_at', new Date().toISOString()).order('starts_at').limit(1).maybeSingle(),
-      db.from('br_motions').select('id', { count: 'exact', head: true }).eq('org_id', s.org.id).eq('status', 'open').eq('restricted', false),
+      db.from('br_motions').select('id', { count: 'exact', head: true }).eq('org_id', s.org.id).eq('status', 'open').eq('restricted', false).eq('ai_excluded', false),
       db.from('br_action_items').select('id', { count: 'exact', head: true }).eq('org_id', s.org.id).eq('owner_id', s.person.id || '00000000-0000-0000-0000-000000000000').neq('status', 'completed'),
     ]);
     const data = {
@@ -224,10 +224,10 @@ export function buildBoardroomServer(email: string): McpServer {
     inputSchema: { club },
   }, async (a) => guard(async () => {
     const s = await sess(a.club, 'get_meeting');
-    const { data: m } = await getSupabaseAdmin().from('br_meetings').select('id, title, kind, starts_at, location, br_agenda_items(title, kind, presenter, body, ord, restricted), br_motions(title, status, restricted)').eq('org_id', s.org.id).neq('kind', 'executive').gte('starts_at', new Date(Date.now() - 6 * 3600_000).toISOString()).order('starts_at').limit(1).maybeSingle();
+    const { data: m } = await getSupabaseAdmin().from('br_meetings').select('id, title, kind, starts_at, location, br_agenda_items(title, kind, presenter, body, ord, restricted, ai_excluded), br_motions(title, status, restricted, ai_excluded)').eq('org_id', s.org.id).neq('kind', 'executive').gte('starts_at', new Date(Date.now() - 6 * 3600_000).toISOString()).order('starts_at').limit(1).maybeSingle();
     if (!m) return ok('No meeting scheduled.', env(null, 'no_authorized_match'));
     const names = await rosterNames(s.org.id);
-    const data = { title: m.title, starts_at: m.starts_at, location: m.location, agenda: (m.br_agenda_items as any[]).filter((x) => !x.restricted).sort((x, y) => x.ord - y.ord).map(({ restricted, ord, ...x }) => ({ ...x, body: x.body ? aiSafeText(x.body, names) : x.body })), motions: (m.br_motions as any[]).filter((x) => !x.restricted).map(({ restricted, ...x }) => x), url: link(`/boardroom/app/meetings#m-${m.id}`) };
+    const data = { title: m.title, starts_at: m.starts_at, location: m.location, agenda: (m.br_agenda_items as any[]).filter((x) => !x.restricted && !x.ai_excluded).sort((x, y) => x.ord - y.ord).map(({ restricted, ai_excluded, ord, ...x }) => ({ ...x, body: x.body ? aiSafeText(x.body, names) : x.body })), motions: (m.br_motions as any[]).filter((x) => !x.restricted && !x.ai_excluded).map(({ restricted, ai_excluded, ...x }) => x), url: link(`/boardroom/app/meetings#m-${m.id}`) };
     const hidden = (m.br_agenda_items as any[]).some((x) => x.restricted);
     return ok(`${m.title}, ${new Date(m.starts_at).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/Los_Angeles' })}`, env(data, 'supported', hidden ? ['There is also an executive-session item, which isn’t shared here.'] : []));
   }));
@@ -238,7 +238,7 @@ export function buildBoardroomServer(email: string): McpServer {
     inputSchema: { club },
   }, async (a) => guard(async () => {
     const s = await sess(a.club, 'list_open_votes');
-    const { data } = await getSupabaseAdmin().from('br_motions').select('id, title, body, method, version, amount_cents, closes_at, category, meeting_id, params, restricted, status').eq('org_id', s.org.id).eq('status', 'open').eq('restricted', false).order('closes_at');
+    const { data } = await getSupabaseAdmin().from('br_motions').select('id, title, body, method, version, amount_cents, closes_at, category, meeting_id, params, restricted, status').eq('org_id', s.org.id).eq('status', 'open').eq('restricted', false).eq('ai_excluded', false).order('closes_at');
     const [voters, names] = await Promise.all([votingDirectors(s.org.id), rosterNames(s.org.id)]);
     const mIds = Array.from(new Set((data ?? []).map((m) => m.meeting_id).filter(Boolean)));
     const { data: mts } = mIds.length ? await getSupabaseAdmin().from('br_meetings').select('id, starts_at, status').eq('org_id', s.org.id).in('id', mIds) : { data: [] as any[] };

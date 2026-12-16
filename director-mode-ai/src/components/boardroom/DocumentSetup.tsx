@@ -37,11 +37,13 @@ const localToday = () => { const d = new Date(); return `${d.getFullYear()}-${St
 const message = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong.');
 
 /** A file's text, through the extract route (the same one the Governance and Financials screens use). */
-async function readFile(file: File, purpose: 'bylaws' | 'financials' | 'minutes' | 'reserve'): Promise<{ text: string; note?: string }> {
+async function readFile(file: File, purpose: 'bylaws' | 'financials' | 'minutes' | 'reserve', keepOut = false): Promise<{ text: string; note?: string }> {
   if (file.size > MAX_BYTES) throw new Error('That file is over 4 MB. Save a smaller PDF, or upload the Word or Excel version.');
   const fd = new FormData();
   fd.append('file', file);
   fd.append('purpose', purpose);
+  // "Keep out of AI": the server reads the file without AI (boardroom_023).
+  if (keepOut) fd.append('ai_excluded', '1');
   const r = await fetch('/api/boardroom/extract', { method: 'POST', body: fd });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error ?? 'Couldn’t read that file.');
@@ -58,6 +60,8 @@ export function DocumentSetup(p: Props) {
   const [notes, setNotes] = useState<Partial<Record<BoxKey, Note[]>>>({});
   const [errors, setErrors] = useState<Partial<Record<BoxKey, string>>>({});
   const [pending, setPending] = useState<Pending | null>(null);
+  // One box for the whole page: files uploaded while it's ticked are read without AI and kept out of every AI.
+  const [keepOut, setKeepOut] = useState(false);
   const [month, setMonth] = useState(p.defaultMonth);
   const [packet, setPacket] = useState(false);
   const [policyKind, setPolicyKind] = useState<'policy' | 'rules'>('policy');
@@ -79,14 +83,16 @@ export function DocumentSetup(p: Props) {
   /* ---------- bylaws and articles: one file, a new version of the existing document ---------- */
   const uploadDoc = (key: 'bylaws' | 'articles', file: File) => run(key, async () => {
     setWorking({ key, text: `Reading ${file.name}…` });
-    const { text } = await readFile(file, 'bylaws');
+    const { text } = await readFile(file, 'bylaws', keepOut);
     setWorking({ key, text: 'Saving…' });
     const r = await act<{ sections: number; version_id: string }>('doc_upload', {
       document_id: (key === 'bylaws' ? p.targets.bylawsId : p.targets.articlesId) ?? '', kind: key, title: key === 'bylaws' ? 'Bylaws' : 'Articles of incorporation',
-      version_label: '', adopted_date: '', effective_from: localToday(), text, source_file: file.name,
+      version_label: '', adopted_date: '', effective_from: localToday(), text, source_file: file.name, ai_excluded: keepOut,
     });
     const lines: Note[] = [{ text: `Saved ${file.name}: ${plural(r.sections, 'section')}.` }];
-    if (key === 'bylaws') {
+    if (key === 'bylaws' && keepOut) lines.push({ text: 'Kept out of AI, so the voting and approval rules weren’t pulled out automatically. The secretary can enter them by hand.' });
+    else if (key === 'bylaws' && !p.askOn) lines.push({ text: 'Boardroom’s AI is off for your club, so the voting and approval rules weren’t pulled out automatically. The secretary can enter them by hand.' });
+    else if (key === 'bylaws') {
       setWorking({ key, text: 'Finding the voting and approval rules. This takes about a minute…' });
       const x = await act<{ found: number }>('rules_extract', { version_id: r.version_id }).catch(() => null);
       lines.push(x
@@ -102,10 +108,10 @@ export function DocumentSetup(p: Props) {
     for (const [i, file] of files.entries()) {
       setWorking({ key: 'policies', text: `Reading ${file.name} (${i + 1} of ${files.length})…` });
       try {
-        const { text } = await readFile(file, 'bylaws');
+        const { text } = await readFile(file, 'bylaws', keepOut);
         const title = titleFromFile(file.name);
         const existing = p.targets.policies.find((d) => d.title.toLowerCase() === title.toLowerCase());
-        const r = await act<{ sections: number }>('doc_upload', { document_id: existing?.id ?? '', kind: policyKind, title, version_label: '', adopted_date: '', effective_from: localToday(), text, source_file: file.name });
+        const r = await act<{ sections: number }>('doc_upload', { document_id: existing?.id ?? '', kind: policyKind, title, version_label: '', adopted_date: '', effective_from: localToday(), text, source_file: file.name, ai_excluded: keepOut });
         lines.push({ text: `${existing ? 'Saved a new version of' : 'Saved'} ${title}: ${plural(r.sections, 'section')}.` });
       } catch (e) {
         lines.push({ warn: true, text: `Needs a look: ${file.name}. ${message(e)}` });
@@ -146,7 +152,7 @@ export function DocumentSetup(p: Props) {
     setPending(null);
     return run(key, async () => {
       setWorking({ key, text: `Reading ${file.name}…` });
-      const { text, note } = await readFile(file, 'financials');
+      const { text, note } = await readFile(file, 'financials', keepOut);
       await importFin({ mode, file: file.name, csv: text, note, period }, false);
     });
   }
@@ -156,7 +162,7 @@ export function DocumentSetup(p: Props) {
     const out: MinuteFile[] = [];
     for (const [i, file] of files.entries()) {
       setWorking({ key: 'minutes', text: `Reading ${file.name} (${i + 1} of ${files.length})…` });
-      try { const { text } = await readFile(file, 'minutes'); out.push({ name: file.name, text, date: minutesDate(text, file.name) ?? '' }); }
+      try { const { text } = await readFile(file, 'minutes', keepOut); out.push({ name: file.name, text, date: minutesDate(text, file.name) ?? '' }); }
       catch (e) { out.push({ name: file.name, error: message(e) }); }
     }
     setMinutes(out);
@@ -167,7 +173,7 @@ export function DocumentSetup(p: Props) {
     const lines: Note[] = [];
     for (const [i, m] of ready.entries()) {
       setWorking({ key: 'minutes', text: `Saving ${i + 1} of ${ready.length}…` });
-      try { const r = await act<{ duplicate?: boolean }>('minutes_archive', { meeting_date: m.date, text: m.text, source_file: m.name }); if (r.duplicate) already++; else saved++; }
+      try { const r = await act<{ duplicate?: boolean }>('minutes_archive', { meeting_date: m.date, text: m.text, source_file: m.name, ai_excluded: keepOut }); if (r.duplicate) already++; else saved++; }
       catch (e) { lines.push({ warn: true, text: `Needs a look: ${m.name}. ${message(e)}` }); }
     }
     for (const m of minutes ?? []) if ('error' in m) lines.push({ warn: true, text: `Not read: ${m.name}. ${m.error}` });
@@ -179,9 +185,9 @@ export function DocumentSetup(p: Props) {
   /* ---------- reserve study ---------- */
   const uploadReserve = (file: File) => run('reserve', async () => {
     setWorking({ key: 'reserve', text: `Reading ${file.name}…` });
-    const { text } = await readFile(file, 'reserve');
+    const { text } = await readFile(file, 'reserve', keepOut);
     setWorking({ key: 'reserve', text: 'Saving…' });
-    await act('reference_upload', { kind: 'reserve_study', title: titleFromFile(file.name), text, source_file: file.name });
+    await act('reference_upload', { kind: 'reserve_study', title: titleFromFile(file.name), text, source_file: file.name, ai_excluded: keepOut });
     finish('reserve', [{ text: `Saved ${file.name}.` }]);
   });
 
@@ -305,6 +311,11 @@ export function DocumentSetup(p: Props) {
   }
 
   return (
+    <>
+    <label className="mb-3 flex min-h-[44px] items-start gap-2 rounded-xl border border-[#E4DDD0] bg-[#FBF9F5] p-4 text-[14px] text-[#3A3833]">
+      <input type="checkbox" className="mt-1" checked={keepOut} onChange={(e) => setKeepOut(e.target.checked)} />
+      <span><b>Keep the files I upload now out of AI.</b> While this is ticked, files are read without AI and no AI will ever read them: not Ask the Club, not Boardroom’s drafting tools, not a director’s own ChatGPT or Claude. People on the board can still read them here. You can change this later on each record. Financial statements are the exception: ticking this only stops AI from reading the file at upload. Once imported, the figures follow your club’s AI settings under Security &amp; Access.</span>
+    </label>
     <ol className="space-y-3" aria-label="Documents">
       {p.boxes.map((b, i) => {
         const isOpen = open === b.key;
@@ -351,6 +362,7 @@ export function DocumentSetup(p: Props) {
         );
       })}
     </ol>
+    </>
   );
 }
 

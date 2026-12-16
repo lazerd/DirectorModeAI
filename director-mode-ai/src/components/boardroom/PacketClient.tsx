@@ -29,7 +29,7 @@ export function AttachPaper({ meetingId, agendaItemId, motionId, suggest }: { me
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [f, setF] = useState({ kind: suggest ?? 'bid', title: '', url: '', amount: '', body: '' });
+  const [f, setF] = useState({ kind: suggest ?? 'bid', title: '', url: '', amount: '', body: '', ai_excluded: false });
   if (!open) return <button type="button" onClick={() => setOpen(true)} className={`inline-flex min-h-[44px] items-center text-sm print:hidden ${linkCls}`}>Attach a paper</button>;
   const save = async () => {
     setBusy(true); setError(null);
@@ -55,6 +55,10 @@ export function AttachPaper({ meetingId, agendaItemId, motionId, suggest }: { me
         )}
         <label className="block text-sm sm:col-span-2"><span className="mb-1.5 block font-semibold text-[#55534E]">Short summary (optional if there’s a link)</span>
           <textarea rows={2} className={input} value={f.body} onChange={(e) => setF({ ...f, body: e.target.value })} />
+        </label>
+        <label className="flex items-start gap-2 text-sm sm:col-span-2">
+          <input type="checkbox" className="mt-1" checked={f.ai_excluded} onChange={(e) => setF({ ...f, ai_excluded: e.target.checked })} />
+          <span><b>Keep this paper out of AI.</b> Board members can read it here, but no AI will.</span>
         </label>
       </div>
       <div className="flex gap-2">

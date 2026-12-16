@@ -46,11 +46,12 @@ export const NEVER_SHARED: { what: string; how: string }[] = [
   { what: 'Draft minutes', how: 'Only board-approved minutes are ever retrieved.' },
   { what: 'Unapproved financials', how: 'Only treasurer-approved periods and briefs are retrieved.' },
   { what: 'Individual salaries', how: 'Boardroom has no salary records. Keep pay discussions in executive session so they stay out.' },
+  { what: 'Anything marked “Keep out of AI”', how: 'Any document, set of minutes, decision, agenda item, motion, board paper or reference file can be kept out of AI by the people who can edit it. It is filtered out before anything is retrieved for an AI, and a file uploaded with that box ticked is read without AI. An AI may be told a board paper is attached, never its name or contents. Voting and approval rules pulled from a document before it was marked stay in use until the secretary replaces them.' },
   { what: 'Casting a vote', how: 'Assistants are read-only. A person votes on the Boardroom website.' },
 ];
 
 /** Plain caution shown beside the never-shared list: the filters work on how records are marked, not on what people type. */
-export const FREE_TEXT_CAUTION = 'These protections follow how records are marked. Confidential details typed into an ordinary (open-session) document, agenda item or note can’t be recognized automatically, so mark sensitive matters executive session before entering them.';
+export const FREE_TEXT_CAUTION = 'These protections follow how records are marked. Confidential details typed into an ordinary (open-session) document, agenda item or note can’t be recognized automatically, so mark sensitive matters executive session, or mark the record “Keep out of AI”, before entering them.';
 
 const ALL_OFF: Record<PersonalCategory, boolean> = { bylaws: false, decisions: false, minutes: false, agendas: false, fin_summaries: false, fin_detailed: false };
 /** What a club gets when it first turns personal assistants on: governance records yes, financials no. */
@@ -74,14 +75,21 @@ export function aiPolicy(org: OrgLike): AiPolicy {
   if (legacy === 'boardroom_only') return { mode: 'boardroom_ai', personal: { ...DEFAULT_PERSONAL }, explicit: true };
   if (legacy === 'governance') return { mode: 'boardroom_ai_personal', personal: { ...DEFAULT_PERSONAL }, explicit: true };
   if (legacy === 'governance_finance') return { mode: 'boardroom_ai_personal', personal: { ...DEFAULT_PERSONAL, fin_summaries: true, fin_detailed: true }, explicit: true };
-  // Defaults: the sample club shows personal assistants working; a real club starts with them off.
-  return org.is_demo ? { mode: 'boardroom_ai_personal', personal: { ...SAMPLE_PERSONAL }, explicit: false } : { mode: 'boardroom_ai', personal: { ...DEFAULT_PERSONAL }, explicit: false };
+  // Defaults: the sample club shows personal assistants working. A real club starts with NO AI at all ("Records only",
+  // 12/15/26): nothing goes to an AI until the club turns it on in Security & Access.
+  return org.is_demo ? { mode: 'boardroom_ai_personal', personal: { ...SAMPLE_PERSONAL }, explicit: false } : { mode: 'records_only', personal: { ...DEFAULT_PERSONAL }, explicit: false };
 }
 
 /** May Boardroom's own AI run for this club (Ask, Classify, drafting, AI-read imports)? */
 export const builtInAiAllowed = (org: OrgLike) => aiPolicy(org).mode !== 'records_only';
 
 export const RECORDS_ONLY_MESSAGE = 'Your club has chosen “Records only”, so Boardroom’s AI is turned off and nothing is sent to an AI provider. You can still read, record and vote on everything. The president, secretary or GM can change this under Security & Access.';
+
+/** A "Keep out of AI" box value from a form or JSON body (boardroom_023). */
+export const keepOutTicked = (v: unknown) => v === true || ['1', 'true', 'on'].includes(String(v ?? '').toLowerCase());
+
+/** May AI read a file at upload? Never on Records only, never when the uploader ticked "Keep out of AI". */
+export const uploadAiAllowed = (org: OrgLike, keepOut: unknown) => builtInAiAllowed(org) && !keepOutTicked(keepOut);
 
 /** null when allowed, otherwise the plain message to show. */
 export const builtInAiBlockedMessage = (org: OrgLike): string | null => (builtInAiAllowed(org) ? null : RECORDS_ONLY_MESSAGE);

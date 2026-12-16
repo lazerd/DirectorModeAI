@@ -17,6 +17,7 @@ export default async function Start() {
         <Link href="/boardroom" className="text-sm font-semibold text-[#B08D57]">ClubMode Boardroom</Link>
         <h1 className="mt-3 font-br-serif text-4xl font-semibold">Start your club’s Boardroom</h1>
         <p className="mt-3 text-[#5C5A55]">One minute. You’ll be the first person on the board and can add everyone else next. Free while you set up; nobody is charged until your board decides to keep it.</p>
+        <p className="mt-2 text-[#5C5A55]">Boardroom’s AI starts switched off. Nothing about your club is sent to an AI until the president, secretary or GM turns it on.</p>
         <div className="mt-8 rounded-2xl border border-[#E4DDD0] bg-white p-6 sm:p-8"><StartForm email={user.email} /></div>
         <p className="mt-6 text-center text-sm text-[#7A766C]">Just looking? <Link href="/boardroom/demo" className="font-semibold text-[#7A5C2E] underline">Try the demo board</Link> instead.</p>
       </div>

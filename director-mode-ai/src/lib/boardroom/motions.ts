@@ -263,7 +263,7 @@ export async function closeMotion(s: Session, motionId: string, force = true, op
     const { data: sigs } = await db.from('br_votes').select('person_id, choice, cast_at, signed_text').eq('motion_id', m.id).eq('motion_version', m.version);
     const lines = (sigs ?? []).map((g: any) => `- ${nameOf.get(g.person_id) ?? 'Director'}: consented ${new Date(g.cast_at).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/Los_Angeles' })} to version ${m.version}${g.signed_text && g.signed_text !== m.body ? ' (text differs from the final version; review)' : ''}`);
     const body = `Action by unanimous written consent of the Board of Directors, without a meeting.\n\nResolution (version ${m.version}):\n${m.body}\n\nEvery director in office (${ev.voters.length}) consented in writing:\n${lines.join('\n')}\n\nThe written consents are filed with the minutes of the proceedings of the Board.`;
-    const { data: mins } = await db.from('br_minutes').insert({ org_id: m.org_id, meeting_id: null, meeting_date: decidedAt.slice(0, 10), title: `Action by written consent: ${m.title}`, body, status: 'approved', approved_at: decidedAt }).select('id').single();
+    const { data: mins } = await db.from('br_minutes').insert({ org_id: m.org_id, meeting_id: null, meeting_date: decidedAt.slice(0, 10), title: `Action by written consent: ${m.title}`, body, status: 'approved', approved_at: decidedAt, ai_excluded: !!m.ai_excluded }).select('id').single();
     minutesId = mins?.id ?? null;
     if (minutesId) await db.from('br_motions').update({ result: { ...result, minutes_id: minutesId } }).eq('id', m.id);
   }
@@ -274,6 +274,8 @@ export async function closeMotion(s: Session, motionId: string, force = true, op
       status: status === 'carried' ? 'adopted' : 'defeated', motion_id: m.id, tally: ev.tally, amount_cents: m.amount_cents,
       tags: [m.category], restricted: m.restricted || mustBeRestricted(m.category), review_status: 'approved', minutes_id: minutesId,
       rationale: m.params?.rationale ?? null,
+      // A motion kept out of AI keeps its decision out too.
+      ai_excluded: !!m.ai_excluded,
     }).select('id').single();
     if (status === 'carried' && dec && m.params?.creates_action !== false) {
       await db.from('br_action_items').insert({ org_id: m.org_id, decision_id: dec.id, title: `Carry out: ${m.title}`, owner_id: m.params?.owner_id ?? null, budget_cents: m.amount_cents, due_date: m.params?.due_date ?? null });
@@ -418,13 +420,13 @@ export async function recordLegalReview(s: Session, b: any) {
  * or to the agenda item that takes it up; `evidence` adds papers only the caller can see.
  * With `sync`, open items that name an owner become assignments (and close once the paper is attached).
  */
-export async function readinessFor(orgId: string, motion: { id?: string; title: string; body: string; category: string; amount_cents: number | null; params?: any; status?: string | null; method?: string; meeting_id?: string | null; restricted?: boolean }, opts: { evidence?: ReadinessEvidence[] | null; preflight?: Preflight | null; sync?: boolean } = {}): Promise<Readiness> {
+export async function readinessFor(orgId: string, motion: { id?: string; title: string; body: string; category: string; amount_cents: number | null; params?: any; status?: string | null; method?: string; meeting_id?: string | null; restricted?: boolean }, opts: { evidence?: ReadinessEvidence[] | null; preflight?: Preflight | null; sync?: boolean; /** For an AI (Ask's packet): records marked Keep out of AI are left out or named only by kind. */ forAi?: boolean } = {}): Promise<Readiness> {
   const db = getSupabaseAdmin();
   const [{ data: decisions }, { data: reserve }, { data: roles }, papers, pf] = await Promise.all([
-    db.from('br_decisions').select('id, title, resolution, decided_on, status, tally, source_excerpt, tags, amount_cents').eq('org_id', orgId).eq('review_status', 'approved').eq('restricted', false).order('decided_on', { ascending: false }).limit(200),
+    (opts.forAi ? db.from('br_decisions').select('id, title, resolution, decided_on, status, tally, source_excerpt, tags, amount_cents').eq('ai_excluded', false) : db.from('br_decisions').select('id, title, resolution, decided_on, status, tally, source_excerpt, tags, amount_cents')).eq('org_id', orgId).eq('review_status', 'approved').eq('restricted', false).order('decided_on', { ascending: false }).limit(200),
     db.from('br_reserve_settings').select('reserve_cents, committed_cents, floor_cents').eq('org_id', orgId).maybeSingle(),
     db.from('br_roles').select('role, person_id, term_start, term_end, br_people(name)').eq('org_id', orgId).in('role', ['gm', 'treasurer', 'secretary']),
-    motion.id ? motionPapers(orgId, motion.id) : Promise.resolve(null),
+    motion.id ? motionPapers(orgId, motion.id, !!opts.forAi) : Promise.resolve(null),
     opts.preflight !== undefined ? Promise.resolve(opts.preflight) : motion.method ? preflightFor(orgId, motion as any).catch(() => null) : Promise.resolve(null),
   ]);
   // Owner + due date for each open item come from its linked assignment; deadlines come from the rules.
@@ -462,14 +464,17 @@ export async function readinessFor(orgId: string, motion: { id?: string; title: 
  * Non-restricted papers for a motion: attached to it, or to an agenda item that takes it up. null if the table isn't there.
  * On the sample board, a visitor's own sample papers count only for that visitor (demo_visitor).
  */
-async function motionPapers(orgId: string, motionId: string): Promise<any[] | null> {
+async function motionPapers(orgId: string, motionId: string, forAi = false): Promise<any[] | null> {
   const db = getSupabaseAdmin();
   const { data: items } = await db.from('br_agenda_items').select('id').eq('motion_id', motionId);
   const ids = (items ?? []).map((i: any) => i.id);
-  let q = db.from('br_attachments').select('id, kind, title, url, demo_visitor').eq('org_id', orgId).eq('restricted', false);
+  let q = db.from('br_attachments').select('id, kind, title, url, demo_visitor, ai_excluded').eq('org_id', orgId).eq('restricted', false);
   q = ids.length ? q.or(`motion_id.eq.${motionId},agenda_item_id.in.(${ids.join(',')})`) : q.eq('motion_id', motionId);
   const r = await q;
-  return r.error ? null : visibleToVisitor(r.data ?? [], await currentDemoVisitor());
+  if (r.error) return null;
+  const rows = visibleToVisitor(r.data ?? [], await currentDemoVisitor()) as any[];
+  // For an AI, a paper marked Keep out of AI still counts as attached, but only its kind is said, never its title or link.
+  return forAi ? rows.map((a) => (a.ai_excluded ? { ...a, title: 'A paper kept out of AI', url: null } : a)) : rows;
 }
 
 /**

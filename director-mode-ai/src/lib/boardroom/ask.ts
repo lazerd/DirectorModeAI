@@ -115,16 +115,16 @@ export async function gatherSources(s: Session, question: string, opts: { channe
   const db = getSupabaseAdmin();
 
   const [{ data: decRows }, { data: restrictedRows }, mins, { data: mt }, { data: motionRows }, people] = await Promise.all([
-    db.from('br_decisions').select('id, org_id, title, resolution, rationale, decided_on, status, review_status, restricted, tally, amount_cents, tags, superseded_by, motion_id, minutes_id, source_excerpt')
-      .eq('org_id', orgId).eq('review_status', 'approved').eq('restricted', false).order('decided_on', { ascending: false }).limit(300),
+    db.from('br_decisions').select('id, org_id, title, resolution, rationale, decided_on, status, review_status, restricted, ai_excluded, tally, amount_cents, tags, superseded_by, motion_id, minutes_id, source_excerpt')
+      .eq('org_id', orgId).eq('review_status', 'approved').eq('restricted', false).eq('ai_excluded', false).order('decided_on', { ascending: false }).limit(300),
     // Only for someone who may read restricted records themselves: lets the answer say "some records are restricted"
     // without the AI ever seeing them. Titles never leave this function.
     s.can.restricted
       ? db.from('br_decisions').select('id, org_id, title, resolution, decided_on, status, restricted, tags').eq('org_id', orgId).eq('review_status', 'approved').eq('restricted', true).limit(200)
       : Promise.resolve({ data: [] as any[] }),
     searchMinutes(orgId, question, { limit: 8 }),
-    db.from('br_meetings').select('id, org_id, title, kind, starts_at, location, br_agenda_items(title, kind, presenter, ord, restricted)').eq('org_id', orgId).neq('kind', 'executive').gte('starts_at', new Date(Date.now() - 6 * 3600_000).toISOString()).order('starts_at').limit(1).maybeSingle(),
-    db.from('br_motions').select('id, org_id, title, body, method, version, status, amount_cents, closes_at, restricted, meeting_id, category, params').eq('org_id', orgId).eq('restricted', false).in('status', ['open', 'draft']),
+    db.from('br_meetings').select('id, org_id, title, kind, starts_at, location, br_agenda_items(title, kind, presenter, ord, restricted, ai_excluded)').eq('org_id', orgId).neq('kind', 'executive').gte('starts_at', new Date(Date.now() - 6 * 3600_000).toISOString()).order('starts_at').limit(1).maybeSingle(),
+    db.from('br_motions').select('id, org_id, title, body, method, version, status, amount_cents, closes_at, restricted, ai_excluded, meeting_id, category, params').eq('org_id', orgId).eq('restricted', false).eq('ai_excluded', false).in('status', ['open', 'draft']),
     rosterNames(orgId).catch(() => [] as string[]),
   ]);
   const got = retrieveForAi({
@@ -249,8 +249,8 @@ async function packetSources(s: Session, v: AiViewer, got: Retrieved, start: num
   const ids = ms.map((m) => m.id);
   const meetingIds = Array.from(new Set(ms.map((m) => m.meeting_id).filter(Boolean)));
   const [{ data: papers, error }, { data: meetings }] = await Promise.all([
-    db.from('br_attachments').select('id, org_id, kind, title, amount_cents, body, restricted, meeting_id, motion_id, created_at, demo_visitor, meeting:br_meetings(kind), agenda:br_agenda_items(title, restricted), motion:br_motions(restricted, status)')
-      .eq('org_id', O).eq('restricted', false).in('motion_id', ids).order('created_at'),
+    db.from('br_attachments').select('id, org_id, kind, title, amount_cents, body, restricted, ai_excluded, meeting_id, motion_id, created_at, demo_visitor, meeting:br_meetings(kind), agenda:br_agenda_items(title, restricted, ai_excluded), motion:br_motions(restricted, status, ai_excluded)')
+      .eq('org_id', O).eq('restricted', false).eq('ai_excluded', false).in('motion_id', ids).order('created_at'),
     meetingIds.length ? db.from('br_meetings').select('id, title, kind, starts_at').eq('org_id', O).in('id', meetingIds) : Promise.resolve({ data: [] as any[] }),
   ]);
   if (error) return []; // table missing on an older database: nothing confirmed, nothing said
@@ -264,7 +264,7 @@ async function packetSources(s: Session, v: AiViewer, got: Retrieved, start: num
     // Who decides comes from the same preflight the motion page and packet use, so Ask can't disagree with them.
     const pf = m.method ? await preflightFor(O, { id: m.id, category: m.category, amount_cents: m.amount_cents == null ? null : Number(m.amount_cents), params: m.params, method: m.method, title: m.title, body: m.body }).catch(() => null) : null;
     const authority = pf ? authorityText(pf) : null;
-    try { readiness = await readinessFor(O, { id: m.id, title: m.title, body: m.body, category: m.category, amount_cents: m.amount_cents == null ? null : Number(m.amount_cents), params: m.params, status: m.status, method: m.method, meeting_id: m.meeting_id, restricted: m.restricted }, { preflight: pf }); } catch { readiness = null; }
+    try { readiness = await readinessFor(O, { id: m.id, title: m.title, body: m.body, category: m.category, amount_cents: m.amount_cents == null ? null : Number(m.amount_cents), params: m.params, status: m.status, method: m.method, meeting_id: m.meeting_id, restricted: m.restricted }, { preflight: pf, forAi: true }); } catch { readiness = null; }
     const open = readiness?.items.some((i) => i.state !== 'info') ?? false;
     if (!mine.length && !open) continue;
     const agendaTitle = mine.find((a) => a.agenda?.title)?.agenda.title ?? null;

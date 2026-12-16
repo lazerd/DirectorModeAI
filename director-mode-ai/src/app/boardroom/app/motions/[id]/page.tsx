@@ -7,6 +7,7 @@ import { authoritySummary, CATEGORIES, decisionOf } from '@/lib/boardroom/prefli
 import { cleanFactValues } from '@/lib/boardroom/facts';
 import { motionSubject } from '@/lib/boardroom/elements';
 import { canSeeNamedChoices, isMeetingMotion, legalReviewMissing, showsResult, stageNotice, voteStage, voteVisibility } from '@/lib/boardroom/voting';
+import KeepOutOfAi from '@/components/boardroom/KeepOutOfAi';
 import { Badge, Card, Disclosure, FactTable, PageHead, STATUS_TONE, SummaryStrip, consentCount, fmtDate, fmtDateTime, forDecision, label, linkCls, sentence, usd } from '@/components/boardroom/kit';
 import { quorumRequired, requiredYes, thresholdLabel, yesVotesText } from '@/lib/boardroom/rules';
 import PreflightPanel, { PF_STATUS_LABEL, ReadinessPanel } from '@/components/boardroom/PreflightPanel';
@@ -88,6 +89,7 @@ export default async function MotionPage({ params }: { params: { id: string } })
         <PageHead eyebrow={`${CAT[m.category] ?? m.category}, ${label(m.method)}`} title={m.title}>
           <Badge status={headStatus} />
           {m.restricted && <Badge status="executive" />}
+          {!m.restricted && <KeepOutOfAi kind="motion" id={m.id} excluded={!!m.ai_excluded} canEdit={(s.can.manage || s.can.gm) && !s.org.is_demo} />}
         </PageHead>
         {/* Decision summary: the whole situation in one line. */}
         <SummaryStrip className="-mt-2 sm:-mt-4" items={[

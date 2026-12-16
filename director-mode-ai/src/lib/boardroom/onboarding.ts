@@ -7,6 +7,7 @@ import { isDemoPrincipal, DEMO_PRINCIPAL_MESSAGE } from './demo/principal';
 import { SAMPLE_INVITES_NA } from './setupProgress';
 import { documentFacts } from './documentFacts';
 import { documentChecklist } from './documentChecklist';
+import { aiPolicy, AI_MODES } from './aiPolicy';
 
 /**
  * Boardroom onboarding (12/10/26, Darrin: "the onboarding flow" + "how are board members going to
@@ -145,6 +146,16 @@ export async function markJoined(personId: string) {
 export type Step = { key: string; title: string; detail: string; done: boolean; href: string; cta: string; who: 'manager' | 'everyone'; optional?: boolean; notApplicable?: boolean };
 
 /** The setup checklist for a real (non-demo) board. */
+/** Whether to use AI at all: the club's choice, shown on the checklist so nobody assumes AI is already reading their records. */
+function aiStep(s: Session): Step {
+  const p = aiPolicy(s.org);
+  const chosen = AI_MODES.find((m) => m.key === p.mode)?.title ?? p.mode;
+  const detail = p.mode === 'records_only'
+    ? 'Boardroom’s AI is off: nothing is sent to an AI until the president, secretary or GM turns it on under Security & Access. You can leave it off. Records, meetings and voting all work without it.'
+    : `AI is on for this club (${chosen}). The president, secretary or GM can change it or turn it off under Security & Access.`;
+  return { key: 'ai', who: 'manager', title: 'Decide whether to use AI', detail, done: p.explicit, href: '/boardroom/app/security#ai', cta: p.mode === 'records_only' ? 'Choose' : 'Review', optional: true };
+}
+
 export async function setupSteps(s: Session): Promise<Step[]> {
   const db = getSupabaseAdmin();
   const O = s.org.id;
@@ -165,6 +176,8 @@ export async function setupSteps(s: Session): Promise<Step[]> {
     s.org.is_demo
       ? { key: 'invites', who: 'manager', title: 'Invite your board', detail: SAMPLE_INVITES_NA, done: false, notApplicable: true, href: '/boardroom/app/people', cta: 'See people' }
       : { key: 'invites', who: 'manager', title: 'Everyone invited', detail: others.length ? `${others.length - uninvited.length} of ${others.length} invited or signed in.` : 'Add people first.', done: others.length > 0 && uninvited.length === 0, href: '/boardroom/app/people', cta: 'Send invitations' },
+    // New clubs start with no AI at all (aiPolicy.ts). Optional: a club can stay on Records only for good.
+    aiStep(s),
     { key: 'connect', who: 'everyone', title: 'Connect your Claude or ChatGPT', detail: 'Optional. Ask your own assistant about the bylaws, decisions and the agenda. Everything also works inside Boardroom.', done: !!(me as any)?.mcp_connected_at, href: '/boardroom/app/connect', cta: 'Connect', optional: true },
     { key: 'meeting', who: 'manager', title: 'Schedule your next board meeting', detail: 'Agenda, attendance, motions and minutes all hang off the meeting.', done: (meetings ?? 0) > 0, href: '/boardroom/app/meetings', cta: 'Add meeting' },
   ];

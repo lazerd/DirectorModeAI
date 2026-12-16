@@ -1,8 +1,10 @@
 import { describe, expect, test } from 'vitest';
 import { aiPolicy, builtInAiAllowed, builtInAiBlockedMessage, connectorGate, filterConnectorRecords, legacyConnectorMode, recordCategory, TOOL_CATEGORY, cleanPolicyInput, RECORDS_ONLY_MESSAGE } from './aiPolicy';
 import { accessReview, cleanReason, operatorKind, planRemoval, roleSurvivesRemoval } from './security';
-import { removeAccessNow, revokeConnector, saveAiPolicy } from './accessOps';
-import { aiViewer, channelOpen, financeForAi } from './boundary';
+import { endSignins, removeAccessNow, revokeConnector, saveAiPolicy } from './accessOps';
+import { deviceToken, deviceTokenValid } from './signinCodePolicy';
+import { agendaForAi, aiViewer, attachmentForAi, channelOpen, decisionForAi, financeForAi, minutesForAi, motionForAi, retrieveForAi } from './boundary';
+import { keepOutTicked, uploadAiAllowed } from './aiPolicy';
 
 /**
  * Security build (12/12/26): club AI permissions enforced for the connector, "Records only" blocking the built-in AI,
@@ -15,12 +17,17 @@ const ALL = { bylaws: true, decisions: true, minutes: true, agendas: true, fin_s
 const NONE = { bylaws: false, decisions: false, minutes: false, agendas: false, fin_summaries: false, fin_detailed: false };
 
 describe('club AI permissions: defaults', () => {
-  test('a real club starts with personal assistants OFF and Boardroom AI on', () => {
+  test('a real club starts with NO AI at all ("Records only") until it chooses', () => {
     const p = aiPolicy(real());
-    expect(p.mode).toBe('boardroom_ai');
+    expect(p.mode).toBe('records_only');
+    expect(p.explicit).toBe(false);
     expect(p.personal.fin_detailed).toBe(false);
-    expect(connectorGate(real(), 'search_rules')).toMatch(/personal AI assistants are turned off/);
-    expect(builtInAiAllowed(real())).toBe(true);
+    expect(connectorGate(real(), 'search_rules')).toMatch(/Records only/);
+    expect(builtInAiAllowed(real())).toBe(false);
+    expect(builtInAiBlockedMessage(real())).toBe(RECORDS_ONLY_MESSAGE);
+  });
+  test('a club that chose Boardroom AI keeps it', () => {
+    expect(builtInAiAllowed(real({ mode: 'boardroom_ai', personal: NONE }))).toBe(true);
   });
   test('the sample club has personal assistants on; detailed statements still off', () => {
     const p = aiPolicy({ is_demo: true, settings: {} });
@@ -140,7 +147,9 @@ function fakeDb(tables: Record<string, Row[]>) {
     };
     return b;
   };
-  return { db: { from }, writes, tables };
+  const rpcCalls: { fn: string; args: any }[] = [];
+  const rpc = (fn: string, args: any) => { rpcCalls.push({ fn, args }); return Promise.resolve({ data: 2, error: null }); };
+  return { db: { from, rpc }, writes, tables, rpcCalls };
 }
 
 const TODAY = '2026-12-12';
@@ -259,7 +268,7 @@ describe('Saving AI permissions', () => {
     expect(saved.personal).toEqual({ ...NONE, bylaws: true });
     expect(saved.updated_by).toBe('pres@x.org');
     const a = f.tables.br_audit.find((x) => x.action === 'ai_permissions_set')!;
-    expect(a.detail.from.mode).toBe('boardroom_ai');
+    expect(a.detail.from.mode).toBe('records_only'); // a new club's default
     expect(a.detail.to.mode).toBe('boardroom_ai_personal');
   });
   test('rejects anything that isn’t a choice; the sample club saves nothing', async () => {
@@ -290,5 +299,92 @@ describe('operator access and the access review', () => {
     expect(r.activeDirectors).toBe(1);
     expect(r.leftovers.map((x) => x.name).sort()).toEqual(['Former', 'Removed']);
     expect(r.expiring.map((x) => x.name)).toEqual(['Current']);
+  });
+});
+
+describe('"Keep out of AI": a marked record never reaches any AI (boardroom_023)', () => {
+  const org = real({ mode: 'boardroom_ai_personal', personal: ALL });
+  const can = { finance: true, restricted: true };
+  const ask = aiViewer({ org, can }, 'native'); // Ask the Club, drafting tools
+  const mcp = aiViewer({ org, can }, 'connector'); // a director's own Claude or ChatGPT
+  const dec = (id: string, ai_excluded = false) => ({ id, org_id: 'org-a', title: `Pool heater ${id}`, resolution: 'Approve the pool heater bid.', decided_on: '2026-11-01', status: 'adopted', review_status: 'approved', restricted: false, ai_excluded });
+  const min = (id: string, ai_excluded = false) => ({ id, org_id: 'org-a', title: 'November minutes', meeting_date: '2026-11-01', body: 'The board discussed the pool heater.', status: 'approved', ai_excluded });
+  const snap = {
+    decisions: [dec('d-open'), dec('d-kept', true)],
+    minutes: [min('m-open'), min('m-kept', true)],
+    meeting: { id: 'mt', org_id: 'org-a', kind: 'regular', agenda: [{ title: 'Pool heater' }, { title: 'Pool heater lawsuit', ai_excluded: true }] },
+    motions: [{ id: 'mo-open', org_id: 'org-a', title: 'Pool heater' }, { id: 'mo-kept', org_id: 'org-a', title: 'Pool heater settlement', ai_excluded: true }],
+  };
+  for (const [name, v] of [['Ask the Club', ask], ['the connector (MCP)', mcp]] as const) {
+    test(`${name}: retrieval leaves out every marked record`, () => {
+      const r = retrieveForAi(snap as any, v, 'pool heater');
+      expect(r.blocked).toBe(false);
+      expect(r.decisions.map((d) => d.id)).toEqual(['d-open']);
+      expect(r.minutes.map((m) => m.id)).toEqual(['m-open']);
+      expect(r.agenda.map((a) => a.title)).toEqual(['Pool heater']);
+      expect(r.motions.map((m) => m.id)).toEqual(['mo-open']);
+      expect(JSON.stringify(r)).not.toMatch(/lawsuit|settlement|d-kept|m-kept/);
+    });
+  }
+  test('each predicate refuses a marked record, on every channel', () => {
+    for (const v of [ask, mcp]) {
+      expect(decisionForAi(dec('x', true), v)).toBe(false);
+      expect(minutesForAi(min('x', true), v)).toBe(false);
+      expect(motionForAi({ title: 't', org_id: 'org-a', ai_excluded: true }, v)).toBe(false);
+      expect(attachmentForAi({ org_id: 'org-a', kind: 'bid', title: 'Bid', ai_excluded: true }, v)).toBe(false);
+      // A paper under a marked agenda item or motion is kept out with it.
+      expect(attachmentForAi({ org_id: 'org-a', kind: 'bid', title: 'Bid', agenda: { ai_excluded: true } }, v)).toBe(false);
+      expect(attachmentForAi({ org_id: 'org-a', kind: 'bid', title: 'Bid', motion: { ai_excluded: true } }, v)).toBe(false);
+      expect(attachmentForAi({ org_id: 'org-a', kind: 'bid', title: 'Bid' }, v)).toBe(true);
+    }
+    expect(agendaForAi({ title: 't', ai_excluded: true })).toBe(false);
+  });
+  test('marked records stay out even on a club that shares everything', () => {
+    const everything = aiViewer({ org: real({ mode: 'boardroom_ai_personal', personal: ALL }), can }, 'connector');
+    expect(decisionForAi(dec('x', true), everything)).toBe(false);
+  });
+  test('upload: a ticked box means the file is read without AI (extract route)', () => {
+    const aiClub = real({ mode: 'boardroom_ai', personal: NONE });
+    expect(uploadAiAllowed(aiClub, undefined)).toBe(true);
+    for (const ticked of ['1', 'true', 'on', true]) expect(uploadAiAllowed(aiClub, ticked)).toBe(false);
+    expect(uploadAiAllowed(real(), undefined)).toBe(false); // a new club: Records only
+    expect(keepOutTicked('0')).toBe(false);
+    expect(keepOutTicked('')).toBe(false);
+  });
+});
+
+describe('Removing someone ends every sign-in at once (boardroom_025)', () => {
+  const KEY = 'k';
+  const devices = (f: ReturnType<typeof board>, email: string) => f.tables.br_user_security?.find((r) => r.email === email)?.devices_epoch ?? 0;
+  test('Remove access now: remembered device refused, website sessions ended, connector tokens revoked', async () => {
+    const f = board();
+    // Dana passed a sign-in code yesterday: this browser is remembered at her current epoch (0).
+    const cookie = deviceToken(KEY, 'user-dana', devices(f, 'dana@x.org'), Date.parse(NOW) + 29 * 86400_000);
+    expect(deviceTokenValid(KEY, cookie, 'user-dana', devices(f, 'dana@x.org'), Date.parse(NOW))).toBe(true);
+    const r = await removeAccessNow(f.db, { orgId: 'org-a', isDemo: false, actor: pres, personId: 'p-dir', today: TODAY, nowIso: NOW });
+    expect(r.ok).toBe(true);
+    // The same cookie no longer opens anything: the epoch moved on.
+    expect(devices(f, 'dana@x.org')).toBe(1);
+    expect(deviceTokenValid(KEY, cookie, 'user-dana', devices(f, 'dana@x.org'), Date.parse(NOW))).toBe(false);
+    expect(f.rpcCalls).toEqual([{ fn: 'br_end_sessions', args: { p_email: 'dana@x.org' } }]);
+    expect(f.tables.mcp_oauth_grants.filter((g) => g.used_at === NOW).map((g) => g.hash).sort()).toEqual(['a1', 'f1']);
+    const a = f.tables.br_audit.find((x) => x.action === 'access_removed')!;
+    expect(a.detail.website_sessions_ended).toBe(2);
+    expect(a.detail.devices_forgotten).toBe(true);
+  });
+  test('the same helper (used for a role ended and for a deleted club) does all three, and repeats safely', async () => {
+    const f = board();
+    const first = await endSignins(f.db, ' Dana@X.org ', NOW);
+    expect(first.tokens).toBe(2);
+    expect(first.sessions).toBe(2);
+    const again = await endSignins(f.db, 'dana@x.org', NOW);
+    expect(again.tokens).toBe(0); // already revoked
+    expect(devices(f, 'dana@x.org')).toBe(2);
+  });
+  test('a preview (or the sample club) ends nothing', async () => {
+    const f = board();
+    await removeAccessNow(f.db, { orgId: 'org-a', isDemo: false, actor: pres, personId: 'p-dir', today: TODAY, nowIso: NOW, preview: true });
+    expect(f.rpcCalls).toEqual([]);
+    expect(devices(f, 'dana@x.org')).toBe(0);
   });
 });

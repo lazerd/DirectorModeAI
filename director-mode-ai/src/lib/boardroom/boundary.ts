@@ -92,23 +92,28 @@ export const financeForAi = (v: AiViewer) => channelOpen(v) && v.can.finance && 
 
 /* ---------------- records ---------------- */
 
-export type DecisionRow = { id: string; org_id?: string; title: string; resolution: string; rationale?: string | null; decided_on: string; status: string; review_status?: string; restricted?: boolean; tally?: any; tags?: string[] | null; amount_cents?: number | null; superseded_by?: string | null; [k: string]: any };
-export type MinutesRow = { id: string; org_id?: string; title: string; meeting_date: string; body: string; status?: string };
-export type AgendaRow = { title: string; restricted?: boolean; [k: string]: any };
+export type DecisionRow = { id: string; org_id?: string; title: string; resolution: string; rationale?: string | null; decided_on: string; status: string; review_status?: string; restricted?: boolean; ai_excluded?: boolean | null; tally?: any; tags?: string[] | null; amount_cents?: number | null; superseded_by?: string | null; [k: string]: any };
+export type MinutesRow = { id: string; org_id?: string; title: string; meeting_date: string; body: string; status?: string; ai_excluded?: boolean | null };
+export type AgendaRow = { title: string; restricted?: boolean; ai_excluded?: boolean | null; [k: string]: any };
 export type MeetingRow = { id?: string; org_id?: string; kind?: string | null; [k: string]: any };
-export type MotionRow = { id?: string; org_id?: string; title: string; status?: string; restricted?: boolean; [k: string]: any };
+export type MotionRow = { id?: string; org_id?: string; title: string; status?: string; restricted?: boolean; ai_excluded?: boolean | null; [k: string]: any };
 
 const sameOrg = (r: { org_id?: string }, v: AiViewer) => !r.org_id || r.org_id === v.orgId;
+/**
+ * "Keep out of AI" (migration boardroom_023): anyone who may edit a record can mark it so no AI ever receives it,
+ * on any channel, whatever the club's AI setting. Checked here and in the queries that feed an AI.
+ */
+export const keptOutOfAi = (r: { ai_excluded?: boolean | null } | null | undefined) => !!r?.ai_excluded;
 
 /** Can a person see this decision in Boardroom (no AI involved)? */
 export const humanCanViewDecision = (d: DecisionRow, can: Pick<Caps, 'restricted'>) => (d.review_status ?? 'approved') === 'approved' && (!d.restricted || can.restricted);
 
 /** Can an AI (in-app or connector) use this decision? Never a restricted one, whoever is asking. */
-export const decisionForAi = (d: DecisionRow, v: AiViewer) => channelOpen(v) && sameOrg(d, v) && (d.review_status ?? 'approved') === 'approved' && !d.restricted;
-export const minutesForAi = (m: MinutesRow, v: AiViewer) => channelOpen(v) && sameOrg(m, v) && (m.status ?? 'approved') === 'approved';
+export const decisionForAi = (d: DecisionRow, v: AiViewer) => channelOpen(v) && sameOrg(d, v) && (d.review_status ?? 'approved') === 'approved' && !d.restricted && !keptOutOfAi(d);
+export const minutesForAi = (m: MinutesRow, v: AiViewer) => channelOpen(v) && sameOrg(m, v) && (m.status ?? 'approved') === 'approved' && !keptOutOfAi(m);
 export const meetingForAi = (m: MeetingRow | null | undefined, v: AiViewer) => !!m && channelOpen(v) && sameOrg(m, v) && m.kind !== 'executive';
-export const agendaForAi = (a: AgendaRow) => !a.restricted;
-export const motionForAi = (m: MotionRow, v: AiViewer) => channelOpen(v) && sameOrg(m, v) && !m.restricted;
+export const agendaForAi = (a: AgendaRow) => !a.restricted && !keptOutOfAi(a);
+export const motionForAi = (m: MotionRow, v: AiViewer) => channelOpen(v) && sameOrg(m, v) && !m.restricted && !keptOutOfAi(m);
 
 /**
  * A board-packet paper (bid, recommendation, funding plan, report). Metadata only reaches an AI when
@@ -116,12 +121,12 @@ export const motionForAi = (m: MotionRow, v: AiViewer) => channelOpen(v) && same
  * Papers for an executive-session meeting, a restricted agenda item or a restricted motion never do.
  */
 export type AttachmentRow = {
-  org_id?: string; kind: string; title: string; restricted?: boolean | null;
-  meeting?: { kind?: string | null } | null; agenda?: { restricted?: boolean | null } | null; motion?: { restricted?: boolean | null; status?: string | null } | null;
+  org_id?: string; kind: string; title: string; restricted?: boolean | null; ai_excluded?: boolean | null;
+  meeting?: { kind?: string | null } | null; agenda?: { restricted?: boolean | null; ai_excluded?: boolean | null } | null; motion?: { restricted?: boolean | null; status?: string | null; ai_excluded?: boolean | null } | null;
   [k: string]: any;
 };
 export const attachmentForAi = (a: AttachmentRow, v: AiViewer) =>
-  channelOpen(v) && sameOrg(a, v) && !a.restricted && a.meeting?.kind !== 'executive' && !a.agenda?.restricted && !a.motion?.restricted;
+  channelOpen(v) && sameOrg(a, v) && !a.restricted && !keptOutOfAi(a) && a.meeting?.kind !== 'executive' && !a.agenda?.restricted && !keptOutOfAi(a.agenda) && !a.motion?.restricted && !keptOutOfAi(a.motion);
 
 const EXEC_START = /\b(executive|closed)\s+session\b|\bin camera\b/i;
 const EXEC_END = /\b(open|regular|public)\s+session\b|\breconven|\badjourn/i;

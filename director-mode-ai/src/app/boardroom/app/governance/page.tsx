@@ -3,6 +3,8 @@ import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { effectiveVersions } from '@/lib/boardroom/knowledge';
 import { Badge, Card, Empty, inputCls, PageHead, fmtDate, label, sentence } from '@/components/boardroom/kit';
 import { DocUpload, RuleVerify, RulesExtract, ConflictForm } from '@/components/boardroom/GovernanceClient';
+import KeepOutOfAi from '@/components/boardroom/KeepOutOfAi';
+import { builtInAiAllowed } from '@/lib/boardroom/aiPolicy';
 
 export const dynamic = 'force-dynamic';
 
@@ -15,7 +17,7 @@ export default async function Governance({ searchParams }: { searchParams: { s?:
   const [{ data: sections }, { data: rules }, { data: docs }, { data: conflicts }, { data: history }] = await Promise.all([
     vIds.length ? db.from('br_sections').select('id, ref, heading, body, ord, version_id').in('version_id', vIds).order('ord') : Promise.resolve({ data: [] as any[] }),
     db.from('br_rules').select('*').eq('org_id', s.org.id).order('key'),
-    db.from('br_documents').select('id, kind, title, br_doc_versions(id, version_label, adopted_date, effective_from, effective_to)').eq('org_id', s.org.id),
+    db.from('br_documents').select('id, kind, title, ai_excluded, br_doc_versions(id, version_label, adopted_date, effective_from, effective_to)').eq('org_id', s.org.id),
     db.from('br_conflicts').select('person_id, year, disclosure, created_at, br_people(name)').eq('org_id', s.org.id).eq('year', new Date().getFullYear()),
     db.from('br_audit').select('action, created_at, seq, detail, br_people(name)').eq('org_id', s.org.id).order('created_at', { ascending: false }).order('seq', { ascending: false, nullsFirst: false }).limit(15),
   ]);
@@ -32,7 +34,7 @@ export default async function Governance({ searchParams }: { searchParams: { s?:
       {s.can.secretary && (sections ?? []).length === 0 && (
         <Card title="Start here: upload your bylaws">
           <p className="mb-4 text-sm text-[#5C5A55]">Upload the current bylaws as a PDF or Word file. Boardroom splits them into sections you can search, then finds the voting and approval rules (quorum, who approves what, notice) for the secretary to check. Articles, board policies and club rules can go in the same way afterwards.</p>
-          <DocUpload docs={[]} />
+          <DocUpload docs={[]} aiOn={builtInAiAllowed(s.org)} />
         </Card>
       )}
       <div className="grid gap-6 lg:grid-cols-5">
@@ -84,8 +86,13 @@ export default async function Governance({ searchParams }: { searchParams: { s?:
           <p className="mt-3 text-[13px] text-[#6B675F]">Annual disclosures. A director with a conflict recuses on a motion; the vote engine counts recusals separately{s.org.state === 'CA' ? ' (California Corporations Code §7233 rules for self-dealing votes)' : ''}.</p>
         </Card>
         <div className="space-y-6">
-          {s.can.secretary && (sections ?? []).length > 0 && <Card title="Upload a new version"><DocUpload docs={(docs ?? []).map((d) => ({ id: d.id, title: d.title }))} /></Card>}
+          {s.can.secretary && (sections ?? []).length > 0 && <Card title="Upload a new version"><DocUpload docs={(docs ?? []).map((d) => ({ id: d.id, title: d.title }))} aiOn={builtInAiAllowed(s.org)} /></Card>}
           <Card title="Document history">
+            {(docs ?? []).length > 0 && (
+              <ul className="mb-3 space-y-2 border-b border-[#EFE9DE] pb-3 text-sm">
+                {(docs ?? []).map((d: any) => <li key={d.id} className="flex flex-wrap items-center gap-x-3 gap-y-1"><b>{d.title}</b><KeepOutOfAi kind="document" id={d.id} excluded={!!d.ai_excluded} canEdit={s.can.secretary || s.can.gm} /></li>)}
+              </ul>
+            )}
             <ul className="space-y-2 text-sm">
               {(docs ?? []).flatMap((d: any) => d.br_doc_versions.map((v: any) => <li key={v.id}><b>{d.title}</b> · {v.version_label} · effective {fmtDate(v.effective_from)}{v.effective_to ? ` to ${fmtDate(v.effective_to)}` : ' (current)'}</li>))}
             </ul>

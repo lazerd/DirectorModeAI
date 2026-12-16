@@ -4,6 +4,7 @@ import { audit, getSession, type Session } from '@/lib/boardroom/access';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { isPlatformOwnerEmail } from '@/lib/platformOwner';
 import { ATTACHMENT_KIND } from '@/lib/boardroom/packet';
+import { keepOutTicked, uploadAiAllowed } from '@/lib/boardroom/aiPolicy';
 import { readinessFor } from '@/lib/boardroom/motions';
 import { extractFile, MAX_BYTES } from '@/lib/boardroom/extract';
 import { DEMO_VISITOR_COOKIE } from '@/lib/boardroom/demo/sample';
@@ -93,7 +94,7 @@ export async function POST(req: Request) {
     if (file) {
       if (file.size > MAX_BYTES) return NextResponse.json({ error: 'That file is over 4 MB. Save a smaller PDF, or attach a link to it instead.' }, { status: 400 });
       try {
-        const r = await extractFile(file.name, Buffer.from(await file.arrayBuffer()), 'bylaws');
+        const r = await extractFile(file.name, Buffer.from(await file.arrayBuffer()), 'bylaws', { allowAi: uploadAiAllowed(s.org, b.ai_excluded) });
         body = r.text.trim().slice(0, 20000);
       } catch (e: any) {
         const msg = String(e?.message ?? '');
@@ -133,6 +134,8 @@ export async function POST(req: Request) {
       org_id: s.org.id, meeting_id: meetingId, agenda_item_id: agendaItemId, motion_id: b.motion_id || null,
       kind: ATTACHMENT_KIND[b.kind] ? b.kind : 'other', title, url: url || null, body: body || null,
       amount_cents: Number.isFinite(amount as number) ? amount : null, restricted, added_by: s.realPerson?.id ?? null,
+      // "Keep out of AI" on the attach form (boardroom_023).
+      ai_excluded: keepOutTicked(b.ai_excluded),
     }).select('id').single();
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
     await audit(s, 'packet_paper_added', data.id, { title, kind: b.kind, file: file ? (file as File).name : undefined });

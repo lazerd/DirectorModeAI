@@ -10,7 +10,7 @@ import { aiPolicy, cleanPolicyInput, describePolicy } from './aiPolicy';
 import { planRemoval, removalBlocked, type RemovalPlan } from './security';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-type Db = { from: (table: string) => any };
+type Db = { from: (table: string) => any; rpc?: (fn: string, args: Record<string, unknown>) => any };
 export type Actor = { personId: string | null; email: string };
 
 const MANAGER_ROLES = ['president', 'secretary', 'admin'];
@@ -45,6 +45,38 @@ async function revokeGrants(db: Db, email: string, nowIso: string): Promise<numb
 
 async function audit(db: Db, orgId: string, actor: Actor, action: string, target: string | null, detail: Record<string, unknown>) {
   await db.from('br_audit').insert({ org_id: orgId, person_id: actor.personId || null, action, target, detail: { ...detail, by: actor.email } });
+}
+
+/* ---------------- end every sign-in of a removed person ---------------- */
+
+/**
+ * Forget every remembered device (the sign-in-code cookie) for this email: raises its devices epoch, so each existing
+ * device cookie stops matching (signinCodePolicy.deviceTokenValid).
+ */
+export async function forgetDevices(db: Db, email: string, nowIso: string): Promise<void> {
+  const e = email.trim().toLowerCase();
+  const { data: row } = await db.from('br_user_security').select('email, devices_epoch').eq('email', e).maybeSingle();
+  if (row) await db.from('br_user_security').update({ devices_epoch: (row.devices_epoch ?? 0) + 1, updated_at: nowIso }).eq('email', e);
+  else await db.from('br_user_security').insert({ email: e, devices_epoch: 1, code_opt_in: false, updated_at: nowIso });
+}
+
+export type EndedSignins = { tokens: number; sessions: number };
+
+/**
+ * Someone is removed (Remove access now, a role ended on the board's page, or the club deleted): end every way they
+ * are signed in, at once. Their remembered devices are forgotten, their website sign-ins end (br_end_sessions,
+ * boardroom_025) and their ChatGPT/Claude connector tokens are revoked. Boardroom access already ends because every
+ * request re-checks their roles; this also closes the sign-ins themselves.
+ */
+export async function endSignins(db: Db, email: string, nowIso: string): Promise<EndedSignins> {
+  await forgetDevices(db, email, nowIso);
+  let sessions = 0;
+  if (db.rpc) {
+    const { data } = await db.rpc('br_end_sessions', { p_email: email.trim().toLowerCase() });
+    sessions = Number(data ?? 0) || 0;
+  }
+  const tokens = await revokeGrants(db, email, nowIso);
+  return { tokens, sessions };
 }
 
 /* ---------------- revoke a connector ---------------- */
@@ -101,10 +133,10 @@ export async function removeAccessNow(db: Db, a: { orgId: string; isDemo: boolea
     access_removed_on: a.today, access_removed_at: a.nowIso, access_removed_by: a.actor.email,
     cal_token: null, mcp_connected_at: null, mcp_first_connected_at: null, mcp_revoked_at: a.nowIso,
   }).eq('id', p.id);
-  const tokens = await revokeGrants(db, p.email, a.nowIso);
+  const { tokens, sessions } = await endSignins(db, p.email, a.nowIso);
   await audit(db, a.orgId, a.actor, 'access_removed', p.id, {
     person: p.name, term_end: a.today, roles_ended: plan.end.map((r) => ({ role: r.role, term_end_before: r.term_end_before })),
-    connector_tokens_revoked: tokens, calendar_link_revoked: !!p.cal_token, other_boards_unchanged: plan.warnings.some((w) => w.includes('also sit on')),
+    connector_tokens_revoked: tokens, website_sessions_ended: sessions, devices_forgotten: true, calendar_link_revoked: !!p.cal_token, other_boards_unchanged: plan.warnings.some((w) => w.includes('also sit on')),
   });
   return { ok: true, preview: false, blocked: false, person: p.name, plan, tokens, calendar: !!p.cal_token };
 }

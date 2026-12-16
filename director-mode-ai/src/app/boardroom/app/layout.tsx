@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
-import { currentUser, getSession, ROLE_LABEL } from '@/lib/boardroom/access';
+import { currentUser, getSessionForSigninCode, ROLE_LABEL } from '@/lib/boardroom/access';
+import { SigninCodeScreen } from '@/components/boardroom/SigninCode';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { BoardNav, OrgSwitcher, ActAsBar } from '@/components/boardroom/Shell';
 import { markJoined } from '@/lib/boardroom/onboarding';
@@ -16,7 +17,12 @@ export const metadata = { robots: { index: false } };
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const user = await currentUser();
   if (!user) redirect('/login?next=/boardroom/app');
-  const s = await getSession();
+  const s = await getSessionForSigninCode();
+  // Two-step email verification (boardroom_024): until this device passes an emailed code, only the code screen. Every page and API
+  // call below also gets no session until then (access.ts getSession).
+  if (s?.signinCode?.required && !s.signinCode.passed) {
+    return <SigninCodeScreen email={s.email} club={s.org.name} why={s.signinCode.why} />;
+  }
   if (!s) {
     return (
       <main className="mx-auto max-w-xl px-6 py-24 text-center">

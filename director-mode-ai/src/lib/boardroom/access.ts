@@ -7,6 +7,8 @@ import { DEMO_VISITOR_COOKIE, SHARED_DEMO_EMAIL } from './demo/sample';
 import { headers } from 'next/headers';
 import { operatorKind, roleSurvivesRemoval, type OperatorKind } from './security';
 import { OPERATOR_REASON_COOKIE, recordOperatorAccess } from './operatorLog';
+import { codeNeed, requireAllSetting, type CodeNeed } from './signinCodePolicy';
+import { deviceRemembered, userSecurity } from './signinCode';
 
 /** Set by the middleware on every Boardroom request (the path only), for the operator-access log. */
 export const BR_PATH_HEADER = 'x-br-path';
@@ -52,6 +54,8 @@ export type Session = {
   };
   /** Real clubs only: set when this is ClubMode's own access (security.ts operatorKind). reason is null until given. */
   operator?: { kind: OperatorKind; reason: string | null } | null;
+  /** Two-step email verification (boardroom_024): whether this person needs an emailed code here, and whether this device has passed one. */
+  signinCode?: CodeNeed & { passed: boolean };
 };
 
 import { activeRole, capabilities, pickBoard, todayISO } from './boundary';
@@ -70,8 +74,21 @@ export async function currentUser(): Promise<{ id: string; email: string } | nul
   return { id: data.user.id, email: data.user.email.toLowerCase() };
 }
 
-/** The board session, or null when signed out / not on any board. */
+/**
+ * The board session, or null when signed out, not on any board, or still owing a sign-in code on this device. Every
+ * Boardroom page and API route goes through here, so nothing opens before the code is entered.
+ */
 export async function getSession(): Promise<Session | null> {
+  const s = await loadSession();
+  return s && s.signinCode?.required && !s.signinCode.passed ? null : s;
+}
+
+/** The session even while a sign-in code is still owed: only for the app layout's code screen and the code route. */
+export async function getSessionForSigninCode(): Promise<Session | null> {
+  return loadSession();
+}
+
+async function loadSession(): Promise<Session | null> {
   const user = await currentUser();
   if (!user) return null;
   const db = getSupabaseAdmin();
@@ -117,6 +134,18 @@ export async function getSession(): Promise<Session | null> {
   const can = capabilities(roles, owner && !actingAs);
   const demoVisitor = org.is_demo && !owner ? (jar.get(DEMO_VISITOR_COOKIE)?.value || `u:${user.id}`) : null;
 
+  // Two-step email verification: GM, president and administrators on real clubs, everyone if the club requires it, or anyone who
+  // turned it on. The sample club never asks. Checked before anything else is opened or logged.
+  let signinCode: Session['signinCode'] = { required: false, why: null, passed: true };
+  if (!org.is_demo) {
+    const sec = await userSecurity(user.email);
+    const need = codeNeed({ isDemo: org.is_demo, roles, requireAll: requireAllSetting(org.settings), optIn: sec.optIn });
+    signinCode = { ...need, passed: need.required ? await deviceRemembered(user.id, sec.epoch) : true };
+    if (need.required && !signinCode.passed) {
+      return { userId: user.id, email: user.email, org, person, realPerson, demoVisitor: null, roles, actingAs, orgs: orgs.map(({ id, name, slug }) => ({ id, name, slug })), can: capabilities([], false), operator: null, signinCode };
+    }
+  }
+
   // ClubMode's own access to a real club is logged (br_operator_access), after a reason is given.
   const kind = operatorKind({ isOwnerEmail: owner, isDemo: org.is_demo, hasSeat: !!mine, roles });
   let operator: Session['operator'] = null;
@@ -130,7 +159,7 @@ export async function getSession(): Promise<Session | null> {
     if (!reason && api && path !== OPERATOR_REASON_PATH) return null;
     if (reason) await recordOperatorAccess({ orgId: org.id, email: user.email, kind, path, reason });
   }
-  return { userId: user.id, email: user.email, org, person, realPerson, demoVisitor, roles, actingAs, orgs: orgs.map(({ id, name, slug }) => ({ id, name, slug })), can, operator };
+  return { userId: user.id, email: user.email, org, person, realPerson, demoVisitor, roles, actingAs, orgs: orgs.map(({ id, name, slug }) => ({ id, name, slug })), can, operator, signinCode };
 }
 
 export async function audit(s: Session, action: string, target?: string, detail?: Record<string, unknown>) {

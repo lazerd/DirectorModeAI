@@ -5,6 +5,10 @@ import { AiPermissionsForm, RemoveAccess, RevokeConnection, SwitchToOfficer } fr
 import { canRemoveAccess, canSeeSecurity, canViewSecurity, demoOfficerPersonas, securityOverview } from '@/lib/boardroom/securityServer';
 import { describePolicy, financialAccessLabel, FREE_TEXT_CAUTION, NEVER_SHARED } from '@/lib/boardroom/aiPolicy';
 import { OPERATOR_KIND_LABEL, SECURITY_READ_ONLY_NOTE, type OperatorKind } from '@/lib/boardroom/security';
+import { RequireCodeForEveryone, SigninCodeSettings } from '@/components/boardroom/SigninCode';
+import DeleteClub from '@/components/boardroom/DeleteClub';
+import { userSecurity } from '@/lib/boardroom/signinCode';
+import { requireAllSetting } from '@/lib/boardroom/signinCodePolicy';
 
 export const dynamic = 'force-dynamic';
 
@@ -39,13 +43,16 @@ export default async function SecurityPage() {
     ? o.people.filter((p) => p.current).slice(0, 3).map((p, i) => ({ id: p.id, name: p.name, provider: i % 2 ? 'Claude' : 'ChatGPT', first: null as string | null, last: null as string | null, signedIn: false, current: true, sample: true }))
     : [];
   const connections = [...r.connections.map((c) => ({ ...c, sample: false })), ...sampleConnections];
+  const requireAll = requireAllSetting(s.org.settings);
+  const mySec = demo ? { epoch: 0, optIn: false } : await userSecurity(s.email);
+  const canDelete = !demo && s.roles.some((x) => x.role === 'president' || x.role === 'admin');
 
   const rows: { label: string; value: React.ReactNode; note?: React.ReactNode; tone?: 'red' | 'green' | 'amber' }[] = [
     { label: 'Active directors', value: r.activeDirectors, note: `${r.current} people hold a current role` },
     { label: 'Former directors who can still open records', value: 0, tone: 'green', note: 'Boardroom checks each person’s term on every request, so an ended term opens nothing.' },
     { label: 'Leftover sign-ins of former people', value: r.leftovers.length, tone: r.leftovers.length ? 'amber' : 'green', note: r.leftovers.length ? (remover ? 'They open nothing, but you can revoke them below.' : 'They open nothing. The president, secretary or an administrator can revoke them.') : 'None.' },
     { label: 'Terms ending within 90 days', value: r.expiring.length },
-    { label: 'Two-factor authentication', value: 'Not available yet', note: 'Boardroom doesn’t offer two-factor sign-in yet.' },
+    { label: 'Two-step email verification', value: demo ? 'Not used on the sample club' : requireAll ? 'Required for everyone' : 'Required for president, GM and administrators', note: demo ? undefined : 'After signing in, a 6-digit code is emailed before Boardroom opens. A device is remembered for 30 days.' },
     // The count is the list below, so the two always agree (on the sample club, its sample rows are counted and marked).
     { label: 'Personal AI connections', value: connections.length, note: [o.policy.mode === 'boardroom_ai_personal' ? 'Allowed by the club' : 'Turned off by the club', sampleConnections.length ? `${sampleConnections.length === connections.length ? 'all' : sampleConnections.length} sample, listed below` : null].filter(Boolean).join('; ') },
     { label: 'Financial records available to personal AI', value: financialAccessLabel(o.policy), note: o.policy.mode === 'boardroom_ai_personal' ? 'Only for people whose role can see financials.' : undefined },
@@ -137,6 +144,33 @@ export default async function SecurityPage() {
           <p className="mt-3 text-[14px] text-[#6B675F]">{FREE_TEXT_CAUTION}</p>
         </div>
         <p className="mt-4 text-[14px] text-[#6B675F]">Every change is recorded in the audit trail. How providers handle what they receive: <Link href="/boardroom/security#ai" className={linkCls}>security page</Link>.</p>
+      </Card>
+
+      <Card id="signin" title="Two-step email verification" className="scroll-mt-24">
+        {demo ? <Empty>The sample club doesn’t use sign-in codes. On your own club, the president, GM and administrators get a 6-digit code by email each time they sign in on a new device.</Empty> : (
+          <>
+            <SigninCodeSettings required={!!s.signinCode?.required} why={s.signinCode?.why ?? null} optIn={mySec.optIn} />
+            <RequireCodeForEveryone initial={requireAll} canEdit={officer} />
+            <p className="mt-4 text-[14px] text-[#6B675F]">Sign-in codes protect the Boardroom website. Removing someone, ending their last role in Boardroom, or deleting the club ends their sign-ins and forgets their remembered devices at once. A director’s ChatGPT or Claude connection signs in separately, with its own emailed code, and can be revoked above.</p>
+          </>
+        )}
+      </Card>
+
+      <Card id="data" title="What happens to our data" className="scroll-mt-24">
+        <ul className="space-y-3 text-[15px] text-[#3A3833]">
+          <li><b>While you use Boardroom.</b> Your club’s records are kept in Boardroom’s database. Uploaded files are read into text when you upload them; the file itself isn’t kept.</li>
+          <li><b>If you delete the club.</b> Every record is deleted at once: documents, minutes, decisions, meetings, motions and votes, financials, people and the audit trail. Connector sign-ins for people who aren’t on another club’s board are revoked. We keep one line saying the club was deleted, when and by whom, with none of its contents, and ClubMode is told by email.</li>
+          <li><b>AI.</b> When your club uses Boardroom’s AI, the question and the records it needs are sent to Anthropic’s API. Under Anthropic’s standard terms, API inputs and outputs are generally deleted within 30 days (with some exceptions, for example where the law requires keeping them or for policy violations), and they aren’t used to train models by default. Records marked “Keep out of AI” and executive-session records are never sent. If your club lets directors connect their own ChatGPT or Claude, what those assistants read is handled under that director’s own account with OpenAI or Anthropic.</li>
+          <li><b>Backups.</b> Our hosting provider keeps database backups, which roll off on the provider’s backup schedule. A deleted club can remain in those backups until they roll off; we don’t restore a deleted club from them.</li>
+        </ul>
+        {s.can.manage && <p className="mt-4 text-[15px]"><a href="/api/boardroom/export" className={linkCls}>Export everything first</a> <span className="text-[#6B675F]">(the club archive: bylaws and every version, minutes, decisions, motions and votes, financials and the audit trail)</span></p>}
+        {canDelete && (
+          <div className="mt-5 border-t border-[#EFE9DE] pt-4">
+            <h3 className="mb-2 text-[15px] font-semibold text-[#0B1B2B]">Delete our club</h3>
+            <DeleteClub club={s.org.name} />
+          </div>
+        )}
+        {!demo && !canDelete && <p className="mt-4 text-[14px] text-[#6B675F]">The president or an administrator can delete the club’s Boardroom.</p>}
       </Card>
 
       <Card title="ClubMode operator access, last 90 days">

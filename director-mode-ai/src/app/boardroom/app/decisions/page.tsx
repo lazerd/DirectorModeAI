@@ -3,6 +3,7 @@ import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { terms } from '@/lib/boardroom/knowledge';
 import { Badge, btnCls, Card, Empty, inputCls, PageHead, fmtDate, usd } from '@/components/boardroom/kit';
 import { DecisionActions, DecisionAdd, PendingDecision } from '@/components/boardroom/DecisionsClient';
+import KeepOutOfAi from '@/components/boardroom/KeepOutOfAi';
 import { DecisionTabs } from './tabs';
 import { decisionProvenance } from '@/lib/boardroom/provenance';
 import { checkExcerpt, excerptLabel } from '@/lib/boardroom/excerpt';
@@ -62,6 +63,7 @@ export default async function Decisions({ searchParams }: { searchParams: { q?: 
                     <p className="font-br-serif text-xl font-semibold">{d.title}</p>
                     <Badge status={d.status} />
                     {d.restricted && <Badge status="executive" />}
+                    {!d.restricted && <KeepOutOfAi kind="decision" id={d.id} excluded={!!d.ai_excluded} canEdit={(s.can.secretary || s.can.gm) && !s.org.is_demo} />}
                   </div>
                   <p className="mt-0.5 text-[13px] tabular-nums text-[#6B675F]">{fmtDate(d.decided_on, 'long')}{d.tally ? ` · ${d.tally.yes ?? 0}–${d.tally.no ?? 0}${d.tally.abstain ? `–${d.tally.abstain}` : ''}` : ''}{d.amount_cents ? ` · ${usd(d.amount_cents)}` : ''}</p>
                   <p className="mt-2 text-base">{d.resolution}</p>

@@ -11,6 +11,7 @@ import { AGENDA_KIND, ATTACHMENT_KIND, addWork, bidsRequired, openWork, paperTit
 import { sourceSentence } from '@/lib/boardroom/inForce';
 import { Badge, fmtDate, fmtDateTime, linkCls, usd } from '@/components/boardroom/kit';
 import { AttachPaper, PrintButton, RemovePaper } from '@/components/boardroom/PacketClient';
+import KeepOutOfAi from '@/components/boardroom/KeepOutOfAi';
 import { ReadinessPanel } from '@/components/boardroom/PreflightPanel';
 import { visibleToVisitor } from '@/lib/boardroom/demo/visible';
 import { historicalNote } from '@/lib/boardroom/provenance';
@@ -392,7 +393,7 @@ export default async function Packet({ params }: { params: { id: string } }) {
                       {p.body && <p className="mt-1 text-[#5C5A55]">{p.body}</p>}
                       {p.url && <p className="hidden break-all text-[9pt] text-[#555] print:block">{p.url}</p>}
                     </div>
-                    {canAttach && <RemovePaper id={p.id} />}
+                    <span className="flex flex-wrap items-center gap-3 print:hidden"><KeepOutOfAi kind="paper" id={p.id} excluded={!!p.ai_excluded} canEdit={canAttach && !s.org.is_demo} />{canAttach && <RemovePaper id={p.id} />}</span>
                   </li>
                 ))}
                 {m && expectedPapers(readiness?.items ?? [], ps, bidsWanted ?? 1).map((x) => <li key={x} className="rounded-lg border border-dashed border-[#E3B7AA] bg-[#FDF6F4] px-4 py-3 font-semibold text-[#8E3A28]">{x}: not attached yet.</li>)}

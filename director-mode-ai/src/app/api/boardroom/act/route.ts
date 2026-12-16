@@ -5,6 +5,7 @@ import { AS_COOKIE, ORG_COOKIE, audit, getSession, votingDirectors, type Session
 import { askTheClub } from '@/lib/boardroom/ask';
 import { rosterNames } from '@/lib/boardroom/knowledge';
 import { aiSafeText } from '@/lib/boardroom/boundary';
+import { keepOutTicked } from '@/lib/boardroom/aiPolicy';
 import { castVote, closeMotion, closeReadinessAssignments, nudgeNonVoters, preflightFor, recordLegalReview, recordRoomVote } from '@/lib/boardroom/motions';
 import { mustBeRestricted } from '@/lib/boardroom/preflight';
 import { cleanAi, cleanAnswers, cleanCategorySource, disciplineInText, isElementKey, motionSubject, reasonProblem, wordingKey } from '@/lib/boardroom/elements';
@@ -21,7 +22,9 @@ import { isReferenceKind, REFERENCE_KINDS } from '@/lib/boardroom/reference';
 import { buildBrief, capitalSnapshot, remapLines } from '@/lib/boardroom/brief';
 import { fundingScenario, reservePlan } from '@/lib/boardroom/reserve';
 import { ROLE_LABEL } from '@/lib/boardroom/access';
-import { isPlatformOwnerEmail } from '@/lib/platformOwner';
+import { isPlatformOwnerEmail, platformOwnerEmails } from '@/lib/platformOwner';
+import { sendBilledEmail } from '@/lib/email';
+import { endSignins } from '@/lib/boardroom/accessOps';
 import { sendInvite } from '@/lib/boardroom/onboarding';
 import { DEMO_VISITOR_OPS, demoNotSavedMessage } from '@/lib/boardroom/demo/sample';
 import { isSharedDemoEmail } from '@/lib/boardroom/demo/principal';
@@ -29,7 +32,7 @@ import { cleanScreenInput, isScreenKey, screenProtected, SCREEN_QUESTIONS } from
 import { nextReceipts } from '@/lib/boardroom/receipt';
 
 /** Switched off on the demo board for everyone but the platform owner. (Visitors are limited further by DEMO_VISITOR_OPS below.) */
-const DEMO_LOCKED = new Set(['person_save', 'person_invite','role_end', 'doc_upload', 'rules_extract', 'rule_verify', 'reserve_settings', 'fin_import', 'fin_map', 'brief_stage', 'component_save', 'decision_status', 'minutes_archive', 'reference_upload']);
+const DEMO_LOCKED = new Set(['ai_exclude', 'club_delete', 'signin_code_policy', 'person_save', 'person_invite','role_end', 'doc_upload', 'rules_extract', 'rule_verify', 'reserve_settings', 'fin_import', 'fin_map', 'brief_stage', 'component_save', 'decision_status', 'minutes_archive', 'reference_upload']);
 
 /**
  * Every Boardroom write goes through here: one authenticated POST with an `op`.
@@ -121,6 +124,24 @@ async function storeGated(s: Session, m: any, patch: Record<string, unknown>, pf
 
 type Handler = (s: Session, b: any) => Promise<unknown>;
 
+/** "Keep out of AI" on a new record: the box on the form (boardroom_023). */
+const keepOut = (b: any) => keepOutTicked(b?.ai_excluded);
+const KEPT_OUT_MSG = 'This record is marked “Keep out of AI”, so Boardroom’s AI won’t read it. Turn that off on the record first if you want the AI to work with it.';
+
+/**
+ * The records that can be kept out of AI, and who may switch it: the same people who can edit that kind of record.
+ * A restricted (executive-session) row is only reachable by someone allowed to see executive session.
+ */
+const AI_EXCLUDE: Record<string, { table: string; may: (s: Session) => boolean }> = {
+  document: { table: 'br_documents', may: (s) => s.can.secretary || s.can.gm },
+  minutes: { table: 'br_minutes', may: (s) => s.can.secretary || s.can.gm },
+  decision: { table: 'br_decisions', may: (s) => s.can.secretary || s.can.gm },
+  agenda: { table: 'br_agenda_items', may: (s) => s.can.manage || s.can.gm },
+  motion: { table: 'br_motions', may: (s) => s.can.manage || s.can.gm },
+  paper: { table: 'br_attachments', may: (s) => s.can.manage || s.can.gm || s.can.treasurer },
+  reference: { table: 'br_reference_docs', may: (s) => s.can.treasurer || s.can.manage || s.can.gm },
+};
+
 const OPS: Record<string, Handler> = {
   async switch_org(s, b) {
     need(s.orgs.some((o) => o.id === b.org_id));
@@ -139,6 +160,64 @@ const OPS: Record<string, Handler> = {
     const q = String(b.question ?? '').trim().slice(0, 1000);
     if (!q) throw new Error('Ask a question.');
     return askTheClub(s, q);
+  },
+
+  /** "Require a sign-in code for everyone" (boardroom_024). The president, GM and administrators always need one. */
+  async signin_code_policy(s, b) {
+    need(s.can.manage || s.can.gm);
+    if (s.org.is_demo) throw new Error('The sample club doesn’t use sign-in codes.');
+    const db = getSupabaseAdmin();
+    const { data: o } = await db.from('br_orgs').select('settings').eq('id', s.org.id).single();
+    const on = b.require_all === true;
+    await db.from('br_orgs').update({ settings: { ...((o?.settings as any) ?? {}), require_signin_code: on } }).eq('id', s.org.id);
+    await audit(s, on ? 'signin_code_required_all' : 'signin_code_required_officers', s.org.id);
+    return { ok: true, require_all: on };
+  },
+
+  /**
+   * "Delete our club": the president or an administrator, real clubs only, typing the club's name. Every br_* row for
+   * the club goes (they all hang off br_orgs with ON DELETE CASCADE), Boardroom keeps no uploaded files (uploads are
+   * read to text and the file is dropped), connector sign-ins of people on no other club are revoked, a tombstone with
+   * no contents is kept (br_deleted_orgs), and ClubMode is emailed.
+   */
+  async club_delete(s, b) {
+    need(s.roles.some((r) => r.role === 'president' || r.role === 'admin'));
+    if (s.org.is_demo) throw new Error('The sample club can’t be deleted.');
+    const typed = String(b.confirm ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+    if (!typed || typed !== s.org.name.trim().replace(/\s+/g, ' ').toLowerCase()) throw new Error(`Type the club’s name exactly as shown (${s.org.name}) to confirm.`);
+    const db = getSupabaseAdmin();
+    const nowIso = new Date().toISOString();
+    const { data: people } = await db.from('br_people').select('id, email').eq('org_id', s.org.id);
+    const emails = Array.from(new Set((people ?? []).map((p) => String(p.email).trim().toLowerCase()).filter(Boolean)));
+    const { error } = await db.from('br_orgs').delete().eq('id', s.org.id).eq('is_demo', false);
+    if (error) throw new Error('Couldn’t delete the club. Nothing was deleted. Please try again or email support.');
+    await db.from('br_deleted_orgs').insert({ org_id: s.org.id, name: s.org.name, deleted_at: nowIso, deleted_by: s.email });
+    // Everyone on the deleted board: remembered devices forgotten, website sign-ins ended and ChatGPT/Claude connector
+    // tokens revoked, at once (accessOps.endSignins). Boardroom access had already ended with the rows above.
+    let tokens = 0;
+    for (const email of emails) tokens += (await endSignins(db, email, nowIso)).tokens;
+    const text = `${s.org.name} (${s.org.id}) deleted its Boardroom on ${nowIso} by ${s.email}. ${emails.length} people removed, ${tokens} connector sign-ins revoked. A tombstone row (id, name, time, who) is in br_deleted_orgs; nothing else was kept.`;
+    for (const to of platformOwnerEmails()) {
+      await sendBilledEmail(null, { to, platformPaid: true, operational: true, fromName: 'Boardroom', subject: `Boardroom deleted: ${s.org.name}`, html: `<p>${text.replace(/</g, '&lt;')}</p>`, text } as any).catch(() => {});
+    }
+    (await cookies()).delete(ORG_COOKIE);
+    return { ok: true, deleted: true };
+  },
+
+  /** Keep one record out of every AI (or let AI read it again). */
+  async ai_exclude(s, b) {
+    const k = AI_EXCLUDE[String(b.kind)];
+    if (!k) throw new Error('Unknown kind of record.');
+    need(k.may(s));
+    const db = getSupabaseAdmin();
+    const hasRestricted = k.table !== 'br_documents' && k.table !== 'br_minutes' && k.table !== 'br_reference_docs';
+    const { data: row } = await db.from(k.table).select(hasRestricted ? 'id, restricted' : 'id').eq('id', String(b.id ?? '')).eq('org_id', s.org.id).maybeSingle();
+    if (!row || ((row as any).restricted && !s.can.restricted)) throw new Error('Not available.');
+    const excluded = b.excluded === true || b.excluded === 'true';
+    const { error } = await db.from(k.table).update({ ai_excluded: excluded }).eq('id', (row as any).id).eq('org_id', s.org.id);
+    if (error) throw new Error('Couldn’t change that. Please try again.');
+    await audit(s, excluded ? 'kept_out_of_ai' : 'returned_to_ai', (row as any).id, { kind: b.kind });
+    return { ok: true, excluded };
   },
 
   /* ---------- motions ---------- */
@@ -443,7 +522,7 @@ const OPS: Record<string, Handler> = {
     need(s.can.manage);
     const db = getSupabaseAdmin();
     const { count } = await db.from('br_agenda_items').select('id', { count: 'exact', head: true }).eq('meeting_id', b.meeting_id);
-    await db.from('br_agenda_items').insert({ org_id: s.org.id, meeting_id: b.meeting_id, ord: (count ?? 0) + 1, title: b.title, kind: b.kind || 'discussion', presenter: b.presenter || null, body: b.body || null, restricted: !!b.restricted });
+    await db.from('br_agenda_items').insert({ org_id: s.org.id, meeting_id: b.meeting_id, ord: (count ?? 0) + 1, title: b.title, kind: b.kind || 'discussion', presenter: b.presenter || null, body: b.body || null, restricted: !!b.restricted, ai_excluded: keepOut(b) });
     return { ok: true };
   },
   async attendance(s, b) {
@@ -476,12 +555,12 @@ const OPS: Record<string, Handler> = {
     const voters = await votingDirectors(s.org.id);
     const { data: att } = await db.from('br_attendance').select('person_id, present').eq('meeting_id', mt.id);
     const present = new Set((att ?? []).filter((a) => a.present).map((a) => a.person_id));
-    const { data: motions } = await db.from('br_motions').select('title, body, status, result, method, restricted').eq('meeting_id', mt.id);
+    const { data: motions } = await db.from('br_motions').select('title, body, status, result, method, restricted, ai_excluded').eq('meeting_id', mt.id);
     const r = await draftMinutes({
       org: s.org.name, title: mt.title, date: new Date(mt.starts_at).toLocaleDateString('en-US', { dateStyle: 'long' }),
       attendees: voters.filter((v) => present.has(v.id)).map((v) => v.name), absent: voters.filter((v) => !present.has(v.id)).map((v) => v.name),
       // Individual votes never go to an AI: the secretary adds a roll call to the draft by hand.
-      notes: aiSafeText(String(b.notes ?? ''), await rosterNames(s.org.id)), motions: (motions ?? []).filter((m) => !m.restricted).map((m) => ({ title: m.title, body: m.body, status: m.status, tally: (m.result as any)?.tally, method: m.method })),
+      notes: aiSafeText(String(b.notes ?? ''), await rosterNames(s.org.id)), motions: (motions ?? []).filter((m) => !m.restricted && !m.ai_excluded).map((m) => ({ title: m.title, body: m.body, status: m.status, tally: (m.result as any)?.tally, method: m.method })),
     });
     const { data } = await db.from('br_minutes').insert({ org_id: s.org.id, meeting_id: mt.id, meeting_date: mt.starts_at.slice(0, 10), title: `${mt.title}, ${new Date(mt.starts_at).toLocaleDateString('en-US', { dateStyle: 'long' })}`, body: r.text, status: 'draft' }).select('id').single();
     await audit(s, 'minutes_drafted', data!.id);
@@ -493,7 +572,7 @@ const OPS: Record<string, Handler> = {
     const { data: m } = await db.from('br_minutes').select('*').eq('id', b.id).eq('org_id', s.org.id).single();
     if (m.status === 'approved') {
       // Approved minutes are corrected by a new version, never edited in place.
-      const { data } = await db.from('br_minutes').insert({ org_id: s.org.id, meeting_id: m.meeting_id, meeting_date: m.meeting_date, title: m.title, body: String(b.body), status: 'draft', version: m.version + 1 }).select('id').single();
+      const { data } = await db.from('br_minutes').insert({ org_id: s.org.id, meeting_id: m.meeting_id, meeting_date: m.meeting_date, title: m.title, body: String(b.body), status: 'draft', version: m.version + 1, ai_excluded: !!m.ai_excluded }).select('id').single();
       return { id: data!.id, newVersion: true };
     }
     await db.from('br_minutes').update({ body: String(b.body), title: b.title ?? m.title }).eq('id', m.id);
@@ -501,7 +580,7 @@ const OPS: Record<string, Handler> = {
   },
   async minutes_add(s, b) {
     need(s.can.secretary);
-    const { data } = await getSupabaseAdmin().from('br_minutes').insert({ org_id: s.org.id, meeting_date: b.meeting_date, title: b.title, body: b.body, status: b.approved ? 'approved' : 'draft', approved_at: b.approved ? new Date().toISOString() : null }).select('id').single();
+    const { data } = await getSupabaseAdmin().from('br_minutes').insert({ org_id: s.org.id, meeting_date: b.meeting_date, title: b.title, body: b.body, status: b.approved ? 'approved' : 'draft', approved_at: b.approved ? new Date().toISOString() : null, ai_excluded: keepOut(b) }).select('id').single();
     await audit(s, 'minutes_added', data!.id);
     return data;
   },
@@ -522,7 +601,7 @@ const OPS: Record<string, Handler> = {
     const { data: same } = await db.from('br_minutes').select('id, body').eq('org_id', s.org.id).eq('meeting_date', date).eq('status', 'approved');
     if ((same ?? []).some((m) => m.body.trim() === text)) return { duplicate: true };
     const title = `Board minutes, ${new Date(`${date}T12:00:00Z`).toLocaleDateString('en-US', { dateStyle: 'long', timeZone: 'UTC' })}`;
-    const { data, error } = await db.from('br_minutes').insert({ org_id: s.org.id, meeting_date: date, title, body: text, status: 'approved', approved_at: new Date().toISOString(), source_file: file, uploaded_by: s.person.id || null }).select('id').single();
+    const { data, error } = await db.from('br_minutes').insert({ org_id: s.org.id, meeting_date: date, title, body: text, status: 'approved', approved_at: new Date().toISOString(), source_file: file, uploaded_by: s.person.id || null, ai_excluded: keepOut(b) }).select('id').single();
     if (error || !data) throw new Error('Couldn’t save those minutes. Please try again.');
     await audit(s, 'minutes_archived', data.id, { meeting_date: date, file });
     return { id: data.id };
@@ -539,6 +618,7 @@ const OPS: Record<string, Handler> = {
     need(s.can.secretary);
     const db = getSupabaseAdmin();
     const { data: m } = await db.from('br_minutes').select('*').eq('id', b.id).eq('org_id', s.org.id).single();
+    if (m.ai_excluded) throw new Error(KEPT_OUT_MSG);
     // The AI reads the AI-safe minutes (tallies kept, named votes out), so excerpts can't carry a roll call.
     const r = await extractDecisions(aiSafeText(m.body, await rosterNames(s.org.id)), m.meeting_date);
     for (const d of r.decisions) {
@@ -565,7 +645,7 @@ const OPS: Record<string, Handler> = {
   },
   async decision_add(s, b) {
     need(s.can.secretary);
-    const { data } = await getSupabaseAdmin().from('br_decisions').insert({ org_id: s.org.id, title: b.title, resolution: b.resolution, rationale: b.rationale || null, decided_on: b.decided_on, status: b.status || 'adopted', tags: String(b.tags ?? '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean), amount_cents: cents(b.amount) }).select('id').single();
+    const { data } = await getSupabaseAdmin().from('br_decisions').insert({ org_id: s.org.id, title: b.title, resolution: b.resolution, rationale: b.rationale || null, decided_on: b.decided_on, status: b.status || 'adopted', ai_excluded: keepOut(b), tags: String(b.tags ?? '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean), amount_cents: cents(b.amount) }).select('id').single();
     return data;
   },
   async action_save(s, b) {
@@ -626,10 +706,12 @@ const OPS: Record<string, Handler> = {
     if (docId) {
       const { data: own } = await db.from('br_documents').select('id').eq('id', docId).eq('org_id', s.org.id).maybeSingle();
       if (!own) throw new Error('That document isn’t on this board.');
+      // Ticking "Keep out of AI" on a new version keeps the whole document out (it never turns it back on).
+      if (keepOut(b)) await db.from('br_documents').update({ ai_excluded: true }).eq('id', docId).eq('org_id', s.org.id);
     } else if (b.kind && !['bylaws', 'articles', 'policy', 'rules'].includes(b.kind)) throw new Error('Unknown kind of document.');
     if (!docId) {
       // Lower wins (boardroom_001.sql): articles 10, bylaws 20, policy 40, rules 50.
-      const { data } = await db.from('br_documents').insert({ org_id: s.org.id, kind: b.kind || 'bylaws', title: b.title || 'Bylaws', precedence: b.kind === 'articles' ? 10 : b.kind === 'policy' ? 40 : b.kind === 'rules' ? 50 : 20 }).select('id').single();
+      const { data } = await db.from('br_documents').insert({ org_id: s.org.id, kind: b.kind || 'bylaws', title: b.title || 'Bylaws', ai_excluded: keepOut(b), precedence: b.kind === 'articles' ? 10 : b.kind === 'policy' ? 40 : b.kind === 'rules' ? 50 : 20 }).select('id').single();
       docId = data!.id;
     }
     const eff = b.effective_from || new Date().toISOString().slice(0, 10);
@@ -644,6 +726,9 @@ const OPS: Record<string, Handler> = {
   async rules_extract(s, b) {
     need(s.can.secretary || s.can.gm);
     const db = getSupabaseAdmin();
+    const { data: ver } = await db.from('br_doc_versions').select('id, br_documents!inner(ai_excluded)').eq('id', b.version_id).eq('org_id', s.org.id).maybeSingle();
+    if (!ver) throw new Error('Not available.');
+    if ((ver as any).br_documents?.ai_excluded) throw new Error(KEPT_OUT_MSG);
     const { data: secs } = await db.from('br_sections').select('ref, body').eq('version_id', b.version_id).eq('org_id', s.org.id).order('ord');
     const r = await extractRules(secs ?? []);
     for (const x of r.rules) await db.from('br_rules').upsert({ org_id: s.org.id, key: x.key, label: x.label, route: x.route, params: x.params ?? {}, section_ref: x.section_ref, quote: x.quote, status: 'extracted' }, { onConflict: 'org_id,key' });
@@ -771,7 +856,7 @@ const OPS: Record<string, Handler> = {
     const db = getSupabaseAdmin();
     const file = String(b.source_file ?? '').slice(0, 200) || null;
     const title = (String(b.title ?? '').trim() || file || REFERENCE_KINDS[kind]).slice(0, 160);
-    const { data, error } = await db.from('br_reference_docs').insert({ org_id: s.org.id, kind, title, source_file: file, source_text: text, uploaded_by: s.person.id || null }).select('id').single();
+    const { data, error } = await db.from('br_reference_docs').insert({ org_id: s.org.id, kind, title, source_file: file, source_text: text, uploaded_by: s.person.id || null, ai_excluded: keepOut(b) }).select('id').single();
     if (error || !data) throw new Error('Couldn’t save that file. Please try again.');
     await db.from('br_reference_docs').update({ replaced_at: new Date().toISOString() }).eq('org_id', s.org.id).eq('kind', kind).is('replaced_at', null).neq('id', data.id);
     await audit(s, 'reference_uploaded', data.id, { kind, file, chars: text.length });
@@ -798,6 +883,7 @@ const OPS: Record<string, Handler> = {
     need(s.can.gm || s.can.manage);
     const { data: d } = await getSupabaseAdmin().from('br_decisions').select('*').eq('id', b.decision_id).eq('org_id', s.org.id).single();
     if (d.restricted) throw new Error('Executive-session decisions are not written up for members.');
+    if (d.ai_excluded) throw new Error(KEPT_OUT_MSG);
     const names = await rosterNames(s.org.id);
     return memberCommunication({ org: s.org.name, decision: d.title, resolution: aiSafeText(d.resolution, names), rationale: d.rationale ? aiSafeText(d.rationale, names) : d.rationale, amount: d.amount_cents ? `$${(d.amount_cents / 100).toLocaleString('en-US')}` : null, facts: String(b.facts ?? ''), audience: b.audience || 'All members' });
   },
@@ -809,7 +895,7 @@ const OPS: Record<string, Handler> = {
       db.from('br_people').select('name').eq('id', target).single(),
       db.from('br_roles').select('role, committee').eq('person_id', target),
       db.from('br_rules').select('label, section_ref, quote').eq('org_id', s.org.id).eq('status', 'verified'),
-      db.from('br_decisions').select('title, decided_on, status, resolution').eq('org_id', s.org.id).eq('review_status', 'approved').eq('restricted', false).in('status', ['adopted', 'amended']).order('decided_on', { ascending: false }).limit(25),
+      db.from('br_decisions').select('title, decided_on, status, resolution').eq('org_id', s.org.id).eq('review_status', 'approved').eq('restricted', false).eq('ai_excluded', false).in('status', ['adopted', 'amended']).order('decided_on', { ascending: false }).limit(25),
       db.from('br_action_items').select('title, due_date, status').eq('org_id', s.org.id).neq('status', 'completed'),
       db.from('br_briefs').select('insights').eq('org_id', s.org.id).eq('status', 'approved').order('created_at', { ascending: false }).limit(1).maybeSingle(),
       db.from('br_meetings').select('title, starts_at').eq('org_id', s.org.id).gte('starts_at', new Date().toISOString()).order('starts_at').limit(4),
@@ -869,8 +955,19 @@ const OPS: Record<string, Handler> = {
   async role_end(s, b) {
     need(s.can.manage);
     const end = b.term_end || new Date(Date.now() - 86400000).toISOString().slice(0, 10);
-    await getSupabaseAdmin().from('br_roles').update({ term_end: end }).eq('id', b.id).eq('org_id', s.org.id);
-    await audit(s, 'role_ended', b.id, { term_end: end });
+    const db = getSupabaseAdmin();
+    const { data: role } = await db.from('br_roles').update({ term_end: end }).eq('id', b.id).eq('org_id', s.org.id).select('person_id').maybeSingle();
+    let signedOut = false;
+    // A term ended today or earlier that leaves the person with no current role here: end their sign-ins now.
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' });
+    if (role?.person_id && end <= today) {
+      const { data: left } = await db.from('br_roles').select('term_start, term_end').eq('person_id', role.person_id).eq('org_id', s.org.id);
+      if (!(left ?? []).some((r: any) => r.term_start <= today && (!r.term_end || r.term_end >= today))) {
+        const { data: p } = await db.from('br_people').select('email').eq('id', role.person_id).maybeSingle();
+        if (p?.email) { await endSignins(db, p.email, new Date().toISOString()); signedOut = true; }
+      }
+    }
+    await audit(s, 'role_ended', b.id, { term_end: end, signins_ended: signedOut });
     return { ok: true };
   },
 };
