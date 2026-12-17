@@ -106,20 +106,21 @@ export default function IntakeForm({
     borderRadius: 12,
     padding: 16,
     marginTop: 16,
+    background: '#ffffff',
   };
   const input: React.CSSProperties = {
     width: '100%',
     padding: '10px 12px',
     borderRadius: 8,
     border: '1px solid #d1d5db',
-    fontSize: 15,
+    fontSize: 16,
     fontFamily: 'inherit',
   };
 
   return (
     <form onSubmit={submit}>
-      <h1 style={{ fontSize: 24, margin: '4px 0' }}>Hi {playerName}</h1>
-      <p style={{ color: '#6b7280', marginTop: 0 }}>
+      <h1 style={{ fontSize: 26, margin: '4px 0', color: '#111827' }}>Hi {playerName}</h1>
+      <p style={{ color: '#374151', marginTop: 0, fontSize: 17, lineHeight: 1.5 }}>
         A few questions before the season starts, so {teamName} lineups actually suit you. Takes a
         minute. You can come back to this link and change your answers any time.
       </p>
@@ -141,8 +142,8 @@ export default function IntakeForm({
 
       {/* ---------------------------------------------------------- partners */}
       <div style={box}>
-        <strong style={{ fontSize: 15 }}>Who do you play best with?</strong>
-        <p style={{ color: '#6b7280', fontSize: 13, margin: '4px 0 12px' }}>
+        <strong style={{ fontSize: 18, color: '#111827' }}>Who do you play best with?</strong>
+        <p style={{ color: '#374151', fontSize: 15, margin: '4px 0 12px' }}>
           Tap up to {MAX}. Order matters — your first pick is your top choice. This is a preference,
           not a promise; your captain still has to cover every court.
         </p>
@@ -187,7 +188,8 @@ export default function IntakeForm({
                   borderRadius: 999,
                   border: on ? '2px solid #0f766e' : '1px solid #d1d5db',
                   background: on ? '#ccfbf1' : '#fff',
-                  fontSize: 14,
+                  fontSize: 16,
+                  color: '#111827',
                   cursor: 'pointer',
                 }}
               >
@@ -198,7 +200,7 @@ export default function IntakeForm({
           })}
         </div>
         {teammates.length === 0 && (
-          <p style={{ color: '#6b7280', fontSize: 13 }}>
+          <p style={{ color: '#374151', fontSize: 15 }}>
             No teammates on the roster yet — your captain is still building it.
           </p>
         )}
@@ -206,7 +208,7 @@ export default function IntakeForm({
 
       {/* -------------------------------------------------------------- side */}
       <div style={box}>
-        <strong style={{ fontSize: 15 }}>Which side do you return on?</strong>
+        <strong style={{ fontSize: 18, color: '#111827' }}>Which side do you return on?</strong>
         <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
           {[
             { v: 'deuce', l: 'Deuce (right)' },
@@ -223,7 +225,8 @@ export default function IntakeForm({
                 borderRadius: 10,
                 border: side === o.v ? '2px solid #0f766e' : '1px solid #d1d5db',
                 background: side === o.v ? '#ccfbf1' : '#fff',
-                fontSize: 14,
+                fontSize: 16,
+                color: '#111827',
                 cursor: 'pointer',
               }}
             >
@@ -235,8 +238,8 @@ export default function IntakeForm({
 
       {/* -------------------------------------------------------- days out */}
       <div style={box}>
-        <strong style={{ fontSize: 15 }}>Any days you can never play?</strong>
-        <p style={{ color: '#6b7280', fontSize: 13, margin: '4px 0 10px' }}>
+        <strong style={{ fontSize: 18, color: '#111827' }}>Any days you can never play?</strong>
+        <p style={{ color: '#374151', fontSize: 15, margin: '4px 0 10px' }}>
           Standing commitments — work, another team, school pickup. Leave blank if you&apos;re open.
         </p>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
@@ -252,7 +255,8 @@ export default function IntakeForm({
                   borderRadius: 999,
                   border: on ? '2px solid #b45309' : '1px solid #d1d5db',
                   background: on ? '#fef3c7' : '#fff',
-                  fontSize: 14,
+                  fontSize: 16,
+                  color: '#111827',
                   cursor: 'pointer',
                 }}
               >
@@ -268,8 +272,8 @@ export default function IntakeForm({
           Anything else the player wants to say goes in the free-text note
           below — it used to go into the constrained column and fail the save. */}
       <div style={box}>
-        <strong style={{ fontSize: 15 }}>Any limits on where you play?</strong>
-        <p style={{ color: '#6b7280', fontSize: 13, margin: '4px 0 10px' }}>
+        <strong style={{ fontSize: 18, color: '#111827' }}>Any limits on where you play?</strong>
+        <p style={{ color: '#374151', fontSize: 15, margin: '4px 0 10px' }}>
           Pick the one that fits. Most people are happy anywhere.
         </p>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
@@ -286,7 +290,7 @@ export default function IntakeForm({
                   border: on ? '2px solid #1d4ed8' : '1px solid #d1d5db',
                   background: on ? '#dbeafe' : '#fff',
                   color: '#111827',
-                  fontSize: 14,
+                  fontSize: 16,
                   fontWeight: on ? 600 : 400,
                   cursor: 'pointer',
                 }}
@@ -306,8 +310,8 @@ export default function IntakeForm({
 
       {/* ------------------------------------------------------------ notes */}
       <div style={box}>
-        <strong style={{ fontSize: 15 }}>Anything else your captain should know?</strong>
-        <p style={{ color: '#6b7280', fontSize: 13, margin: '4px 0 10px' }}>
+        <strong style={{ fontSize: 18, color: '#111827' }}>Anything else your captain should know?</strong>
+        <p style={{ color: '#374151', fontSize: 15, margin: '4px 0 10px' }}>
           Injuries, travel, a partner you&apos;d rather not be paired with. Only your captain sees
           this.
         </p>
@@ -340,7 +344,7 @@ export default function IntakeForm({
         {busy ? 'Saving…' : saved ? 'Update my answers' : 'Send to my captain'}
       </button>
 
-      <p style={{ color: '#9ca3af', fontSize: 12, marginTop: 14, textAlign: 'center' }}>
+      <p style={{ color: '#4b5563', fontSize: 14, marginTop: 14, textAlign: 'center' }}>
         This link is yours — no account or password needed.
       </p>
     </form>

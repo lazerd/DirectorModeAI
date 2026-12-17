@@ -22,6 +22,38 @@ const OPTIONS: { value: 'yes' | 'no' | 'maybe'; label: string; bg: string; fg: s
 const part = (iso: string, opts: Intl.DateTimeFormatOptions, timeZone: string) =>
   new Intl.DateTimeFormat('en-US', { ...opts, timeZone }).format(new Date(iso));
 
+
+const calBtn = (bg: string, fg: string): React.CSSProperties => ({
+  display: 'inline-block',
+  padding: '12px 18px',
+  borderRadius: 12,
+  background: bg,
+  color: fg,
+  textDecoration: 'none',
+  fontWeight: 600,
+  fontSize: 15,
+});
+
+/** Subscribes Google Calendar to the player's season feed (same feed as the .ics download). */
+function googleSubscribeUrl(token: string) {
+  const host = typeof window !== 'undefined' ? window.location.host : 'clubmode.ai';
+  return `https://calendar.google.com/calendar/render?cid=${encodeURIComponent(`webcal://${host}/api/captain/calendar/${token}`)}`;
+}
+
+/** One match as a prefilled Google Calendar event (2 hours). */
+function googleEventUrl(m: AvailMatch, teamName: string) {
+  const fmt = (d: Date) => d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+  const start = new Date(m.matchAt);
+  const end = new Date(start.getTime() + 2 * 3600 * 1000);
+  const q = new URLSearchParams({
+    action: 'TEMPLATE',
+    text: `${teamName}${m.opponent ? ` vs ${m.opponent}` : ' match'} (${m.isHome ? 'home' : 'away'})`,
+    dates: `${fmt(start)}/${fmt(end)}`,
+    location: m.location || '',
+  });
+  return `https://calendar.google.com/calendar/render?${q.toString()}`;
+}
+
 export default function AvailabilityList({
   token,
   playerName,
@@ -180,28 +212,31 @@ export default function AvailabilityList({
           opens their link gets it — which is everyone who still has a date to
           answer — with nothing else sent.
         */}
+        {/*
+          Two buttons, not one (12/17/26): the single .ics download opened Apple
+          Calendar on a Mac even for players who live in Google Calendar, and the
+          matches never reached the calendar they use. Google gets a one-tap
+          subscription to the same feed; the download stays for iPhone/Outlook.
+        */}
         {matches.length > 0 && (
-          <a
-            href={`/api/captain/calendar/${token}`}
-            style={{
-              display: 'inline-block',
-              marginTop: 16,
-              padding: '12px 18px',
-              borderRadius: 12,
-              background: '#e2e8f0',
-              color: '#0f172a',
-              textDecoration: 'none',
-              fontWeight: 600,
-              fontSize: 15,
-            }}
-          >
-            📅 Add all {matches.length} to my calendar
-          </a>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 16 }}>
+            <a
+              href={googleSubscribeUrl(token)}
+              target="_blank"
+              rel="noopener noreferrer"
+              style={calBtn('#1a73e8', '#ffffff')}
+            >
+              📅 Add all {matches.length} to Google Calendar
+            </a>
+            <a href={`/api/captain/calendar/${token}`} style={calBtn('#e2e8f0', '#0f172a')}>
+              Apple / Outlook calendar
+            </a>
+          </div>
         )}
         {matches.length > 0 && (
-          <p style={{ fontSize: 13, color: '#64748b', margin: '8px 0 0' }}>
-            Works on iPhone, Google Calendar and Outlook. Every match comes with a reminder the
-            night before and an hour ahead.
+          <p style={{ fontSize: 14, color: '#475569', margin: '8px 0 0', lineHeight: 1.45 }}>
+            Use Google if that&apos;s the calendar on your phone. Each match below also has its own
+            &ldquo;Add to Google Calendar&rdquo; link.
           </p>
         )}
 
@@ -370,6 +405,14 @@ export default function AvailabilityList({
                         📍 {m.location}
                       </div>
                     )}
+                    <a
+                      href={googleEventUrl(m, teamName)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      style={{ display: 'inline-block', marginTop: 8, fontSize: 14, fontWeight: 600, color: '#1a73e8' }}
+                    >
+                      + Add to Google Calendar
+                    </a>
                   </div>
                 </div>
 

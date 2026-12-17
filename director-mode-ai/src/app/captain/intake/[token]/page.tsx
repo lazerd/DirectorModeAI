@@ -15,8 +15,12 @@ const shell: React.CSSProperties = {
   maxWidth: 540,
   margin: '0 auto',
   padding: 24,
-  color: '#1f2937',
+  color: '#111827',
+  fontSize: 17,
 };
+
+/** The app's global background is dark navy; this page is always light so dark text stays readable (12/17/26). */
+const page: React.CSSProperties = { colorScheme: 'light', background: '#f1f5f9', minHeight: '100vh' };
 
 export default async function CaptainIntakePage({ params }: { params: { token: string } }) {
   const admin = getSupabaseAdmin();
@@ -30,10 +34,12 @@ export default async function CaptainIntakePage({ params }: { params: { token: s
 
   if (!playerRow || !(playerRow as { active: boolean }).active) {
     return (
-      <main style={shell}>
-        <h1 style={{ fontSize: 22 }}>Link not recognized</h1>
-        <p style={{ color: '#6b7280' }}>Ask your captain to resend your link.</p>
-      </main>
+      <div style={page}>
+        <main style={shell}>
+          <h1 style={{ fontSize: 22 }}>Link not recognized</h1>
+          <p style={{ color: '#374151' }}>Ask your captain to resend your link.</p>
+        </main>
+      </div>
     );
   }
 
@@ -66,6 +72,7 @@ export default async function CaptainIntakePage({ params }: { params: { token: s
   ]);
 
   return (
+    <div style={page}>
     <main style={shell}>
       <IntakeForm
         token={params.token}
@@ -86,5 +93,6 @@ export default async function CaptainIntakePage({ params }: { params: { token: s
         }}
       />
     </main>
+    </div>
   );
 }
