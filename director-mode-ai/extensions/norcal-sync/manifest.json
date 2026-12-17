@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "CaptainMode NorCal Sync",
+  "version": "0.1.0",
+  "description": "Copies your team's USTA NorCal player availability into CaptainMode every hour while Chrome is open.",
+  "permissions": ["alarms", "storage", "notifications"],
+  "host_permissions": ["https://leagues.ustanorcal.com/*", "https://clubmode.ai/*", "https://www.clubmode.ai/*"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [{ "matches": ["https://leagues.ustanorcal.com/*"], "js": ["content.js"], "run_at": "document_idle" }],
+  "action": { "default_popup": "popup.html", "default_title": "CaptainMode NorCal Sync" },
+  "icons": { "128": "icon128.png" }
+}
