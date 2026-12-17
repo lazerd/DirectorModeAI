@@ -34,12 +34,6 @@ const calBtn = (bg: string, fg: string): React.CSSProperties => ({
   fontSize: 15,
 });
 
-/** Subscribes Google Calendar to the player's season feed (same feed as the .ics download). */
-function googleSubscribeUrl(token: string) {
-  const host = typeof window !== 'undefined' ? window.location.host : 'clubmode.ai';
-  return `https://calendar.google.com/calendar/render?cid=${encodeURIComponent(`webcal://${host}/api/captain/calendar/${token}`)}`;
-}
-
 /** One match as a prefilled Google Calendar event (2 hours). */
 function googleEventUrl(m: AvailMatch, teamName: string) {
   const fmt = (d: Date) => d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
@@ -217,26 +211,22 @@ export default function AvailabilityList({
           Calendar on a Mac even for players who live in Google Calendar, and the
           matches never reached the calendar they use. Google gets a one-tap
           subscription to the same feed; the download stays for iPhone/Outlook.
+          12/17/26: the subscription was removed. A Google "cid=" subscription makes
+          the matches read-only (a subscribed calendar has no delete button), so a
+          player couldn't remove a match. Google now gets one editable event per
+          match via the per-match links below.
         */}
         {matches.length > 0 && (
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 16 }}>
-            <a
-              href={googleSubscribeUrl(token)}
-              target="_blank"
-              rel="noopener noreferrer"
-              style={calBtn('#1a73e8', '#ffffff')}
-            >
-              📅 Add all {matches.length} to Google Calendar
-            </a>
             <a href={`/api/captain/calendar/${token}`} style={calBtn('#e2e8f0', '#0f172a')}>
-              Apple / Outlook calendar
+              📅 Add all to Apple / Outlook calendar
             </a>
           </div>
         )}
         {matches.length > 0 && (
           <p style={{ fontSize: 14, color: '#475569', margin: '8px 0 0', lineHeight: 1.45 }}>
-            Use Google if that&apos;s the calendar on your phone. Each match below also has its own
-            &ldquo;Add to Google Calendar&rdquo; link.
+            Use Google Calendar? Tap &ldquo;Add to Google Calendar&rdquo; under each match you&apos;re
+            playing. You can edit or delete them like any other event.
           </p>
         )}
 
