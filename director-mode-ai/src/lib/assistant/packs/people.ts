@@ -607,6 +607,8 @@ async function gameAnswers(input: { game?: string }, ctx: Ctx): Promise<ToolResu
     spots: `${s.filter((x) => x.status === 'in').length} of ${g.spots_needed} filled`,
     waiting_list: s.filter((x) => x.status === 'wait').map(nm),
     no: s.filter((x) => x.status === 'no').map(nm),
+    // Outside the level range, waiting on the host (pf_public_games.sql).
+    asking_to_join: s.filter((x) => x.status === 'asked').map(nm),
     dropped_out: s.filter((x) => x.status === 'left').map(nm),
     emailed: emailed.length,
     emailed_no_reply: emailed.filter((l) => !heard.has(l.person_id)).map((l) => byId.get(l.person_id)?.full_name ?? 'a member'),

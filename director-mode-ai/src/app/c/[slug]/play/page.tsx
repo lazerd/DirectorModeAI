@@ -16,10 +16,11 @@ import { getClubSite } from '@/lib/clubSite/server';
 import { readableOn, tint } from '@/lib/clubSite/theme';
 import { createClient } from '@/lib/supabase/server';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
-import { publicOpenGames, resolvePlayingClub } from '@/lib/partnerFinder/server';
-import { publicLine } from '@/lib/partnerFinder/format';
+import { clubGuestFee, publicOpenGames, resolvePlayingClub } from '@/lib/partnerFinder/server';
+import { publicLine, ratingLabel } from '@/lib/partnerFinder/format';
 import { clubLevelScale } from '@/lib/clubLevels';
 import GamesBoard from '@/components/partnerFinder/GamesBoard';
+import PublicJoin from '@/components/partnerFinder/PublicJoin';
 
 export const dynamic = 'force-dynamic';
 
@@ -74,7 +75,12 @@ export default async function ClubPlayPage({ params }: { params: Promise<{ slug:
     );
   }
 
-  const games = await publicOpenGames(getSupabaseAdmin(), club.id);
+  /*
+   * Only games the host made public. A club game is for members and shows on
+   * their board once they sign in; a private one is invite-only.
+   */
+  const games = (await publicOpenGames(getSupabaseAdmin(), club.id, 'public')).filter((g) => g.spots_left > 0);
+  const { feeCents, cardReady } = await clubGuestFee(getSupabaseAdmin(), club.id);
   // A visitor reads the level the way this club's members do — NTRP at a tennis
   // club, the club's own tier names where it plays by name.
   const levels = await clubLevelScale(getSupabaseAdmin(), club);
@@ -86,7 +92,7 @@ export default async function ClubPlayPage({ params }: { params: Promise<{ slug:
         Club Games
       </h1>
       <p className="mt-3 text-xl" style={{ color: tint(theme.ink, 0.7) }}>
-        Members of {club.name} post games that need players, and members at the right level join in one tap.
+        Members of {club.name} post games that need players. Some are open to everyone: join one below.
       </p>
 
       <div
@@ -95,7 +101,7 @@ export default async function ClubPlayPage({ params }: { params: Promise<{ slug:
       >
         {signedIn ? (
           <p className="text-xl">
-            This board is for members of {club.name}.
+            The club board is for members of {club.name}. Games open to everyone are below.
             {club.phone ? ` To join the club, call ${club.phone}.` : ''}
           </p>
         ) : (
@@ -117,18 +123,21 @@ export default async function ClubPlayPage({ params }: { params: Promise<{ slug:
       </h2>
       {games.length === 0 ? (
         <p className="mt-3" style={{ color: tint(theme.ink, 0.65) }}>
-          No games need players right now.
+          No open games need players right now.
         </p>
       ) : (
         <ul className="mt-4 space-y-3">
           {games.map((g) => (
-            <li
+            <PublicJoin
               key={g.id}
-              className="rounded-2xl border px-5 py-4 text-xl font-semibold"
-              style={{ borderColor: tint(theme.ink, 0.12), background: theme.surface }}
-            >
-              {publicLine(g, g.spots_left, club.timezone, levels)}
-            </li>
+              gameId={g.id}
+              line={publicLine(g, g.spots_left, club.timezone, levels)}
+              rangeLabel={ratingLabel(g.rating_min, g.rating_max, levels)}
+              scale={levels}
+              feeCents={feeCents}
+              canJoin={feeCents === 0 || cardReady}
+              signInHref={`/login?next=${next}`}
+            />
           ))}
         </ul>
       )}

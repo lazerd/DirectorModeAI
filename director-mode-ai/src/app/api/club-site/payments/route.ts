@@ -41,6 +41,8 @@ const patchSchema = z
     payment_note: optionalText(300),
     link_on_programs: z.boolean().optional(),
     link_on_courts: z.boolean().optional(),
+    // CourtConnect: what a non-member pays to join a public game. Null/0 = off.
+    game_guest_fee_cents: z.number().int().min(0).max(50000).nullable().optional(),
   })
   .strict();
 
@@ -163,6 +165,27 @@ export async function PATCH(req: Request) {
   for (const key of Object.keys(body as Record<string, unknown>)) {
     if (!(key in parsed.data)) continue;
     patch[key] = (parsed.data as Record<string, unknown>)[key];
+  }
+
+  /*
+   * A guest fee is only ever charged through the club's own connected Square,
+   * which marks it paid. Saving one without that would tell non-members they
+   * can join and then turn every one of them away, so it is refused here and
+   * the screen says why.
+   */
+  if (typeof patch.game_guest_fee_cents === 'number' && patch.game_guest_fee_cents > 0) {
+    const { data: cur } = await ctx.db
+      .from('club_payments')
+      .select('provider, provider_status')
+      .eq('club_id', ctx.club.id)
+      .maybeSingle();
+    const c = cur as { provider?: string; provider_status?: string } | null;
+    if (!(c?.provider === 'square' && c?.provider_status === 'connected')) {
+      return NextResponse.json(
+        { error: 'Connect Square first. The guest fee is paid by card through your own Square account.' },
+        { status: 400 },
+      );
+    }
   }
 
   const { data, error } = await ctx.db

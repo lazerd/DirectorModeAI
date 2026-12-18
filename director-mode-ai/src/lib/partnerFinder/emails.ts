@@ -21,6 +21,7 @@ import {
   shortDay,
   shortName,
   firstName,
+  money,
 } from './format';
 import type { GameChange } from './format';
 import type { Club, Game, GroupMember } from './server';
@@ -500,5 +501,126 @@ export function championReferralEmail(
     subject: ascii(`Thanks for organizing games at ${club.name}`),
     html: shell(club, esc(title), body),
     sms: ascii(`${club.name}: thanks for organizing ${opts.games} games on Club Games! Know an organizer at another club? Share it: ${url}`),
+  };
+}
+
+/* ------------------------------------------------ requests and guest fees */
+
+/** The stable "pay the guest fee" link: the checkout is made on the club's Square when tapped. */
+export const guestPayUrl = (seatId: string) => `${APP_URL}/pay/game/${seatId}`;
+
+/**
+ * To the host: someone outside the level range wants in. The answer is on the
+ * host's own game page, never a one-click link in the email (mail scanners
+ * follow links).
+ */
+export function requestToHostEmail(
+  g: Game,
+  club: Club,
+  opts: { to: string; asker: string; level: string; isMember: boolean; token: string },
+): GameMessage {
+  const tz = club.timezone;
+  const range = ratingLabel(g.rating_min, g.rating_max, club.levels);
+  const title = `${opts.asker} asked to join your ${headline(g, tz)}`;
+  const who = opts.isMember ? 'a member' : `not a member of ${esc(club.name)}`;
+  const body = `
+    <p style="font-size:18px;line-height:1.5;margin:0 0 16px">${esc(opts.asker)} (${who}) says their level is ${esc(opts.level)}${range ? `. Your game is for ${esc(range)}` : ''}. Do you want them in?</p>
+    ${details(g, club)}
+    <p style="margin:20px 0 0">${button(linkUrl(opts.token), 'Answer on your game page', INK)}</p>`;
+  return {
+    to: opts.to,
+    subject: ascii(title),
+    html: shell(club, esc(title), body),
+    sms: ascii(`${title}. Answer: ${linkUrl(opts.token)}`),
+  };
+}
+
+export type GuestNews =
+  /** Took a spot, nothing to pay. */
+  | 'in'
+  /** Took a spot that is held until they pay the guest fee. */
+  | 'pay'
+  /** Outside the range: the request went to the host. */
+  | 'asked'
+  /** The host said yes. `payCents` > 0 means they still have to pay. */
+  | 'approved'
+  /** The host said no. */
+  | 'refused'
+  /** The guest fee landed. */
+  | 'paid'
+  /** The fee landed after the spot had gone. The club refunds it. */
+  | 'paid_no_seat';
+
+/**
+ * To the player about their own spot: a non-member who found the game on the
+ * club's public page, or a member whose request the host answered. `pageUrl`
+ * is their own page for this game (/play/g/ for an outsider, /play/i/ for a
+ * member).
+ */
+export function guestNewsEmail(
+  g: Game,
+  club: Club,
+  opts: { to: string; name: string; news: GuestNews; pageUrl: string; poster: string; payCents?: number; seatId?: string | null },
+): GameMessage {
+  const tz = club.timezone;
+  const when = `${formatWord(g)} ${shortDay(g.starts_at, tz)} at ${clockLabel(g.starts_at, tz)}`;
+  const fee = opts.payCents ?? 0;
+  const pay = fee > 0 && opts.seatId ? guestPayUrl(opts.seatId) : null;
+  const hi = `Hi ${esc(firstName(opts.name))},`;
+  const copy: Record<GuestNews, { subject: string; title: string; line: string; button?: [string, string] }> = {
+    in: {
+      subject: `You're in: ${when} at ${club.name}`,
+      title: "You're in",
+      line: `${hi} you have a spot in ${esc(opts.poster)}'s game. See you on court.`,
+      button: [opts.pageUrl, 'See the game'],
+    },
+    pay: {
+      subject: `Pay to keep your spot: ${when} at ${club.name}`,
+      title: `Pay the ${money(fee)} guest fee to keep your spot`,
+      line: `${hi} we're holding a spot for you in ${esc(opts.poster)}'s game. It's yours once you pay ${esc(club.name)}'s ${money(fee)} guest fee. If it isn't paid in 30 minutes, the spot opens up again.`,
+      button: pay ? [pay, `Pay ${money(fee)}`] : undefined,
+    },
+    asked: {
+      subject: `We asked ${opts.poster} about ${when}`,
+      title: `We asked ${esc(opts.poster)} if you can join`,
+      line: `${hi} this game is for a different level than the one you gave us, so ${esc(opts.poster)} decides. We'll email you as soon as they answer.`,
+      button: [opts.pageUrl, 'See the game'],
+    },
+    approved: {
+      subject: fee > 0 ? `${opts.poster} said yes. Pay to keep your spot: ${when}` : `${opts.poster} said yes: ${when} at ${club.name}`,
+      title: `${esc(opts.poster)} said yes`,
+      line:
+        fee > 0
+          ? `${hi} you can join. We're holding your spot until you pay ${esc(club.name)}'s ${money(fee)} guest fee. Please pay within 12 hours, or the spot opens up again.`
+          : `${hi} you're in. See you on court.`,
+      button: pay ? [pay, `Pay ${money(fee)}`] : [opts.pageUrl, 'See the game'],
+    },
+    refused: {
+      subject: `Not this time: ${when} at ${club.name}`,
+      title: 'Not this time',
+      line: `${hi} ${esc(opts.poster)} is keeping this game to the level they set, so it's a no this time. Thanks for asking.`,
+    },
+    paid: {
+      subject: `Paid, and you're in: ${when} at ${club.name}`,
+      title: "Paid. You're in",
+      line: `${hi} ${esc(club.name)} has your guest fee and the spot is yours. See you on court.`,
+      button: [opts.pageUrl, 'See the game'],
+    },
+    paid_no_seat: {
+      subject: `About your payment for ${when}`,
+      title: 'The game filled before your payment came through',
+      line: `${hi} your payment reached ${esc(club.name)} after your hold ran out, and the spot had gone. The club will refund you. Questions? Reply to this email.`,
+    },
+  };
+  const c = copy[opts.news];
+  const body = `
+    <p style="font-size:18px;line-height:1.5;margin:0 0 16px">${c.line}</p>
+    ${details(g, club, opts.poster)}
+    ${c.button ? `<p style="margin:20px 0 0">${button(c.button[0], c.button[1])}</p>` : ''}`;
+  return {
+    to: opts.to,
+    subject: ascii(c.subject),
+    html: shell(club, c.title, body),
+    sms: ascii(`${club.name}: ${c.subject}`),
   };
 }

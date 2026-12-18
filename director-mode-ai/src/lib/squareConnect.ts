@@ -25,11 +25,16 @@ import { getSupabaseAdmin } from '@/lib/supabase/admin';
 
 const SQUARE_VERSION = '2025-01-23';
 
-/** Everything a checkout can be for. The prefix is the order's reference_id. */
-export type PayKind = 'program' | 'court';
-const TABLE: Record<PayKind, 'club_program_registrations' | 'court_bookings'> = {
+/**
+ * Everything a checkout can be for. The prefix is the order's reference_id.
+ * 'game' is a CourtConnect guest fee: a non-member's held seat on a public
+ * game (pf_game_players, pf_public_games.sql).
+ */
+export type PayKind = 'program' | 'court' | 'game';
+const TABLE: Record<PayKind, 'club_program_registrations' | 'court_bookings' | 'pf_game_players'> = {
   program: 'club_program_registrations',
   court: 'court_bookings',
+  game: 'pf_game_players',
 };
 
 export const SQUARE_SCOPES = [
@@ -326,6 +331,17 @@ export async function settleClubPayment(
   // Not a class or court checkout — e.g. a tournament entry on the same
   // merchant (Sleepy Hollow is both). Null lets the caller's platform path run.
   if (!TABLE[kind] || !id) return null;
+
+  /*
+   * A CourtConnect guest fee does more than flip a flag: the held seat becomes
+   * theirs (or, if the hold ran out and the game filled, the club owes a
+   * refund), and the group hears who's coming. Scoped to this club inside
+   * pf_seat_paid, same as below.
+   */
+  if (kind === 'game') {
+    const { afterGuestPaid } = await import('@/lib/partnerFinder/actions');
+    return afterGuestPaid(db, id, clubId, payment.order_id ?? null);
+  }
 
   // Scoped to the club the money went to, so a reference_id can't mark another
   // club's booking paid.

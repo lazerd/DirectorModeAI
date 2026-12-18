@@ -26,6 +26,8 @@ type Payments = {
   provider: 'none' | 'square' | 'stripe';
   provider_status: string;
   provider_business_name?: string | null;
+  /** CourtConnect: what a non-member pays to join a public game. Null/0 = off. */
+  game_guest_fee_cents?: number | null;
 };
 
 /** What Square's round trip came back with (?square=… on this page). */
@@ -287,6 +289,14 @@ export default function PaymentSettings() {
         </div>
       </section>
 
+      {/* ------------------------------------- CourtConnect guest fee */}
+      <GuestFee
+        cents={payments.game_guest_fee_cents ?? null}
+        squareConnected={payments.provider === 'square' && payments.provider_status === 'connected'}
+        busy={busy}
+        onSave={(c) => save({ game_guest_fee_cents: c })}
+      />
+
       {/* -------------------------------------------------- the processor slot */}
       <section>
         <h2 className="font-display text-xl text-white">Card payments inside ClubMode</h2>
@@ -371,5 +381,77 @@ export default function PaymentSettings() {
         </Link>
       </div>
     </div>
+  );
+}
+
+/**
+ * The guest fee for public games. Members host games on the club board, and a
+ * host can make one public; a non-member who joins one pays this to the club.
+ * It only works with the club's own Square connected (that is what takes the
+ * card and marks it paid), so until then the box is shown but explains why it
+ * can't be turned on.
+ */
+function GuestFee({
+  cents,
+  squareConnected,
+  busy,
+  onSave,
+}: {
+  cents: number | null;
+  squareConnected: boolean;
+  busy: boolean;
+  onSave: (cents: number | null) => void;
+}) {
+  const on = (cents ?? 0) > 0;
+  const [text, setText] = useState(on ? String((cents ?? 0) / 100) : '');
+  const [bad, setBad] = useState<string | null>(null);
+  const field =
+    'w-28 rounded-lg border border-white/10 bg-[#001820] px-3 py-2 text-sm focus:border-[#D3FB52]/50 focus:outline-none';
+
+  function commit() {
+    const t = text.trim().replace(/^\$/, '');
+    if (t === '' || Number(t) === 0) {
+      setBad(null);
+      if (on) onSave(null);
+      return;
+    }
+    const n = Number(t);
+    if (!Number.isFinite(n) || n < 0 || n > 500) return setBad('Enter an amount between $1 and $500, or leave it blank for no fee.');
+    setBad(null);
+    const c = Math.round(n * 100);
+    if (c !== cents) onSave(c);
+  }
+
+  return (
+    <section>
+      <h2 className="font-display text-xl text-white">Guest fee for public games</h2>
+      <p className="mt-1 text-sm text-white/50">
+        When a member makes their game public, people who aren&rsquo;t members can find it on your
+        club&rsquo;s page and join. They pay this fee to the club before the spot is theirs. Members
+        always play free. Leave it blank for no fee.
+      </p>
+      <div className="mt-4 flex items-center gap-3">
+        <span className="text-white/60">$</span>
+        <input
+          inputMode="decimal"
+          value={text}
+          disabled={busy || (!squareConnected && !on)}
+          onChange={(e) => setText(e.target.value)}
+          onBlur={commit}
+          placeholder="10"
+          aria-label="Guest fee in dollars"
+          style={{ color: '#ffffff' }}
+          className={field}
+        />
+        <span className="text-sm text-white/50">{on ? 'per guest, per game' : 'No fee'}</span>
+      </div>
+      {bad && <p className="mt-2 text-sm text-red-300">{bad}</p>}
+      {!squareConnected && (
+        <p className="mt-3 text-sm text-amber-200/80">
+          Connect Square below to charge a guest fee. The fee is paid by card and goes straight to
+          your Square account.
+        </p>
+      )}
+    </section>
   );
 }

@@ -1,5 +1,14 @@
 import { describe, it, expect } from 'vitest';
-import { addressedTo, championReferralEmail, gameChangedEmail, gameFullEmail, inviteEmail, removedByHostEmail } from './emails';
+import {
+  addressedTo,
+  championReferralEmail,
+  gameChangedEmail,
+  gameFullEmail,
+  guestNewsEmail,
+  inviteEmail,
+  removedByHostEmail,
+  requestToHostEmail,
+} from './emails';
 import { sharedInboxes } from './format';
 import { TENNIS_SCALE } from '@/lib/levels';
 import type { Club, Game, GroupMember } from './server';
@@ -37,6 +46,7 @@ const game: Game = {
   cancelled_at: null,
   reminder_sent_at: null,
   nudged_at: null,
+  visibility: 'club',
   created_at: '2026-09-21T18:17:37.676Z',
 };
 
@@ -222,5 +232,53 @@ describe('championReferralEmail', () => {
   it('keeps the subject ASCII', () => {
     expect(m.subject).toBe('Thanks for organizing games at Sleepy Hollow Swim & Tennis Club');
     expect(/^[ -~]*$/.test(m.subject)).toBe(true);
+  });
+});
+
+describe('public games: requests and the guest fee', () => {
+  const open: Game = { ...game, status: 'open', visibility: 'public', rating_min: 4, rating_max: 4.5 };
+
+  it('tells the host who asked, at what level, against their range, and sends them to their page', () => {
+    const mail = requestToHostEmail(open, club, { to: 'walden@example.com', asker: 'Pat Lee', level: '3.5', isMember: false, token: 'tok-host' });
+    expect(mail.subject).toBe('Pat Lee asked to join your Tue 1:00pm doubles');
+    expect(mail.html).toContain('says their level is 3.5. Your game is for 4.0–4.5');
+    expect(mail.html).toContain('not a member of Sleepy Hollow');
+    expect(mail.html).toContain('/play/i/tok-host');
+  });
+
+  it('a held spot points at the pay link for the seat and says the hold', () => {
+    const mail = guestNewsEmail(open, club, {
+      to: 'pat@example.com',
+      name: 'Pat Lee',
+      news: 'pay',
+      pageUrl: 'https://x/play/g/t1',
+      poster: 'Walden B.',
+      payCents: 1000,
+      seatId: 'seat-9',
+    });
+    expect(mail.subject).toContain('Pay to keep your spot');
+    expect(mail.html).toContain('/pay/game/seat-9');
+    expect(mail.html).toContain('$10 guest fee');
+    expect(mail.html).toContain('30 minutes');
+  });
+
+  it('a yes with nothing owed is just "you\'re in", with no pay link', () => {
+    const mail = guestNewsEmail(open, club, { to: 'm@example.com', name: 'Mo', news: 'approved', pageUrl: 'https://x/play/i/t2', poster: 'Walden B.' });
+    expect(mail.html).toContain("you're in");
+    expect(mail.html).not.toContain('/pay/game/');
+    expect(mail.html).toContain('/play/i/t2');
+  });
+
+  it('a no has no button and no blame', () => {
+    const mail = guestNewsEmail(open, club, { to: 'm@example.com', name: 'Mo', news: 'refused', pageUrl: 'https://x/play/i/t2', poster: 'Walden B.' });
+    expect(mail.subject.startsWith('Not this time')).toBe(true);
+    expect(mail.html).not.toContain('<a href');
+  });
+
+  it('subjects stay ASCII', () => {
+    for (const news of ['in', 'pay', 'asked', 'approved', 'refused', 'paid', 'paid_no_seat'] as const) {
+      const m = guestNewsEmail(open, club, { to: 'a@b.co', name: 'A', news, pageUrl: 'u', poster: 'Walden B.', payCents: 1250, seatId: 's' });
+      expect(/^[\x20-\x7e]*$/.test(m.subject)).toBe(true);
+    }
   });
 });

@@ -25,7 +25,11 @@ import {
   ratingLabel,
   shareText,
   courtLabel,
+  VISIBILITIES,
+  visibilityChoice,
+  visibilityHint,
   type GameFormat,
+  type Visibility,
 } from '@/lib/partnerFinder/format';
 import { levelOptions, levelValue, optionLine, type LevelScale } from '@/lib/levels';
 import { duprOf, personLevel, usesDupr } from '@/lib/levels/dupr';
@@ -249,7 +253,7 @@ function GameCard({
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
 
-  async function act(action: 'join' | 'leave' | 'cancel') {
+  async function act(action: 'join' | 'leave' | 'cancel' | 'ask') {
     setBusy(true);
     const r = await postJson<{ ok: boolean; result: string; message: string }>(`/api/play/games/${g.id}`, { action });
     setBusy(false);
@@ -265,6 +269,8 @@ function GameCard({
     g.ratingFact || 'Any level',
     g.duration,
     g.court || 'Court to be decided',
+    // Club games are the usual kind and need no label.
+    ...(g.visibility === 'public' ? ['Open to everyone'] : g.visibility === 'private' ? ['Invite only'] : []),
   ];
 
   return (
@@ -296,6 +302,12 @@ function GameCard({
             </div>
           )}
         </div>
+      )}
+
+      {g.isMine && g.requests > 0 && (
+        <p className="mt-3 rounded-2xl bg-amber-50 px-4 py-3 font-semibold text-amber-900">
+          {g.requests === 1 ? '1 person is' : `${g.requests} people are`} asking to join. Open your game to answer.
+        </p>
       )}
 
       {g.isMine && g.answers && g.answers.emailed > 0 && (
@@ -369,12 +381,24 @@ function GameCard({
           <button onClick={() => act('join')} disabled={busy} className={`${primaryBtn} w-full sm:w-auto sm:min-w-[200px]`}>
             {busy ? 'One moment…' : g.status === 'full' ? 'Put me in line' : "I'm in"}
           </button>
+        ) : !g.wrongGender && myLevelKnown && g.myRequest === 'asked' ? (
+          <p className="rounded-2xl bg-slate-50 px-4 py-3 text-slate-700">
+            You asked to join. We&rsquo;ll email you when the host answers.
+          </p>
+        ) : !g.wrongGender && myLevelKnown && g.myRequest === 'refused' ? (
+          <p className="rounded-2xl bg-slate-50 px-4 py-3 text-slate-700">The host said not this time.</p>
+        ) : !g.wrongGender && myLevelKnown ? (
+          /* Outside the range: no spot straight away, but the host can say yes. */
+          <div className="space-y-2">
+            <p className="text-slate-700">This game is for {g.rating} players.</p>
+            <button onClick={() => act('ask')} disabled={busy} className={`${secondaryBtn} w-full sm:w-auto`}>
+              {busy ? 'One moment…' : 'Ask to join'}
+            </button>
+          </div>
         ) : (
           <p className="rounded-2xl bg-slate-50 px-4 py-3 text-slate-700">
             {g.wrongGender
               ? `This game is for ${g.gender === 'male' ? 'men' : 'women'}.`
-              : myLevelKnown
-              ? `This game is for ${g.rating} players.`
               : 'Pick your level at the top of this page to join this game.'}
           </p>
         )}
@@ -504,6 +528,7 @@ function PostForm({
   const list = lists.find((l) => l.id === listId) ?? null;
   const [court, setCourt] = useState('');
   const [note, setNote] = useState('');
+  const [visibility, setVisibility] = useState<Visibility>('club');
   const [myLevel, setMyLevel] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -530,6 +555,7 @@ function PostForm({
       rating_max: anyLevel ? null : max,
       include_unrated: anyLevel ? true : includeUnrated,
       list_id: list?.id ?? null,
+      visibility,
       court,
       note,
       my_ntrp: my == null ? myLevel : undefined,
@@ -678,7 +704,7 @@ function PostForm({
       )}
 
       {!list && (
-      <Field label="What level?" hint="We only email members whose level fits.">
+      <Field label="What level?" hint="We only email members whose level fits. Anyone else can ask, and you decide.">
         <Choice
           options={[
             { value: 'any', label: 'Any level' },
@@ -727,6 +753,14 @@ function PostForm({
         </Field>
       )}
 
+      <Field label="Who can find this game?" hint={visibilityHint(visibility, board.club.name, board.guestFeeCents)}>
+        <Choice
+          options={VISIBILITIES.map((v) => ({ value: v, label: visibilityChoice(v, board.club.name) }))}
+          value={visibility}
+          onChange={setVisibility}
+        />
+      </Field>
+
       <Field label="Court" hint="Leave blank if it's not decided yet.">
         <input value={court} onChange={(e) => setCourt(e.target.value)} maxLength={60} placeholder="Court to be decided" className={selectCls} />
       </Field>
@@ -743,7 +777,7 @@ function PostForm({
       </Field>
 
       <div className="rounded-2xl bg-slate-50 p-4">
-        <p className="text-base text-slate-600">Members will see:</p>
+        <p className="text-base text-slate-600">{visibility === 'public' ? 'People will see:' : 'Members will see:'}</p>
         <p className="mt-1 text-xl font-bold">{preview}</p>
       </div>
 

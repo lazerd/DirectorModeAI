@@ -16,7 +16,7 @@ import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { normalizeTimeZone } from '@/lib/captain/clubTime';
 import { pickPrimaryClub, type Membership } from '@/lib/clubRoles';
 import { clubLevelScale } from '@/lib/clubLevels';
-import { levelFact, type LevelScale } from '@/lib/levels';
+import { levelFact, levelValue, type LevelScale } from '@/lib/levels';
 import {
   FORMAT_LABEL,
   isFormat,
@@ -28,6 +28,7 @@ import {
   longDay,
   durationLabel,
   type GameStatus,
+  type Visibility,
 } from './format';
 
 export type Db = ReturnType<typeof getSupabaseAdmin>;
@@ -58,6 +59,8 @@ export type Game = {
   reminder_sent_at: string | null;
   /** The host's one re-send to everyone who never answered (pf_host_remove.sql). */
   nudged_at: string | null;
+  /** Who can find it: 'private' | 'club' | 'public' (pf_public_games.sql). */
+  visibility: Visibility;
   created_at: string;
 };
 
@@ -112,7 +115,7 @@ export type RosterRow = {
 };
 
 export const GAME_COLS =
-  'id, club_id, posted_by, starts_at, duration_min, format, spots_needed, rating_min, rating_max, include_unrated, court, note, gender, sport, list_id, status, notified_count, filled_at, cancelled_at, reminder_sent_at, nudged_at, created_at';
+  'id, club_id, posted_by, starts_at, duration_min, format, spots_needed, rating_min, rating_max, include_unrated, court, note, gender, sport, list_id, status, notified_count, filled_at, cancelled_at, reminder_sent_at, nudged_at, visibility, created_at';
 
 const num = (v: unknown) => (v == null ? null : Number(v));
 
@@ -122,6 +125,8 @@ function toGame(row: Record<string, unknown>): Game {
     rating_min: num(row.rating_min),
     rating_max: num(row.rating_max),
     spots_needed: Number(row.spots_needed),
+    // Before pf_public_games.sql every game was on the club board.
+    visibility: (row.visibility as Visibility | undefined) ?? 'club',
   };
 }
 
@@ -329,18 +334,24 @@ export type GroupMember = {
   guestToken?: string | null;
   /** The pf_game_players row, for the host's Remove. Null for the poster, who has no seat. */
   seatId?: string | null;
+  /**
+   * A non-member holding a spot on a public game while they pay the guest fee.
+   * The seat counts (nobody else can take it) but the group isn't told about
+   * them until the money lands.
+   */
+  paying?: boolean;
 };
 
 /** The poster plus everyone currently in, poster first. */
 export async function gameGroup(db: Db, game: Game, roster?: RosterRow[]): Promise<GroupMember[]> {
   const { data } = await db
     .from('pf_game_players')
-    .select('id, person_id, guest_name, guest_contact_id, joined_at')
+    .select('id, person_id, guest_name, guest_contact_id, payment_status, joined_at')
     .eq('game_id', game.id)
     .eq('status', 'in')
     .order('joined_at');
   const rows =
-    (data as { id: string; person_id: string | null; guest_name: string | null; guest_contact_id: string | null }[] | null) ?? [];
+    (data as { id: string; person_id: string | null; guest_name: string | null; guest_contact_id: string | null; payment_status: string | null }[] | null) ?? [];
   // Invited friends: their seat leads back to their link and the poster's contact.
   const invitedSeats = rows.filter((r) => !r.person_id && r.guest_contact_id).map((r) => r.id);
   const { data: glinks } = invitedSeats.length
@@ -388,6 +399,7 @@ export async function gameGroup(db: Db, game: Game, roster?: RosterRow[]): Promi
         isGuest: true,
         guestToken: guestBySeat.get(row.id)?.token ?? null,
         seatId: row.id,
+        paying: row.payment_status === 'pending',
       });
       continue;
     }
@@ -441,6 +453,11 @@ export type BoardGame = {
   fitsMe: boolean;
   /** The level is fine but the game is for the other gender. */
   wrongGender: boolean;
+  visibility: Visibility;
+  /** Where my request to join stands, when my level is outside the range. */
+  myRequest: 'asked' | 'refused' | null;
+  /** On the poster's own games: how many people are waiting for an answer. */
+  requests: number;
 };
 
 export type Board = {
@@ -466,7 +483,69 @@ export type Board = {
   postsLeftToday: number;
   /** The club's player lists a poster can send a game to ("Pickleball Players"). */
   lists: PlayerList[];
+  /** What a non-member pays to join a public game here, in cents. 0 = no fee. */
+  guestFeeCents: number;
 };
+
+/**
+ * The club's guest fee for public games, and whether it can actually be taken:
+ * a fee is only charged through the club's own connected Square.
+ */
+export async function clubGuestFee(db: Db, clubId: string): Promise<{ feeCents: number; cardReady: boolean }> {
+  const { data } = await db
+    .from('club_payments')
+    .select('game_guest_fee_cents, provider, provider_status')
+    .eq('club_id', clubId)
+    .maybeSingle();
+  const row = data as { game_guest_fee_cents: number | null; provider: string; provider_status: string } | null;
+  return {
+    feeCents: Math.max(Number(row?.game_guest_fee_cents ?? 0) || 0, 0),
+    cardReady: row?.provider === 'square' && row?.provider_status === 'connected',
+  };
+}
+
+/**
+ * Give back held seats whose time to pay ran out (pf_release_unpaid). Runs
+ * before anything counts spots; a failure here must never break a page.
+ */
+export async function releaseUnpaid(db: Db, opts: { gameId?: string; clubId?: string }): Promise<void> {
+  try {
+    await db.rpc('pf_release_unpaid', { p_game: opts.gameId ?? null, p_club: opts.clubId ?? null });
+  } catch {
+    /* best effort */
+  }
+}
+
+export type GameRequest = {
+  seatId: string;
+  name: string;
+  /** What they told us their level is. */
+  level: string;
+  isMember: boolean;
+};
+
+/** Who is asking to join this game, oldest first. Only ever loaded for the host. */
+export async function gameRequests(db: Db, game: Game, club: Club, roster?: RosterRow[]): Promise<GameRequest[]> {
+  const { data } = await db
+    .from('pf_game_players')
+    .select('id, person_id, guest_name, self_level, joined_at')
+    .eq('game_id', game.id)
+    .eq('status', 'asked')
+    .order('joined_at');
+  const rows = (data as { id: string; person_id: string | null; guest_name: string | null; self_level: number | null }[] | null) ?? [];
+  if (!rows.length) return [];
+  const people = roster ?? (await clubRoster(db, club.id));
+  return rows.map((r) => {
+    const member = r.person_id ? people.find((p) => p.person_id === r.person_id) : null;
+    const lvl = r.self_level ?? member?.ntrp ?? null;
+    return {
+      seatId: r.id,
+      name: r.person_id ? member?.full_name || 'A member' : r.guest_name || 'A guest',
+      level: lvl == null ? 'Level not given' : levelValue(club.levels, lvl),
+      isMember: !!r.person_id,
+    };
+  });
+}
 
 export type PlayerList = { id: string; name: string; sport: string | null; count: number };
 
@@ -489,6 +568,8 @@ export async function loadBoard(db: Db, club: Club, userId: string, dailyLimit: 
    * PlayerVault row rather than the login, so the session has to be resolved
    * to one before anything else is read.
    */
+  // Seats held for a guest fee that never came are given back before counting.
+  await releaseUnpaid(db, { clubId: club.id });
   const me = await memberRow(db, club.id, userId);
   const myPersonId = me?.person_id ?? null;
   const myGender = await personGender(db, myPersonId);
@@ -518,11 +599,11 @@ export async function loadBoard(db: Db, club: Club, userId: string, dailyLimit: 
       myPersonId
         ? db
             .from('pf_game_players')
-            .select('game_id')
+            .select('game_id, status')
             .eq('club_id', club.id)
             .eq('person_id', myPersonId)
-            .eq('status', 'in')
-        : Promise.resolve({ data: [] as { game_id: string }[] }),
+            .in('status', ['in', 'asked', 'refused'])
+        : Promise.resolve({ data: [] as { game_id: string; status: string }[] }),
       db
         .from('pf_games')
         .select('id', { count: 'exact', head: true })
@@ -531,7 +612,20 @@ export async function loadBoard(db: Db, club: Club, userId: string, dailyLimit: 
         .gt('created_at', new Date(Date.now() - 864e5).toISOString()),
     ]);
 
-  const inIds = ((inRows as { game_id: string }[] | null) ?? []).map((r) => r.game_id);
+  const myRows = (inRows as { game_id: string; status: string }[] | null) ?? [];
+  const inIds = myRows.filter((r) => r.status === 'in').map((r) => r.game_id);
+  const myRequests = new Map(
+    myRows.filter((r) => r.status === 'asked' || r.status === 'refused').map((r) => [r.game_id, r.status as 'asked' | 'refused']),
+  );
+  /*
+   * A private game is only on the board for the people it was sent to: the
+   * members we emailed have a link for it (pf_links). Everyone else at the club
+   * never sees it.
+   */
+  const { data: invitedRows } = myPersonId
+    ? await db.from('pf_links').select('game_id').eq('club_id', club.id).eq('person_id', myPersonId)
+    : { data: [] };
+  const invited = new Set(((invitedRows as { game_id: string }[] | null) ?? []).map((r) => r.game_id));
   const { data: joinedRows } = inIds.length
     ? await db
         .from('pf_games')
@@ -576,6 +670,7 @@ export async function loadBoard(db: Db, club: Club, userId: string, dailyLimit: 
 
   // Answers for the poster's own games: no, in line, and emailed-but-silent.
   const mineIds = [...all.values()].filter((g) => g.posted_by === userId).map((g) => g.id);
+  const asking = new Map<string, number>();
   const answersBy = new Map<string, { no: string[]; waiting: string[]; noReply: string[]; emailed: number }>();
   if (mineIds.length) {
     const [{ data: ans }, { data: links }] = await Promise.all([
@@ -591,6 +686,8 @@ export async function loadBoard(db: Db, club: Club, userId: string, dailyLimit: 
       if (a.status === 'no') answersBy.get(a.game_id)!.no.push(name);
       if (a.status === 'wait') answersBy.get(a.game_id)!.waiting.push(name);
     }
+    const { data: asks } = await db.from('pf_game_players').select('game_id').in('game_id', mineIds).eq('status', 'asked');
+    for (const a of (asks as { game_id: string }[] | null) ?? []) asking.set(a.game_id, (asking.get(a.game_id) ?? 0) + 1);
     for (const l of (links as { game_id: string; person_id: string }[] | null) ?? []) {
       const row = answersBy.get(l.game_id)!;
       row.emailed += 1;
@@ -627,6 +724,9 @@ export async function loadBoard(db: Db, club: Club, userId: string, dailyLimit: 
       answers: isMine ? answersBy.get(g.id) ?? null : null,
       fitsMe: levelFits(g, myNtrp) && genderFits(g, myGender),
       wrongGender: !genderFits(g, myGender),
+      visibility: g.visibility,
+      myRequest: myRequests.get(g.id) ?? null,
+      requests: isMine ? asking.get(g.id) ?? 0 : 0,
     };
   };
 
@@ -648,6 +748,7 @@ export async function loadBoard(db: Db, club: Club, userId: string, dailyLimit: 
     open: games
       // Seats are people and posted_by is an account: compare each to its own kind.
       .filter((g) => g.status === 'open' && g.posted_by !== userId && !(myPersonId && (playersByGame.get(g.id) ?? []).includes(myPersonId)))
+      .filter((g) => g.visibility !== 'private' || invited.has(g.id))
       .sort((a, b) => a.starts_at.localeCompare(b.starts_at))
       .map(view),
     mine: games
@@ -660,6 +761,7 @@ export async function loadBoard(db: Db, club: Club, userId: string, dailyLimit: 
       .map(view),
     postsLeftToday: Math.max(dailyLimit - (recent ?? 0), 0),
     lists: await clubLists(db, club.id),
+    guestFeeCents: (await clubGuestFee(db, club.id)).feeCents,
   };
 }
 
@@ -667,16 +769,32 @@ export async function loadBoard(db: Db, club: Club, userId: string, dailyLimit: 
  * What a signed-out visitor to the club site may see: when, what, how many,
  * what level. No names, no note, no court.
  */
-export async function publicOpenGames(db: Db, clubId: string) {
-  const { data } = await db
+export async function publicOpenGames(db: Db, clubId: string, scope: 'members' | 'public' = 'members') {
+  await releaseUnpaid(db, { clubId });
+  /*
+   * 'members' is the clubhouse's "games looking for players": the club board's
+   * games, never a private one. 'public' is a page anyone can open: only games
+   * the host made public.
+   */
+  let q = db
     .from('pf_games')
-    .select('id, starts_at, format, spots_needed, rating_min, rating_max')
+    .select('id, starts_at, format, spots_needed, rating_min, rating_max, gender, sport')
     .eq('club_id', clubId)
     .eq('status', 'open')
-    .gt('starts_at', new Date().toISOString())
-    .order('starts_at')
-    .limit(20);
-  const games = (data as { id: string; starts_at: string; format: string; spots_needed: number; rating_min: number | null; rating_max: number | null }[] | null) ?? [];
+    .gt('starts_at', new Date().toISOString());
+  q = scope === 'public' ? q.eq('visibility', 'public') : q.in('visibility', ['club', 'public']);
+  const { data } = await q.order('starts_at').limit(20);
+  const games =
+    (data as {
+      id: string;
+      starts_at: string;
+      format: string;
+      spots_needed: number;
+      rating_min: number | null;
+      rating_max: number | null;
+      gender: string | null;
+      sport: string | null;
+    }[] | null) ?? [];
   if (!games.length) return [];
   const { data: players } = await db
     .from('pf_game_players')
@@ -697,7 +815,7 @@ export type GuestLink = {
   club_id: string;
   contact_id: string;
   /** 'left' = they dropped out; 'removed' = the host took them off (pf_guest_removed_by_host.sql). */
-  status: 'invited' | 'in' | 'no' | 'left' | 'removed';
+  status: 'invited' | 'in' | 'no' | 'left' | 'removed' | 'asked' | 'refused';
   emailed_at: string | null;
   name: string;
   email: string;

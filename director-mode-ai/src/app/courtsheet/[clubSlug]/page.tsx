@@ -43,7 +43,8 @@ export default async function PublicCourtSheetPage({ params, searchParams }: Pag
     db.from('club_site').select('club_id').eq('club_id', club.id).maybeSingle(),
     // For the CourtConnect card: how many games need players. A count only —
     // nothing that identifies a member.
-    publicOpenGames(db, club.id).catch(() => []),
+    // Public page: only games the host made public.
+    publicOpenGames(db, club.id, 'public').catch(() => []),
   ]);
 
   return (

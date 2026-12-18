@@ -24,11 +24,13 @@ import {
   loadClub,
   loadGame,
   memberRow,
+  gameRequests,
   GAME_COLS,
   type Club,
   type Db,
   type Game,
   gameGuestLinks,
+  guestLinkByToken,
   type RosterRow,
 } from './server';
 import {
@@ -47,6 +49,9 @@ import {
   someoneJoinedEmail,
   spotOpenedEmail,
   waitlistSpotEmail,
+  requestToHostEmail,
+  guestNewsEmail,
+  type GuestNews,
   type GameMessage,
 } from './emails';
 
@@ -239,8 +244,9 @@ async function sendToGroup(
       ),
     );
   // A friend the poster invited gets the same news, pointed at their own page.
+  // Not one who is still paying the guest fee: the spot isn't theirs yet.
   for (const m of group) {
-    if (m.isGuest && m.email && m.guestToken) {
+    if (m.isGuest && m.email && m.guestToken && !m.paying) {
       messages.push(forGuest(build({ to: m.email, name: m.name, token: m.guestToken, isPoster: false, group }), m.guestToken));
     }
   }
@@ -770,4 +776,88 @@ export async function afterEdit(
         ),
     );
   }
+}
+
+/* ------------------------------------------------ requests and guest fees */
+
+/** The host hears that someone outside the range asked to join. */
+export async function notifyRequest(db: Db, gameId: string, seatId: string): Promise<void> {
+  const game = await loadGame(db, gameId);
+  const club = game ? await loadClub(db, game.club_id) : null;
+  if (!game || !club) return;
+  const roster = await clubRoster(db, club.id);
+  const poster = roster.find((r) => r.user_id === game.posted_by);
+  if (!poster?.email) return;
+  const asks = await gameRequests(db, game, club, roster);
+  const ask = asks.find((a) => a.seatId === seatId);
+  if (!ask) return;
+  const token = (await ensureLinks(db, game, [poster.person_id])).get(poster.person_id);
+  if (!token) return;
+  await deliver(club, [
+    addressedTo(
+      requestToHostEmail(game, club, { to: poster.email, asker: ask.name, level: ask.level, isMember: ask.isMember, token }),
+      poster.full_name,
+      sharedInboxes(roster).has(inbox(poster.email)),
+    ),
+  ]);
+}
+
+/**
+ * Tell one player where their spot stands: a non-member who joined from the
+ * public page (by their guest link), or a member whose request was answered.
+ * Replies go to the host, who is the person they're playing with.
+ */
+export async function notifyPlayer(
+  db: Db,
+  gameId: string,
+  who: { personId: string } | { guestToken: string } | { seatId: string },
+  news: GuestNews,
+  payCents = 0,
+): Promise<void> {
+  const game = await loadGame(db, gameId);
+  const club = game ? await loadClub(db, game.club_id) : null;
+  if (!game || !club) return;
+  const roster = await clubRoster(db, club.id);
+  const poster = roster.find((r) => r.user_id === game.posted_by);
+  const posterShort = shortName(poster?.full_name);
+
+  let to: string | null = null;
+  let name = '';
+  let pageUrl = '';
+  let seatId: string | null = null;
+
+  if ('seatId' in who) {
+    const { data } = await db.from('pf_game_players').select('id, person_id').eq('id', who.seatId).maybeSingle();
+    const seat = data as { id: string; person_id: string | null } | null;
+    if (!seat) return;
+    if (seat.person_id) return notifyPlayer(db, gameId, { personId: seat.person_id }, news, payCents);
+    const { data: gl } = await db.from('pf_guest_links').select('token').eq('seat_id', seat.id).maybeSingle();
+    const t = (gl as { token: string } | null)?.token;
+    if (!t) return;
+    return notifyPlayer(db, gameId, { guestToken: t }, news, payCents);
+  }
+  if ('guestToken' in who) {
+    const link = await guestLinkByToken(db, who.guestToken);
+    if (!link) return;
+    to = link.email;
+    name = link.name;
+    pageUrl = guestUrl(link.token);
+    const { data } = await db.from('pf_guest_links').select('seat_id').eq('token', link.token).maybeSingle();
+    seatId = (data as { seat_id: string | null } | null)?.seat_id ?? null;
+  } else {
+    const me = roster.find((r) => r.person_id === who.personId);
+    if (!me?.email) return;
+    to = me.email;
+    name = me.full_name || '';
+    const token = (await ensureLinks(db, game, [me.person_id])).get(me.person_id);
+    if (!token) return;
+    pageUrl = linkUrl(token);
+  }
+  if (!to) return;
+  await deliver(
+    club,
+    [guestNewsEmail(game, club, { to, name, news, pageUrl, poster: posterShort, payCents, seatId })],
+    // Money questions go to the club; everything else to the person they're playing with.
+    news === 'paid' || news === 'paid_no_seat' ? null : poster?.email,
+  );
 }

@@ -274,3 +274,42 @@ export function editFormValues(g: GameEdit, tz: string) {
     spots: g.spots_needed,
   };
 }
+
+/* ------------------------------------------- who can find it, and the fee */
+
+/**
+ * Who can find a game (pf_public_games.sql).
+ *   private — only the people the host invites
+ *   club    — every member, on the club board (what every game did before)
+ *   public  — also on the club's public page, where a non-member can join
+ */
+export const VISIBILITIES = ['private', 'club', 'public'] as const;
+export type Visibility = (typeof VISIBILITIES)[number];
+
+export function isVisibility(v: unknown): v is Visibility {
+  return typeof v === 'string' && (VISIBILITIES as readonly string[]).includes(v);
+}
+
+/** The choice on the post form, in the poster's words. */
+export function visibilityChoice(v: Visibility, clubName: string): string {
+  if (v === 'private') return 'Only people I invite';
+  if (v === 'club') return `Members of ${clubName}`;
+  return 'Anyone';
+}
+
+/** "$10", "$12.50". */
+export function money(cents: number): string {
+  return cents % 100 === 0 ? `$${cents / 100}` : `$${(cents / 100).toFixed(2)}`;
+}
+
+/**
+ * One plain line under the visibility choice, so the poster knows what each
+ * one does before they pick it.
+ */
+export function visibilityHint(v: Visibility, clubName: string, feeCents: number): string {
+  if (v === 'private') return "It won't show on the club board. Only the people we email and the friends you invite can join.";
+  if (v === 'club') return `Every member of ${clubName} can see it on the club board.`;
+  return feeCents > 0
+    ? `It also shows on ${clubName}'s public page. Non-members pay the club's ${money(feeCents)} guest fee to join. Members play free.`
+    : `It also shows on ${clubName}'s public page, so non-members can join too.`;
+}

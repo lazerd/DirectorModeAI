@@ -7,7 +7,7 @@ import { getSupabaseAdmin } from '@/lib/supabase/admin';
 
 export const dynamic = 'force-dynamic';
 
-const TABLE = { program: 'club_program_registrations', court: 'court_bookings' } as const;
+const TABLE = { program: 'club_program_registrations', court: 'court_bookings', game: 'pf_game_players' } as const;
 
 export default async function PayDone({
   params,
@@ -20,16 +20,20 @@ export default async function PayDone({
   const { s } = await searchParams;
   const table = TABLE[kind as keyof typeof TABLE];
   const { data } = table
-    ? await getSupabaseAdmin().from(table).select('payment_status, cc_clubs(name)').eq('id', id).maybeSingle()
+    ? await getSupabaseAdmin().from(table).select('payment_status, status, cc_clubs(name)').eq('id', id).maybeSingle()
     : { data: null };
-  const row = data as { payment_status: string; cc_clubs: { name: string } | null } | null;
+  const row = data as { payment_status: string; status: string | null; cc_clubs: { name: string } | null } | null;
   const club = row?.cc_clubs?.name ?? 'the club';
 
   const [title, body] =
-    row?.payment_status === 'paid' || s === 'paid'
-      ? ['Paid — thank you', `${club} has your payment. Nothing else to do.`]
+    kind === 'game' && row?.payment_status === 'paid' && row.status !== 'in'
+      ? ['Paid, but the spot had gone', `Your payment reached ${club} after your hold ran out. The club will refund you.`]
+      : row?.payment_status === 'paid' || s === 'paid'
+      ? ['Paid — thank you', kind === 'game' ? `${club} has your guest fee, and the spot is yours. We've emailed you the details.` : `${club} has your payment. Nothing else to do.`]
       : s === 'cancelled'
-        ? ['This was cancelled', `There's nothing to pay. Questions? Contact ${club}.`]
+        ? kind === 'game'
+          ? ['This spot is no longer held', `Your time to pay ran out or the game was called off, so there's nothing to pay. Questions? Contact ${club}.`]
+          : ['This was cancelled', `There's nothing to pay. Questions? Contact ${club}.`]
         : s === 'free'
           ? ['Nothing to pay', 'This one is free.']
           : s === 'notfound' || !row

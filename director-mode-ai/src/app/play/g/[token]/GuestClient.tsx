@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { DetailRows, Notice, PeopleList, dangerBtn, postJson, primaryBtn, secondaryBtn } from '@/components/partnerFinder/ui';
-import { needsLabel } from '@/lib/partnerFinder/format';
+import { money, needsLabel } from '@/lib/partnerFinder/format';
 
 type Props = {
   token: string;
@@ -19,10 +19,18 @@ type Props = {
   saidNo: boolean;
   /** The host took them off (pf_guest_removed_by_host.sql). No way back in from here. */
   removed: boolean;
+  /** Outside the level range: waiting on the host (pf_public_games.sql). */
+  asked: boolean;
+  /** The host said no to their request. */
+  refused: boolean;
+  /** Found on the club's public page rather than invited by the host. */
+  isPublic: boolean;
+  /** A held spot waiting on the guest fee. */
+  pay: { url: string; cents: number; until: string | null } | null;
   group: { name: string; note: string | null }[];
 };
 
-type Outcome = { ok: boolean; result: string; message: string; error?: string };
+type Outcome = { ok: boolean; result: string; message: string; error?: string; payUrl?: string };
 
 /** A friend from outside the club answering the poster's invite. */
 export default function GuestClient(p: Props) {
@@ -39,6 +47,11 @@ export default function GuestClient(p: Props) {
     setConfirming(false);
     if (r.error) return setNotice({ tone: 'bad', text: r.error });
     setNotice({ tone: r.ok || r.result === 'already_in' ? 'good' : 'info', text: r.message });
+    // A held spot goes straight to paying: the spot isn't theirs until it's paid.
+    if (r.payUrl) {
+      window.location.href = r.payUrl;
+      return;
+    }
     router.refresh();
   }
 
@@ -53,7 +66,15 @@ export default function GuestClient(p: Props) {
    * cancelled game as still on, line-up and all, because this notice only
    * showed to people who had NOT joined (QA, 2026-10-27).
    */
-  const stopText = closedText ?? (p.removed ? 'The organizer took you off this game.' : null);
+  const stopText =
+    closedText ??
+    (p.removed
+      ? 'The organizer took you off this game.'
+      : p.refused
+        ? 'The host said not this time for this game.'
+        : p.asked
+          ? "This game is for a different level than yours, so we've asked the host. We'll email you when they answer."
+          : null);
 
   return (
     <main className="min-h-screen bg-slate-50 px-5 py-10 text-slate-900">
@@ -61,10 +82,15 @@ export default function GuestClient(p: Props) {
         <header>
           <p className="text-lg text-slate-600">{p.clubName}</p>
           <h1 className="mt-1 text-3xl font-bold leading-tight">{p.title}</h1>
-          {!p.imIn && !p.removed && p.status === 'open' && (
+          {!p.imIn && !p.removed && !p.asked && !p.refused && p.status === 'open' && (
             <p className="mt-2 text-xl text-slate-700">
-              Hi {p.myFirstName}, {p.poster} invited you. This game {needsLabel(p.spotsLeft)}.
+              {p.isPublic
+                ? `Hi ${p.myFirstName}, this game ${needsLabel(p.spotsLeft)}.`
+                : `Hi ${p.myFirstName}, ${p.poster} invited you. This game ${needsLabel(p.spotsLeft)}.`}
             </p>
+          )}
+          {p.imIn && !p.pay && p.status !== 'cancelled' && (
+            <p className="mt-2 text-xl font-semibold text-emerald-800">You&rsquo;re in, {p.myFirstName}.</p>
           )}
         </header>
 
@@ -76,6 +102,20 @@ export default function GuestClient(p: Props) {
         </section>
 
         {stopText && !(notice && notice.tone !== 'bad') && <Notice tone="info">{stopText}</Notice>}
+
+        {/* Holding a spot on a public game until the guest fee is paid. */}
+        {p.pay && !closedText && (
+          <section className="space-y-3 rounded-3xl border-2 border-amber-300 bg-white p-6">
+            <h2 className="text-2xl font-bold">Pay to keep your spot</h2>
+            <p className="text-lg text-slate-700">
+              We&rsquo;re holding a spot for you{p.pay.until ? ` until ${p.pay.until}` : ''}. It&rsquo;s yours once you pay
+              the {p.clubName} guest fee. Members play free.
+            </p>
+            <a href={p.pay.url} className={`${primaryBtn} w-full text-2xl`}>
+              Pay {money(p.pay.cents)}
+            </a>
+          </section>
+        )}
 
         {!p.imIn && !stopText && !(notice && notice.tone !== 'bad') && (
           p.status === 'full' ? (

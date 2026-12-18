@@ -66,7 +66,9 @@ type Props = {
   /** Who is in line, in tap order. Empty for everyone but the host. */
   line: { id: string; name: string }[];
   /** The poster's own outside friends and their answer for this game. Empty for everyone else. */
-  friends: { id: string; name: string; email: string; status: 'invited' | 'in' | 'no' | 'left' | 'removed' | null }[];
+  friends: { id: string; name: string; email: string; status: 'invited' | 'in' | 'no' | 'left' | 'removed' | 'asked' | 'refused' | null }[];
+  /** People outside the level range asking to join, oldest first. Empty for everyone but the host. */
+  requests: { seatId: string; name: string; level: string; isMember: boolean }[];
   myLevel: number | null;
   /** What this club calls a level — see lib/levels.ts. */
   scale: LevelScale;
@@ -145,6 +147,17 @@ export default function LinkClient(p: Props) {
    * The host taking someone off — they cancelled by text, or a guest isn't
    * coming. Two taps: the name's Remove, then "Yes, take them off".
    */
+  /* The host's yes or no to someone outside the level range. */
+  async function answer(seatId: string, approve: boolean) {
+    setBusy(true);
+    setNotice(null);
+    const r = await postJson<Outcome>(`/api/play/link/${p.token}`, { action: 'answer', seatId, approve });
+    setBusy(false);
+    if (r.error) return setNotice({ tone: 'bad', text: r.error });
+    setNotice({ tone: r.ok ? 'good' : 'info', text: r.message });
+    router.refresh();
+  }
+
   async function removePlayer(seatId: string) {
     setBusy(true);
     setNotice(null);
@@ -491,6 +504,38 @@ export default function LinkClient(p: Props) {
           </button>
         )}
 
+        {/* People outside the level range who asked. The host decides. */}
+        {p.isPoster && !closedText && p.requests.length > 0 && (
+          <section className="rounded-3xl border-2 border-amber-300 bg-white p-6">
+            <h2 className="text-2xl font-bold">Asking to join</h2>
+            <p className="mt-1 text-lg text-slate-600">
+              Their level is outside the range you set, so it&rsquo;s your call. We&rsquo;ll email them your answer.
+            </p>
+            <ul className="mt-4 space-y-4 text-lg">
+              {p.requests.map((r) => (
+                <li key={r.seatId} className="space-y-2">
+                  <p>
+                    <span className="font-semibold">{r.name}</span>{' '}
+                    <span className="text-slate-600">
+                      {r.level}
+                      {r.isMember ? '' : ' · not a member'}
+                    </span>
+                  </p>
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <button onClick={() => answer(r.seatId, true)} disabled={busy || !spotOpen} className={`${primaryBtn} flex-1`}>
+                      Let them in
+                    </button>
+                    <button onClick={() => answer(r.seatId, false)} disabled={busy} className={`${secondaryBtn} flex-1`}>
+                      Not this time
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+            {!spotOpen && <p className="mt-3 text-base text-slate-600">Your game is full. Take someone off to let one of them in.</p>}
+          </section>
+        )}
+
         {/* The host sees the line, and can seat someone from it when a spot is open. */}
         {p.isPoster && !closedText && p.line.length > 0 && (
           <section className="rounded-3xl border border-slate-200 bg-white p-6">
@@ -608,9 +653,9 @@ export default function LinkClient(p: Props) {
               {p.friends.length > 0 && (
                 <ul className="space-y-2">
                   {p.friends.map((f) => {
-                    const settled = f.status === 'in' || f.status === 'no';
+                    const settled = f.status === 'in' || f.status === 'no' || f.status === 'asked' || f.status === 'refused';
                     const tag =
-                      f.status === 'in' ? 'playing' : f.status === 'no' ? 'said no' : f.status === 'invited' ? 'invited' : f.status === 'left' ? 'dropped out' : f.status === 'removed' ? 'taken off' : null;
+                      f.status === 'in' ? 'playing' : f.status === 'no' ? 'said no' : f.status === 'invited' ? 'invited' : f.status === 'left' ? 'dropped out' : f.status === 'removed' ? 'taken off' : f.status === 'asked' ? 'asked to join' : f.status === 'refused' ? 'turned down' : null;
                     return (
                       <li key={f.id} className="flex items-center gap-3 text-lg">
                         <input

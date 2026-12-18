@@ -1,7 +1,8 @@
 import type { Metadata } from 'next';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
-import { clubRoster, gameGroup, guestLinkByToken, loadClub, loadGame } from '@/lib/partnerFinder/server';
-import { clockLabel, durationLabel, firstName, gameKind, longDay, ratingLabel } from '@/lib/partnerFinder/format';
+import { clubRoster, gameGroup, guestLinkByToken, loadClub, loadGame, releaseUnpaid } from '@/lib/partnerFinder/server';
+import { clockLabel, durationLabel, firstName, gameKind, longDay, ratingLabel, shortDay } from '@/lib/partnerFinder/format';
+import { guestPayUrl } from '@/lib/partnerFinder/emails';
 import GuestClient from './GuestClient';
 
 /**
@@ -25,7 +26,10 @@ function Shell({ title, body }: { title: string; body: string }) {
 
 export default async function GuestLinkPage({ params }: { params: { token: string } }) {
   const db = getSupabaseAdmin();
-  const link = await guestLinkByToken(db, params.token);
+  const first = await guestLinkByToken(db, params.token);
+  if (first) await releaseUnpaid(db, { gameId: first.game_id });
+  // Read after the release, so a hold that just ran out shows as given back.
+  const link = first ? await guestLinkByToken(db, params.token) : null;
   if (!link) return <Shell title="Link not recognized" body="This invite link may be mistyped. Ask the person who invited you to send it again." />;
   const [game, club] = await Promise.all([loadGame(db, link.game_id), loadClub(db, link.club_id)]);
   if (!game || !club) return <Shell title="Game not found" body="This game is no longer on." />;
@@ -34,6 +38,21 @@ export default async function GuestLinkPage({ params }: { params: { token: strin
   const group = await gameGroup(db, game, roster);
   const poster = group.find((m) => m.isPoster);
   const imIn = link.status === 'in';
+  /*
+   * Their seat, for the guest fee: a held spot shows the Pay button until
+   * Square confirms (pf_public_games.sql).
+   */
+  const { data: seatRow } = await db
+    .from('pf_guest_links')
+    .select('seat_id, pf_game_players(payment_status, amount_cents, pay_hold_until)')
+    .eq('token', link.token)
+    .maybeSingle();
+  const seat = (seatRow as unknown as {
+    seat_id: string | null;
+    pf_game_players: { payment_status: string | null; amount_cents: number | null; pay_hold_until: string | null } | null;
+  } | null);
+  const owes = imIn && seat?.pf_game_players?.payment_status === 'pending' && !!seat.seat_id;
+  const isPublic = game.visibility === 'public';
   const spotsLeft = Math.max(game.spots_needed - (group.length - 1), 0);
   const tz = club.timezone;
   const started = new Date(game.starts_at).getTime() <= Date.now();
@@ -45,7 +64,7 @@ export default async function GuestLinkPage({ params }: { params: { token: strin
     ['Game', gameKind(game.format, game.gender, game.sport)],
     ...(level ? ([['Level', level]] as [string, string][]) : []),
     ['Court', game.court || 'To be decided'],
-    ['Invited by', poster?.short || 'A member'],
+    [isPublic ? 'Hosted by' : 'Invited by', poster?.short || 'A member'],
   ];
 
   return (
@@ -62,8 +81,22 @@ export default async function GuestLinkPage({ params }: { params: { token: strin
       imIn={imIn}
       saidNo={link.status === 'no'}
       removed={link.status === 'removed'}
+      asked={link.status === 'asked'}
+      refused={link.status === 'refused'}
+      isPublic={isPublic}
+      pay={
+        owes
+          ? {
+              url: guestPayUrl(seat!.seat_id!),
+              cents: seat!.pf_game_players!.amount_cents ?? 0,
+              until: seat!.pf_game_players!.pay_hold_until
+                ? `${shortDay(seat!.pf_game_players!.pay_hold_until, tz)}, ${clockLabel(seat!.pf_game_players!.pay_hold_until, tz)}`
+                : null,
+            }
+          : null
+      }
       /* Names only. Members' phone numbers stay with members. */
-      group={group.map((m) => ({ name: m.short, note: m.isPoster ? 'invited you' : null }))}
+      group={group.map((m) => ({ name: m.short, note: m.isPoster ? (isPublic ? 'host' : 'invited you') : null }))}
     />
   );
 }

@@ -1,10 +1,10 @@
 /**
- * POST /api/play/games/[id] — { action: 'join' | 'leave' | 'cancel' } from the
+ * POST /api/play/games/[id] — { action: 'join' | 'leave' | 'cancel' | 'ask' } from the
  * signed-in board. The club comes from the game itself, and the member must
  * belong to it.
  */
 import { NextResponse } from 'next/server';
-import { cancelGame, isCtxError, joinGame, leaveGame, requireMember } from '@/lib/partnerFinder/actions';
+import { askToJoin, cancelGame, isCtxError, joinGame, leaveGame, requireMember } from '@/lib/partnerFinder/actions';
 import { loadGame } from '@/lib/partnerFinder/server';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 
@@ -33,7 +33,9 @@ export async function POST(req: Request, { params }: { params: { id: string } })
         ? await leaveGame(ctx.db, game.id, personId)
         : body.action === 'cancel'
           ? await cancelGame(ctx.db, game.id, personId)
-          : null;
+          : body.action === 'ask'
+            ? await askToJoin(ctx.db, game.id, personId)
+            : null;
   if (!outcome) return NextResponse.json({ error: 'Unknown action.' }, { status: 400 });
   return NextResponse.json(outcome);
 }

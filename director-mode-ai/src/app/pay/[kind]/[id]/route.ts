@@ -1,6 +1,7 @@
 /**
- * GET /pay/<program|court>/<id> — "Pay now" for a class sign-up or a court
- * booking at a club that has connected Square.
+ * GET /pay/<program|court|game>/<id> — "Pay now" for a class sign-up, a court
+ * booking, or a CourtConnect guest fee (a non-member's held seat on a public
+ * game) at a club that has connected Square.
  *
  * The link in pages and emails is this stable URL, not a Square link: the
  * checkout is made on the click, on the CLUB's own Square account, for exactly
@@ -11,6 +12,7 @@
 import { NextResponse } from 'next/server';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import { appBase, openCheckout, type PayKind } from '@/lib/squareConnect';
+import { releaseUnpaid } from '@/lib/partnerFinder/server';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,7 +21,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export async function GET(_req: Request, { params }: { params: Promise<{ kind: string; id: string }> }) {
   const { kind, id } = await params;
   const done = (q: string) => NextResponse.redirect(`${appBase()}/pay/${kind}/${id}/done?${q}`);
-  if ((kind !== 'program' && kind !== 'court') || !UUID.test(id)) return done('s=notfound');
+  if ((kind !== 'program' && kind !== 'court' && kind !== 'game') || !UUID.test(id)) return done('s=notfound');
 
   const db = getSupabaseAdmin();
   let target: {
@@ -48,6 +50,34 @@ export async function GET(_req: Request, { params }: { params: Promise<{ kind: s
         cancelled: r.status === 'cancelled',
         label: `${r.club_programs?.title ?? 'Class'} — ${r.participant_name ?? ''}`.trim(),
         doneUrl: `${appBase()}/c/${r.cc_clubs?.slug}/programs/${r.club_programs?.slug}/registered?r=${id}`,
+      };
+    }
+  } else if (kind === 'game') {
+    /*
+     * A held seat. Its time to pay is checked first: a hold that ran out is
+     * given back, and this link then says so instead of taking money for a
+     * spot that has gone. A payment already in flight when the hold ends is
+     * handled by pf_seat_paid (re-seat if there is room, else refund).
+     */
+    const { data: first } = await db.from('pf_game_players').select('game_id').eq('id', id).maybeSingle();
+    const gameId = (first as { game_id: string } | null)?.game_id;
+    if (gameId) await releaseUnpaid(db, { gameId });
+    const { data } = await db
+      .from('pf_game_players')
+      .select('id, club_id, amount_cents, payment_status, status, guest_name, pf_games(starts_at, format, status), cc_clubs(slug, name)')
+      .eq('id', id)
+      .maybeSingle();
+    const s = data as any;
+    if (s && s.payment_status) {
+      const gone = s.status !== 'in' || s.pf_games?.status === 'cancelled' || new Date(s.pf_games?.starts_at ?? 0).getTime() <= Date.now();
+      target = {
+        clubId: s.club_id,
+        clubSlug: s.cc_clubs?.slug,
+        amountCents: s.amount_cents ?? 0,
+        paid: s.payment_status === 'paid',
+        cancelled: s.payment_status !== 'paid' && gone,
+        label: `${s.cc_clubs?.name ?? 'Club'} guest fee (${s.guest_name ?? 'guest'})`,
+        doneUrl: `${appBase()}/pay/game/${id}/done`,
       };
     }
   } else {

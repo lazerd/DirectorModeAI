@@ -11,10 +11,38 @@ import { background } from './background';
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
-import { afterCancel, afterEdit, afterJoin, afterLeave, changeAudience, inviteGuests, messageSignups, nudgeNonResponders } from './notify';
-import { changeTellsPlayers, gameChanges, maxSpotsFor, type GameChange, type GameEdit } from './format';
+import {
+  afterCancel,
+  afterEdit,
+  afterJoin,
+  afterLeave,
+  changeAudience,
+  inviteGuests,
+  messageSignups,
+  notifyPlayer,
+  notifyRequest,
+  nudgeNonResponders,
+} from './notify';
+import { changeTellsPlayers, gameChanges, maxSpotsFor, money, type GameChange, type GameEdit } from './format';
+import { guestPayUrl } from './emails';
 import { zonedWallTimeToIso } from '@/lib/captain/clubTime';
-import { clubRoster, guestLinkByToken, genderFits, levelFits, loadClub, loadGame, personGender, memberRow, personRow, resolvePlayingClub, type Club, type Db } from './server';
+import {
+  clubGuestFee,
+  clubRoster,
+  guestLinkByToken,
+  genderFits,
+  levelFits,
+  loadClub,
+  loadGame,
+  personGender,
+  memberRow,
+  personRow,
+  releaseUnpaid,
+  resolvePlayingClub,
+  type Club,
+  type Db,
+} from './server';
+import { isLevelValue } from '@/lib/levels';
 
 export type ActionOutcome = {
   ok: boolean;
@@ -51,6 +79,12 @@ const MESSAGES: Record<string, string> = {
   need_one: 'Pick a member or type a guest name.',
   already_in_game: 'They are already in this game.',
   removed: 'The organizer took you off this game.',
+  private: 'This game is invite-only.',
+  asked: "We've asked the host. We'll email you when they answer.",
+  already_asked: "You've already asked to join. We'll email you when the host answers.",
+  refused: 'The host said not this time for this game.',
+  cant_pay: "This club can't take the guest fee online right now, so non-members can't join from here. Please contact the club.",
+  not_asked: 'That request has already been answered.',
 };
 
 const say = (result: string) => MESSAGES[result] ?? 'Something went wrong. Please try again.';
@@ -77,11 +111,24 @@ export async function joinGame(
     .maybeSingle();
   if (removed) return { ok: false, result: 'removed_by_host', message: say('removed_by_host') };
 
+  // A seat held for an unpaid guest fee that has run out is free again.
+  await releaseUnpaid(db, { gameId });
+
   if (via === 'board') {
     // From the board, the level still has to fit. An emailed link was only
     // ever sent to someone who fit, so it is not asked twice.
     const game = await loadGame(db, gameId);
     if (!game) return { ok: false, result: 'not_found', message: say('not_found') };
+    // Invite-only: only the people the game was sent to (they have a link).
+    if (game.visibility === 'private') {
+      const { data: invited } = await db
+        .from('pf_links')
+        .select('token')
+        .eq('game_id', gameId)
+        .eq('person_id', personId)
+        .maybeSingle();
+      if (!invited) return { ok: false, result: 'private', message: say('private') };
+    }
     if (game.gender && !genderFits(game, await personGender(db, personId))) {
       return { ok: false, result: 'wrong_gender', message: say('wrong_gender') };
     }
@@ -507,16 +554,55 @@ export async function inviteGuestContacts(
   return { ok: true, result: 'invited', message: `Invited ${r.recipients.join(', ')}. First to tap gets the spot.`, ...r };
 }
 
-/** The friend's own taps, from /play/g/[token]. */
-export async function guestAct(db: Db, token: string, action: 'join' | 'decline' | 'leave'): Promise<ActionOutcome> {
+/** The friend's own taps, from /play/g/[token] (and the public page, through publicJoin). */
+export async function guestAct(
+  db: Db,
+  token: string,
+  action: 'join' | 'decline' | 'leave' | 'ask',
+  level?: number | null,
+): Promise<ActionOutcome & { payUrl?: string }> {
   const link = await guestLinkByToken(db, token);
   if (!link) return { ok: false, result: 'not_found', message: say('not_found') };
+  if (action === 'ask') {
+    const { data, error } = await db.rpc('pf_guest_ask', { p_token: token, p_level: level ?? null });
+    if (error) return { ok: false, result: 'error', message: say('error') };
+    const r = data as { result: string; seat_id?: string };
+    if (r.result !== 'asked') return { ok: r.result === 'already_asked' || r.result === 'already_in', result: r.result, message: say(r.result) };
+    background('guest request emails', async () => {
+      if (r.seat_id) await notifyRequest(db, link.game_id, r.seat_id);
+      await notifyPlayer(db, link.game_id, { guestToken: token }, 'asked');
+    });
+    return {
+      ok: true,
+      result: 'asked',
+      message: "This game is for a different level than yours, so we've asked the host. We'll email you when they answer.",
+    };
+  }
   if (action === 'join') {
     const { data, error } = await db.rpc('pf_guest_claim', { p_token: token });
     if (error) return { ok: false, result: 'error', message: say('error') };
-    const r = data as { result: string; now_full?: boolean; name?: string };
+    const r = data as { result: string; now_full?: boolean; name?: string; seat_id?: string; pay_cents?: number };
     if (r.result === 'full') return { ok: false, result: 'full', message: 'Sorry, this game just filled up.' };
+    const owes = (r.pay_cents ?? 0) > 0 && !!r.seat_id;
+    if (r.result === 'already_in' && owes) {
+      return {
+        ok: true,
+        result: 'pay',
+        message: `Your spot is held. Pay the ${money(r.pay_cents!)} guest fee to keep it.`,
+        payUrl: guestPayUrl(r.seat_id!),
+      };
+    }
     if (r.result !== 'joined') return { ok: r.result === 'already_in', result: r.result, message: say(r.result) };
+    if (owes) {
+      // Not announced to the group until the money lands (afterGuestPaid).
+      background('guest pay email', () => notifyPlayer(db, link.game_id, { guestToken: token }, 'pay', r.pay_cents));
+      return {
+        ok: true,
+        result: 'pay',
+        message: `We're holding your spot for 30 minutes. Pay the ${money(r.pay_cents!)} guest fee to keep it.`,
+        payUrl: guestPayUrl(r.seat_id!),
+      };
+    }
     background('guest join emails', () => afterJoin(db, link.game_id, null, !!r.now_full, link.name));
     return {
       ok: true,
@@ -525,12 +611,176 @@ export async function guestAct(db: Db, token: string, action: 'join' | 'decline'
     };
   }
   const { data, error } = await db.rpc('pf_guest_answer', { p_token: token, p_answer: action === 'decline' ? 'no' : 'leave' });
+  // (action is 'decline' or 'leave' from here.)
   if (error) return { ok: false, result: 'error', message: say('error') };
   const r = data as { result: string };
   if (r.result === 'declined') return { ok: true, result: 'declined', message: "No problem. Thanks for letting them know." };
   if (r.result !== 'left') return { ok: false, result: r.result, message: say(r.result) };
   background('guest leave emails', () => afterLeave(db, link.game_id, null, link.name));
   return { ok: true, result: 'left', message: "Done. You're out, and we've told them." };
+}
+
+/* ------------------------------------------------ asking to join, and answers */
+
+/**
+ * A member outside the level range asks the host. The level sent with the
+ * request is the one they told us (the board's own), never looked up.
+ */
+export async function askToJoin(db: Db, gameId: string, personId: string): Promise<ActionOutcome> {
+  const game = await loadGame(db, gameId);
+  if (!game) return { ok: false, result: 'not_found', message: say('not_found') };
+  if (game.visibility === 'private') {
+    const { data: invited } = await db.from('pf_links').select('token').eq('game_id', gameId).eq('person_id', personId).maybeSingle();
+    if (!invited) return { ok: false, result: 'private', message: say('private') };
+  }
+  if (game.gender && !genderFits(game, await personGender(db, personId))) {
+    return { ok: false, result: 'wrong_gender', message: say('wrong_gender') };
+  }
+  const me = await personRow(db, game.club_id, personId);
+  const { data, error } = await db.rpc('pf_ask_to_join', { p_game: gameId, p_person: personId, p_level: me?.ntrp ?? null });
+  if (error) return { ok: false, result: 'error', message: say('error') };
+  const r = data as { result: string };
+  if (r.result !== 'asked') return { ok: r.result === 'already_asked', result: r.result, message: say(r.result) };
+  const { data: seat } = await db.from('pf_game_players').select('id').eq('game_id', gameId).eq('person_id', personId).maybeSingle();
+  const seatId = (seat as { id: string } | null)?.id;
+  if (seatId) background('request email', () => notifyRequest(db, gameId, seatId));
+  return { ok: true, result: 'asked', message: say('asked') };
+}
+
+/**
+ * The host says yes or no to a request. Only the poster (pf_answer_request
+ * checks it under the lock). A yes for a non-member on a public game with a
+ * guest fee holds the spot until they pay.
+ */
+export async function answerRequest(
+  db: Db,
+  gameId: string,
+  actorPersonId: string,
+  seatId: string,
+  approve: boolean,
+): Promise<ActionOutcome> {
+  const { data, error } = await db.rpc('pf_answer_request', {
+    p_game: gameId,
+    p_actor: actorPersonId,
+    p_seat: seatId,
+    p_approve: approve,
+  });
+  if (error) return { ok: false, result: 'error', message: say('error') };
+  const r = data as { result: string; name?: string; person_id?: string | null; now_full?: boolean; pay_cents?: number };
+  const name = r.name || 'They';
+  if (r.result === 'not_poster') return { ok: false, result: r.result, message: 'Only the person who posted the game can answer requests.' };
+  if (r.result === 'full') return { ok: false, result: r.result, message: 'Your game is full, so there is no spot to give. Take someone off first.' };
+  if (r.result === 'cant_pay') {
+    return { ok: false, result: r.result, message: `${name} isn't a member, and the club can't take the guest fee online right now. Seat them by hand if they'll pay at the desk.` };
+  }
+  if (r.result === 'refused') {
+    background('request answer email', () => notifyPlayer(db, gameId, { seatId }, 'refused'));
+    return { ok: true, result: 'refused', message: `Done. We'll let ${name} know it's a no this time.` };
+  }
+  if (r.result !== 'approved') return { ok: false, result: r.result, message: say(r.result) };
+
+  const owes = (r.pay_cents ?? 0) > 0;
+  background('request answer emails', async () => {
+    await notifyPlayer(db, gameId, { seatId }, 'approved', r.pay_cents ?? 0);
+    // Someone still paying isn't in the group yet; they're announced when the money lands.
+    if (!owes) await afterJoin(db, gameId, r.person_id ?? null, !!r.now_full, r.person_id ? null : r.name);
+  });
+  return {
+    ok: true,
+    result: 'approved',
+    message: owes
+      ? `${name} is in once they pay the ${money(r.pay_cents!)} guest fee. We've emailed them the link.`
+      : `${name} is in. We've let them know.`,
+  };
+}
+
+/* ----------------------------------------- non-members, from the public page */
+
+export type PublicJoinOutcome = ActionOutcome & {
+  /** Their own page for this game, from now on. */
+  pageUrl?: string;
+  /** Where to pay the guest fee, when one is owed. */
+  payUrl?: string;
+};
+
+/**
+ * Someone who is not a member taps a public game on the club's page. They
+ * become a friend on the host's own list (pf_guest_contacts, never
+ * PlayerVault) with their own link, exactly like a friend the host invited.
+ *   - level in range (or no range): they take the spot; with a guest fee the
+ *     spot is held 30 minutes while they pay on the club's Square
+ *   - level outside the range: the host is asked
+ * An email that belongs to a member here is turned away to sign in: members
+ * join free, and only a session proves someone is that member.
+ */
+export async function publicJoin(
+  db: Db,
+  gameId: string,
+  input: { name: string; email: string; level: unknown },
+  appBase: string,
+): Promise<PublicJoinOutcome> {
+  const game = await loadGame(db, gameId);
+  const club = game ? await loadClub(db, game.club_id) : null;
+  if (!game || !club || game.visibility !== 'public') return { ok: false, result: 'not_found', message: say('not_found') };
+  if (game.status === 'cancelled') return { ok: false, result: 'cancelled', message: say('cancelled') };
+  if (game.status === 'expired' || new Date(game.starts_at).getTime() <= Date.now()) {
+    return { ok: false, result: 'past', message: say('past') };
+  }
+
+  const name = input.name.trim().replace(/\s+/g, ' ').slice(0, 60);
+  const email = input.email.trim().toLowerCase().slice(0, 200);
+  if (!name) return { ok: false, result: 'need_name', message: 'Please type your name.' };
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return { ok: false, result: 'bad_email', message: 'That email address does not look right.' };
+  const hasRange = game.rating_min != null || game.rating_max != null;
+  const rawLevel = input.level === '' || input.level == null ? null : Number(input.level);
+  if (rawLevel != null && !isLevelValue(club.levels, rawLevel)) {
+    return { ok: false, result: 'bad_level', message: 'Please pick your level from the list.' };
+  }
+  if (hasRange && rawLevel == null) return { ok: false, result: 'need_level', message: 'Please pick your level.' };
+
+  const roster = await clubRoster(db, club.id);
+  if (roster.some((r) => (r.email || '').toLowerCase() === email)) {
+    return {
+      ok: false,
+      result: 'member',
+      message: `That email belongs to a member of ${club.name}. Members join free: sign in to take the spot.`,
+    };
+  }
+  const poster = roster.find((r) => r.user_id === game.posted_by);
+  if (!poster) return { ok: false, result: 'error', message: say('error') };
+
+  // The fee can only be charged on the club's own Square. Say so before anything is written.
+  const { feeCents, cardReady } = await clubGuestFee(db, club.id);
+  if (feeCents > 0 && !cardReady) return { ok: false, result: 'cant_pay', message: say('cant_pay') };
+
+  // On the host's own list, so their page and the group emails treat them like any invited friend.
+  const { data: found } = await db
+    .from('pf_guest_contacts')
+    .select('id')
+    .eq('owner_person_id', poster.person_id)
+    .ilike('email', email)
+    .maybeSingle();
+  let contactId = (found as { id: string } | null)?.id ?? null;
+  if (!contactId) {
+    const { data: made, error } = await db
+      .from('pf_guest_contacts')
+      .insert({ club_id: club.id, owner_person_id: poster.person_id, name, email })
+      .select('id')
+      .single();
+    if (error || !made) return { ok: false, result: 'error', message: say('error') };
+    contactId = (made as { id: string }).id;
+  }
+  await db
+    .from('pf_guest_links')
+    .upsert({ game_id: game.id, club_id: club.id, contact_id: contactId }, { onConflict: 'game_id,contact_id', ignoreDuplicates: true });
+  const { data: linkRow } = await db.from('pf_guest_links').select('token').eq('game_id', game.id).eq('contact_id', contactId).single();
+  const token = (linkRow as { token: string } | null)?.token;
+  if (!token) return { ok: false, result: 'error', message: say('error') };
+  const pageUrl = `${appBase}/play/g/${token}`;
+
+  const fits = !hasRange || levelFits({ ...game, include_unrated: false }, rawLevel);
+  const outcome = fits ? await guestAct(db, token, 'join') : await guestAct(db, token, 'ask', rawLevel);
+  return { ...outcome, pageUrl };
 }
 
 export type MemberCtx = {
@@ -576,4 +826,33 @@ export async function requireMember(clubId?: string | null): Promise<MemberCtx |
 
 export function isCtxError(v: MemberCtx | { error: NextResponse }): v is { error: NextResponse } {
   return 'error' in v;
+}
+
+/**
+ * Square confirmed a guest fee (lib/squareConnect settleClubPayment). The held
+ * seat becomes theirs and the group hears about them now; a payment that
+ * landed after the spot had gone is reported back so the club can refund it.
+ */
+export async function afterGuestPaid(
+  db: Db,
+  seatId: string,
+  clubId: string,
+  orderId: string | null,
+): Promise<{ ok: boolean; detail: string }> {
+  const { data, error } = await db.rpc('pf_seat_paid', { p_seat: seatId, p_club: clubId, p_order: orderId });
+  if (error) return { ok: false, detail: error.message };
+  const r = data as { result: string; game_id?: string; name?: string | null; now_full?: boolean };
+  if (r.result === 'not_found') return { ok: false, detail: 'seat not found at this club' };
+  if (r.result === 'already_paid') return { ok: true, detail: `game seat ${seatId} already paid` };
+  if (!r.game_id) return { ok: false, detail: r.result };
+  const gameId = r.game_id;
+  if (r.result === 'paid_no_seat') {
+    background('guest paid, no seat', () => notifyPlayer(db, gameId, { seatId }, 'paid_no_seat'));
+    return { ok: true, detail: `game seat ${seatId} paid after the spot had gone: refund due` };
+  }
+  background('guest paid emails', async () => {
+    await notifyPlayer(db, gameId, { seatId }, 'paid');
+    await afterJoin(db, gameId, null, !!r.now_full, r.name ?? 'A guest');
+  });
+  return { ok: true, detail: `game seat ${seatId} paid` };
 }

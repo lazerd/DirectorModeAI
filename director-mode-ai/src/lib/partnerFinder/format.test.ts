@@ -1,6 +1,20 @@
 import { describe, it, expect } from 'vitest';
 import { zonedWallTimeToIso } from '@/lib/captain/clubTime';
-import { changeTellsPlayers, clockLabel, clubDate, gameChanges, gameTitle, maxSpotsFor, publicLine, ratingLabel, shareText, shortName } from './format';
+import {
+  changeTellsPlayers,
+  clockLabel,
+  clubDate,
+  gameChanges,
+  gameTitle,
+  isVisibility,
+  maxSpotsFor,
+  money,
+  publicLine,
+  ratingLabel,
+  shareText,
+  shortName,
+  visibilityHint,
+} from './format';
 import { levelFits } from './server';
 
 describe('names', () => {
@@ -119,5 +133,26 @@ describe('shareText', () => {
       '"Friendly, all welcome"',
       'Want in? Tap "I\'m in" here: https://clubmode.ai/c/sleepy-hollow/play',
     ]);
+  });
+});
+
+describe('who can find a game, and the guest fee', () => {
+  it('knows the three choices and nothing else', () => {
+    expect(isVisibility('private')).toBe(true);
+    expect(isVisibility('club')).toBe(true);
+    expect(isVisibility('public')).toBe(true);
+    expect(isVisibility('everyone')).toBe(false);
+    expect(isVisibility(null)).toBe(false);
+  });
+
+  it('writes money the way a person says it', () => {
+    expect(money(1000)).toBe('$10');
+    expect(money(1250)).toBe('$12.50');
+  });
+
+  it('only mentions a fee when there is one', () => {
+    expect(visibilityHint('public', 'Sleepy Hollow', 1000)).toContain('$10 guest fee');
+    expect(visibilityHint('public', 'Sleepy Hollow', 0)).not.toContain('fee');
+    expect(visibilityHint('private', 'Sleepy Hollow', 1000)).not.toContain('fee');
   });
 });

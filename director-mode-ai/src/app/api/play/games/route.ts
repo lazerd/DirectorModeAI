@@ -4,7 +4,11 @@
  * { club_id, date: 'YYYY-MM-DD', time: 'HH:MM', duration, format, spots,
  *   rating_min?, rating_max?, include_unrated?, court?, note?, my_ntrp?,
  *   gender?: 'male' | 'female', partners?: ({ person_id } | { guest_name })[],
- *   list_id? }
+ *   list_id?, visibility?: 'private' | 'club' | 'public' }
+ *
+ * `visibility` is who can find the game (pf_public_games.sql): only the people
+ * it is sent to, every member on the club board (the default), or anyone on
+ * the club's public page.
  *
  * `list_id` sends the game to one of the club's player lists (pf_lists) instead
  * of the level-matched roster: everyone on the list who fits the gender, any
@@ -27,7 +31,7 @@ import { zonedWallTimeToIso } from '@/lib/captain/clubTime';
 import { isCtxError, requireMember } from '@/lib/partnerFinder/actions';
 import { inviteMembers } from '@/lib/partnerFinder/notify';
 import { clubLists, loadGame, saveSelfRating } from '@/lib/partnerFinder/server';
-import { DAILY_POST_LIMIT, MAX_RECIPIENTS, MAX_SPOTS, isFormat, isGender } from '@/lib/partnerFinder/format';
+import { DAILY_POST_LIMIT, MAX_RECIPIENTS, MAX_SPOTS, isFormat, isGender, isVisibility } from '@/lib/partnerFinder/format';
 import { isLevelValue, type LevelScale } from '@/lib/levels';
 import { background } from '@/lib/partnerFinder/background';
 import { isDemoClub } from '@/lib/demo/server';
@@ -80,6 +84,10 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Please check the level range.' }, { status: 400 });
   }
   const gender = isGender(body.gender) && body.format !== 'mixed' ? body.gender : null;
+  if (body.visibility != null && !isVisibility(body.visibility)) {
+    return NextResponse.json({ error: 'Please choose who can find this game.' }, { status: 400 });
+  }
+  const visibility = isVisibility(body.visibility) ? body.visibility : 'club';
 
   // A list must be one of THIS club's — never trust an id from the browser.
   const listId = typeof body.list_id === 'string' && body.list_id ? body.list_id : null;
@@ -148,6 +156,7 @@ export async function POST(req: Request) {
    * WILL be emailed, read with the same function the send uses.
    */
   if (gender) await db.from('pf_games').update({ gender }).eq('id', r.game_id!);
+  if (visibility !== 'club') await db.from('pf_games').update({ visibility }).eq('id', r.game_id!);
   if (list) await db.from('pf_games').update({ list_id: list.id, sport: list.sport }).eq('id', r.game_id!);
   const seated: string[] = [];
   if (ctx.personId) {

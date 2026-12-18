@@ -4,11 +4,13 @@ import {
   clubRoster,
   gameGroup,
   gameGuestLinks,
+  gameRequests,
   guestContacts,
   levelFits,
   linkByToken,
   loadClub,
   loadGame,
+  releaseUnpaid,
 } from '@/lib/partnerFinder/server';
 import {
   clockLabel,
@@ -62,6 +64,8 @@ export default async function GameLinkPage({
   const [game, club] = await Promise.all([loadGame(db, link.game_id), loadClub(db, link.club_id)]);
   if (!game || !club) return <Shell title="Game not found" body="This game is no longer on the board." />;
 
+  // A seat held for a guest fee that was never paid is given back first.
+  await releaseUnpaid(db, { gameId: game.id });
   const roster = await clubRoster(db, club.id);
   const me = roster.find((r) => r.person_id === link.person_id) ?? null;
   if (!me) return <Shell title="Members only" body={`This game is for members of ${club.name}.`} />;
@@ -134,6 +138,7 @@ export default async function GameLinkPage({
     : [[], []];
   const answer = new Map(guestLinks.map((l) => [l.contact_id, l.status]));
   const friends = contacts.map((c) => ({ id: c.id, name: c.name, email: c.email, status: answer.get(c.id) ?? null }));
+  const requests = isPoster ? await gameRequests(db, game, club, roster) : [];
 
   const level = ratingLabel(game.rating_min, game.rating_max, club.levels);
   const rows: [string, string][] = [
@@ -172,7 +177,7 @@ export default async function GameLinkPage({
        */
       group={group.map((m) => ({
         name: m.short,
-        note: m.isPoster ? 'posted the game' : null,
+        note: m.isPoster ? 'posted the game' : m.paying ? 'spot held until they pay' : null,
         phone: isPoster || imIn ? m.phone : null,
         // Only the host gets seat ids — it is what their Remove button sends.
         seatId: isPoster ? m.seatId ?? null : null,
@@ -187,6 +192,7 @@ export default async function GameLinkPage({
       addable={addable}
       line={line}
       friends={friends}
+      requests={requests}
       myLevel={me.ntrp}
       scale={club.levels}
     />

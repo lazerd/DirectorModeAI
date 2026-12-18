@@ -2,7 +2,8 @@
  * POST /api/play/link/[token] — the no-login actions behind an emailed link.
  *
  * { action: 'join' | 'decline' | 'leave' | 'cancel' | 'level' | 'add' | 'message'
- *          | 'guest_save' | 'guest_forget' | 'guest_invite' | 'remove' | 'nudge' | 'edit', ... }
+ *          | 'guest_save' | 'guest_forget' | 'guest_invite' | 'remove' | 'nudge' | 'edit'
+ *          | 'answer', ... }
  *
  * The token is the credential: it names one game and one person, and it can
  * only act as that person on that game. Same rule as CaptainMode's sub claim.
@@ -12,6 +13,7 @@
 import { NextResponse } from 'next/server';
 import { getSupabaseAdmin } from '@/lib/supabase/admin';
 import {
+  answerRequest,
   cancelGame,
   declineGame,
   editGame,
@@ -61,7 +63,16 @@ export async function POST(req: Request, { params }: { params: { token: string }
     contactIds?: unknown;
     seatId?: unknown;
     save?: unknown;
+    approve?: unknown;
   };
+
+  /*
+   * The host answering someone who asked to join from outside the level
+   * range. pf_answer_request refuses anyone who did not post the game.
+   */
+  if (body.action === 'answer' && typeof body.seatId === 'string') {
+    return NextResponse.json(await answerRequest(db, link.game_id, link.person_id, body.seatId, body.approve === true));
+  }
 
   /*
    * The host seating someone who said yes out loud. The token proves who is
