@@ -1,5 +1,5 @@
 import 'server-only';
-import Anthropic from '@anthropic-ai/sdk';
+import { aiReady, BR_MODEL, sendToClaude } from './ai';
 import { pdfRows, toRefCsv, xlsxRows } from './finImport';
 
 /**
@@ -126,11 +126,9 @@ export function reflow(text: string): string {
 
 /** A financial statement read out of PDF text into Account,Actual,Budget,Prior Year CSV. */
 async function statementToCsv(text: string): Promise<string> {
-  const key = process.env.ANTHROPIC_API_KEY ?? process.env.AI_API_KEY;
-  if (!key) throw new Error('Reading PDF statements isn’t available right now. Upload the Excel or CSV export instead.');
-  const client = new Anthropic({ apiKey: key });
-  const res = await client.messages.create({
-    model: process.env.AI_MODEL_BOARDROOM ?? 'claude-sonnet-5-5',
+  if (!aiReady()) throw new Error('Reading PDF statements isn’t available right now. Upload the Excel or CSV export instead.');
+  const { res } = await sendToClaude({
+    model: BR_MODEL,
     max_tokens: 16000,
     system: 'You convert a private club’s financial statement (text pulled from a PDF) into CSV. Output ONLY CSV, no commentary, no code fences. Header row exactly: Account,Actual,Budget,Prior Year,Statement. One row per account line. Statement is PL for income statement lines and BS for balance sheet lines. Use the period-to-date (or year-to-date if that is the only period) column for Actual. Numbers as plain digits with a leading minus for negatives (parentheses mean negative), no $ or commas. Leave Budget or Prior Year empty if the statement has no such column. Skip headings. Keep subtotal and total rows exactly as printed (their names start with Total) so the importer can tie them back to the lines. Copy account names exactly as written. Never invent a number.',
     messages: [{ role: 'user', content: text.slice(0, 120_000) }],
